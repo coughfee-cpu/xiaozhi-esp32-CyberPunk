@@ -1,17 +1,14 @@
-name: Build Boards
+name: Build Cyberdeck Anya
+
+# Builds only the Cyberdeck Anya / 小雯 firmware for the Waveshare
+# ESP32-S3-Touch-LCD-3.49B V2 (Rev1.1) and uploads merged-binary.bin for
+# WebSerial / USB-OTG flashing from a phone (flash it at offset 0x0).
 
 on:
-  # Manual runs exercise the full matrix, including CI-specific options.
   workflow_dispatch:
-    inputs:
-      cyberdeck_only:
-        description: "Only build the Cyberdeck Anya firmware (skip the board matrix)"
-        type: boolean
-        default: false
   push:
     branches:
       - main
-      - ci/* # for ci test
   pull_request:
     branches:
       - main
@@ -20,11 +17,8 @@ permissions:
   contents: read
 
 jobs:
-  # Cyberdeck Anya / 小雯: Waveshare ESP32-S3-Touch-LCD-3.49B V2 (Rev1.1).
-  # Built on every push so a fresh merged-binary.bin is always ready for
-  # WebSerial / USB-OTG flashing from a phone (flash it at offset 0x0).
-  cyberdeck:
-    name: Build Cyberdeck Anya (ESP32-S3-Touch-LCD-3.49 V2)
+  build:
+    name: Build waveshare-esp32-s3-touch-lcd-3.49-v2-cyberdeck
     runs-on: ubuntu-latest
     container:
       image: espressif/idf:release-v6.1
@@ -35,111 +29,41 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Test build tooling
+        run: python -m unittest discover -s scripts/tests -v
+
       - name: Build esp32s3 merged binary
         shell: bash
         run: |
           source "$IDF_PATH/export.sh"
           idf.py --version
-          # Dual wake words "Hi 小雯" / "Anya" via ESP-SR MultiNet (mn7_cn).
+          # Chinese MultiNet (mn7_cn) custom wake words: "Hi 小雯" / "小雯" / "Hi Anya" / "Anya".
+          # Passing --wake-word stops build.py from choosing its default WakeNet model.
           python scripts/build.py "$BOARD" --name "$VARIANT" \
+            --language zh-CN \
             --wake-word custom \
             --custom-wake-word "hi xiao wen,xiao wen,hi a ni ya,a ni ya" \
             --custom-wake-word-display "小雯"
+
+      - name: Verify wake-word configuration
+        shell: bash
+        run: |
+          set -e
+          for opt in \
+            'CONFIG_LANGUAGE_ZH_CN=y' \
+            'CONFIG_USE_CUSTOM_WAKE_WORD=y' \
+            'CONFIG_SR_MN_CN_MULTINET7_QUANT=y' \
+            'CONFIG_CUSTOM_WAKE_WORD="hi xiao wen,xiao wen,hi a ni ya,a ni ya"'; do
+            grep -qxF "$opt" sdkconfig || { echo "::error::missing $opt in sdkconfig"; exit 1; }
+          done
+          if grep -qE '^CONFIG_(USE_AFE_WAKE_WORD|SR_WN_[A-Z0-9_]+)=y' sdkconfig; then
+            echo "::error::a WakeNet model is still selected"; exit 1
+          fi
           test -s build/merged-binary.bin
 
       - name: Upload merged-binary.bin
         uses: actions/upload-artifact@v7
         with:
-          name: cyberdeck-anya_esp32-s3-touch-lcd-3.49-v2_${{ github.sha }}
-          path: build/merged-binary.bin
-          if-no-files-found: error
-
-  prepare:
-    name: Determine variants to build
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.cyberdeck_only) }}
-    runs-on: ubuntu-latest
-    container:
-      image: espressif/idf:release-v6.1
-    outputs:
-      variants: ${{ steps.select.outputs.variants }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Test build tooling
-        run: python -m unittest discover -s scripts/tests -v
-
-      - id: select
-        name: Select variants based on changes
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          CHANGED_FILE="$RUNNER_TEMP/changed-files.txt"
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            git ls-files > "$CHANGED_FILE"
-          elif [[ "$EVENT_NAME" == "pull_request" ]]; then
-            # Checkout is the synthetic merge commit. Compare the PR branch
-            # from its merge base, excluding unrelated updates on main.
-            git diff --name-only --no-renames HEAD^1...HEAD^2 > "$CHANGED_FILE"
-          elif [[ "$BEFORE_SHA" =~ ^0+$ && "$GITHUB_REF" != "refs/heads/main" ]] && \
-               BASE_SHA=$(git merge-base HEAD origin/main); then
-            # First push of a ci/* branch has an all-zero before SHA.
-            git diff --name-only --no-renames "$BASE_SHA" HEAD > "$CHANGED_FILE"
-          elif [[ -n "$BEFORE_SHA" && ! "$BEFORE_SHA" =~ ^0+$ ]] && \
-               git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
-            git diff --name-only --no-renames "$BEFORE_SHA" HEAD > "$CHANGED_FILE"
-          else
-            # A missing baseline (e.g. an unavailable force-pushed commit)
-            # must not silently omit changed boards.
-            git ls-files > "$CHANGED_FILE"
-          fi
-
-          cat "$CHANGED_FILE"
-
-          # Keep the full manual matrix out of environment variables.
-          python scripts/build.py --select-changed < "$CHANGED_FILE" > "$RUNNER_TEMP/variants.json"
-          {
-            printf 'variants='
-            cat "$RUNNER_TEMP/variants.json"
-          } >> "$GITHUB_OUTPUT"
-
-  build:
-    name: Build ${{ matrix.ci_name || matrix.full_name }}
-    needs: prepare
-    if: ${{ needs.prepare.outputs.variants != '[]' }}
-    strategy:
-      fail-fast: false  # 单个变体失败不影响其它变体
-      matrix:
-        include: ${{ fromJson(needs.prepare.outputs.variants) }}
-    runs-on: ubuntu-latest
-    container:
-      image: espressif/idf:release-v6.1
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Build current variant
-        shell: bash
-        env:
-          BOARD: ${{ matrix.board }}
-          VARIANT: ${{ matrix.name }}
-          BUILD_OPTIONS_JSON: ${{ toJSON(matrix.ci_build_options) }}
-        run: |
-          source "$IDF_PATH/export.sh"
-          OPTIONS=()
-          if [[ "$BUILD_OPTIONS_JSON" != "null" && -n "$BUILD_OPTIONS_JSON" ]]; then
-            OPTIONS+=(--build-options-json "$BUILD_OPTIONS_JSON")
-          fi
-          python scripts/build.py "$BOARD" --name "$VARIANT" "${OPTIONS[@]}"
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: xiaozhi_${{ matrix.ci_name || matrix.full_name }}_${{ github.sha }}
+          name: xiaozhi_esp32-s3-touch-lcd-3.49-v2-cyberdeck_${{ github.sha }}
           path: build/merged-binary.bin
           if-no-files-found: error

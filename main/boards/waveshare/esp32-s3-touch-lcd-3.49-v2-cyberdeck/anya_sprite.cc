@@ -281,7 +281,8 @@ void AnyaSprite::Render(const Frame& frame) {
     last_ = frame;
     drawn_ = true;
     if (image_ != nullptr) {
-        lv_image_cache_drop(&dsc_);
+        // The descriptor points straight at pixels_ (RGB565 needs no decode), so
+        // invalidating the widget is enough to redraw the updated frame.
         lv_obj_invalidate(image_);
     }
 }
