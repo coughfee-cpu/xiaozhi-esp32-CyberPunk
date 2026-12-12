@@ -7,7 +7,8 @@
 
 #include <esp_adc/adc_cali.h>
 #include <esp_adc/adc_oneshot.h>
-#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 // Li-Po monitor on GPIO4 (ADC1_CH3).
 // - adc_oneshot + adc_cali (curve fitting) for calibrated millivolts
@@ -26,13 +27,14 @@ public:
     BatteryMonitor();
     ~BatteryMonitor();
 
-    void Start();
+    void Start();  // idempotent; starts the polling task
+    bool ok() const { return adc_ != nullptr; }
     Reading Get() const;
 
 private:
     adc_oneshot_unit_handle_t adc_ = nullptr;
     adc_cali_handle_t cali_ = nullptr;
-    esp_timer_handle_t timer_ = nullptr;
+    TaskHandle_t task_ = nullptr;
 
     int samples_[16] = {};
     int sample_count_ = 0;

@@ -101,6 +101,13 @@
 #define BATTERY_POLL_MS       5000
 #define BATTERY_LOW_PERCENT   15
 
+// FreeRTOS task stacks (bytes). Generous on purpose: these tasks format text,
+// write NVS and call into LVGL/ESP-SR helpers.
+#define BATTERY_TASK_STACK    6144
+#define ANYA_TASK_STACK       8192
+#define SD_VOICE_TASK_STACK   8192
+#define LVGL_PORT_TASK_STACK  8192
+
 // ---------------------------------------------------------------- MicroSD (SPI mode)
 #define SD_SPI_HOST   SPI2_HOST
 #define SD_PIN_CS     GPIO_NUM_38

@@ -40,6 +40,9 @@ int RandomBoredThreshold() {
 }  // namespace
 
 void AnyaBehaviorManager::Start(CyberdeckDisplay* display, Qmi8658* imu, BatteryMonitor* battery) {
+    if (task_ != nullptr) {
+        return;  // already running
+    }
     display_ = display;
     imu_ = imu;
     battery_ = battery;
@@ -49,8 +52,11 @@ void AnyaBehaviorManager::Start(CyberdeckDisplay* display, Qmi8658* imu, Battery
     }
     bored_threshold_min_ = RandomBoredThreshold();
     last_interaction_us_ = esp_timer_get_time();
-    xTaskCreate([](void* arg) { static_cast<AnyaBehaviorManager*>(arg)->Task(); }, "anya_behavior",
-                4096, this, 2, &task_);
+    if (xTaskCreate([](void* arg) { static_cast<AnyaBehaviorManager*>(arg)->Task(); },
+                    "anya_behavior", ANYA_TASK_STACK, this, 2, &task_) != pdPASS) {
+        ESP_LOGE(TAG, "Failed to start behavior task");
+        task_ = nullptr;
+    }
 }
 
 void AnyaBehaviorManager::Task() {

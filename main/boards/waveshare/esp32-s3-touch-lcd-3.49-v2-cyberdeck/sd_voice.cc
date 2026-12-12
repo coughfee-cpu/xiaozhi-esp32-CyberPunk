@@ -69,8 +69,15 @@ bool SdVoice::Mount() {
     ESP_LOGI(TAG, "MicroSD mounted at %s", SD_MOUNT_POINT);
 
     queue_ = xQueueCreate(2, sizeof(ClipRequest));
-    xTaskCreate([](void* arg) { static_cast<SdVoice*>(arg)->Task(); }, "sd_voice", 4096, this, 3,
-                nullptr);
+    if (queue_ == nullptr ||
+        xTaskCreate([](void* arg) { static_cast<SdVoice*>(arg)->Task(); }, "sd_voice",
+                    SD_VOICE_TASK_STACK, this, 3, nullptr) != pdPASS) {
+        ESP_LOGE(TAG, "Failed to start SD voice task");
+        if (queue_ != nullptr) {
+            vQueueDelete(queue_);
+            queue_ = nullptr;
+        }
+    }
     return true;
 }
 

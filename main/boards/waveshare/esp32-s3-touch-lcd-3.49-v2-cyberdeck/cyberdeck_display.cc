@@ -175,6 +175,10 @@ bool CyberdeckDisplay::FlushReadyCallback(esp_lcd_panel_io_handle_t panel_io,
 
 void CyberdeckDisplay::FlushCallback(lv_display_t* drv, const lv_area_t* area, uint8_t* color_map) {
     auto panel = static_cast<esp_lcd_panel_handle_t>(lv_display_get_user_data(drv));
+    if (panel == nullptr || g_trans_buf == nullptr || g_trans_done_sem == nullptr) {
+        lv_display_flush_ready(drv);
+        return;
+    }
     lv_draw_sw_rgb565_swap(color_map, lv_area_get_width(area) * lv_area_get_height(area));
 
     // Full-frame render mode: rotate the 640 x 172 frame into the 172 x 640 panel.
@@ -220,6 +224,7 @@ CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     port_cfg.task_priority = 2;
     port_cfg.timer_period_ms = 50;
+    port_cfg.task_stack = LVGL_PORT_TASK_STACK;
     lvgl_port_init(&port_cfg);
 
     g_trans_done_sem = xSemaphoreCreateBinary();
@@ -232,9 +237,18 @@ CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
         ESP_LOGE(TAG, "Failed to allocate display buffers");
         return;
     }
+    if (panel_ == nullptr) {
+        ESP_LOGE(TAG, "No LCD panel: display disabled");
+        return;
+    }
 
     lvgl_port_lock(0);
     display_ = lv_display_create(DISPLAY_WIDTH, DISPLAY_HEIGHT);
+    if (display_ == nullptr) {
+        lvgl_port_unlock();
+        ESP_LOGE(TAG, "lv_display_create failed");
+        return;
+    }
     lv_display_set_flush_cb(display_, FlushCallback);
     lv_display_set_buffers(display_, frame, nullptr, frame_bytes, LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_user_data(display_, panel_);
@@ -267,10 +281,17 @@ void CyberdeckDisplay::SetupUI() {
         return;
     }
     Display::SetupUI();
+    if (display_ == nullptr) {
+        ESP_LOGE(TAG, "SetupUI skipped: no LVGL display");
+        return;
+    }
     DisplayLockGuard lock(this);
 
     auto theme = static_cast<LvglTheme*>(current_theme_);
     auto screen = lv_screen_active();
+    if (screen == nullptr) {
+        return;
+    }
     if (theme != nullptr && theme->text_font() != nullptr) {
         lv_obj_set_style_text_font(screen, theme->text_font()->font(), 0);
     }
@@ -544,6 +565,12 @@ void CyberdeckDisplay::BuildSetPage(lv_obj_t* page) {
 }
 
 void CyberdeckDisplay::RefreshSettingsWidgets() {
+    if (brightness_slider_ == nullptr || volume_slider_ == nullptr || brightness_label_ == nullptr ||
+        volume_label_ == nullptr || wifi_switch_ == nullptr || bt_switch_ == nullptr ||
+        dnd_switch_ == nullptr || dnd_badge_ == nullptr || focus_badge_ == nullptr ||
+        bt_label_ == nullptr) {
+        return;
+    }
     auto cfg = CyberdeckSettings::GetInstance().Get();
     char buf[24];
     lv_slider_set_value(brightness_slider_, cfg.brightness, LV_ANIM_OFF);
@@ -556,6 +583,9 @@ void CyberdeckDisplay::RefreshSettingsWidgets() {
     snprintf(buf, sizeof(buf), "VOL %d%%", volume);
     lv_label_set_text(volume_label_, buf);
     for (int i = 0; i < 4; i++) {
+        if (timeout_buttons_[i] == nullptr) {
+            continue;
+        }
         if (CyberdeckSettings::kTimeoutChoices[i] == cfg.screen_timeout_s) {
             lv_obj_add_state(timeout_buttons_[i], LV_STATE_CHECKED);
         } else {
@@ -593,6 +623,9 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
     }
     active_tab_ = tab;
     for (int i = 0; i < kTabCount; i++) {
+        if (pages_[i] == nullptr || tab_buttons_[i] == nullptr) {
+            continue;
+        }
         if (i == tab) {
             lv_obj_remove_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_state(tab_buttons_[i], LV_STATE_CHECKED);
@@ -620,7 +653,9 @@ void CyberdeckDisplay::UpdateBatteryWidgets() {
     lv_label_set_text(battery_pct_label_, buf);
     bool low = r.percent < BATTERY_LOW_PERCENT && !r.charging;
     uint32_t color = low ? kColorRed : (r.charging ? kColorYellow : kColorGreen);
-    lv_obj_set_style_text_color(battery_label_, lv_color_hex(color), 0);
+    if (battery_label_ != nullptr) {
+        lv_obj_set_style_text_color(battery_label_, lv_color_hex(color), 0);
+    }
     lv_obj_set_style_text_color(battery_pct_label_, lv_color_hex(low ? kColorRed : kColorText), 0);
     last_low_battery_ = low;
 
@@ -755,6 +790,9 @@ void CyberdeckDisplay::ShowHearts() {
 }
 
 void CyberdeckDisplay::PlayHenshinAnimation() {
+    if (display_ == nullptr || !setup_ui_called_) {
+        return;
+    }
     ShowTab(kTabAnya);
     DisplayLockGuard lock(this);
 
@@ -891,6 +929,10 @@ void CyberdeckDisplay::OnUiTick() {
     }
 
     // 1 Hz HUD refresh
+    if (affection_bar_ == nullptr || affection_label_ == nullptr || boredom_bar_ == nullptr ||
+        anya_status_label_ == nullptr) {
+        return;
+    }
     char buf[48];
     int affection = behavior.affection();
     lv_bar_set_value(affection_bar_, affection, LV_ANIM_ON);
@@ -917,6 +959,9 @@ void CyberdeckDisplay::OnUiTick() {
 }
 
 void CyberdeckDisplay::OnSleepCheck() {
+    if (display_ == nullptr) {
+        return;
+    }
     auto& app = Application::GetInstance();
     auto cfg = CyberdeckSettings::GetInstance().Get();
 
@@ -940,8 +985,10 @@ void CyberdeckDisplay::OnSleepCheck() {
 void CyberdeckDisplay::EnterSleep() {
     ESP_LOGI(TAG, "Screen auto-timeout: backlight off");
     asleep_ = true;
-    lv_obj_remove_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_move_foreground(wake_catcher_);
+    if (wake_catcher_ != nullptr) {
+        lv_obj_remove_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(wake_catcher_);
+    }
     if (backlight_ != nullptr) {
         backlight_->SetBrightness(0);
     }
@@ -960,9 +1007,13 @@ void CyberdeckDisplay::ExitSleepLocked() {
 void CyberdeckDisplay::OnWakeCatcherPressed(lv_event_t* e) {
     auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
     lv_event_code_t code = lv_event_get_code(e);
+    if (self == nullptr) {
+        return;
+    }
     if (code == LV_EVENT_PRESSED && self->asleep_) {
         self->ExitSleepLocked();
-    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+    } else if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) &&
+               self->wake_catcher_ != nullptr) {
         // Hide only after release so this first touch never reaches the UI.
         lv_obj_add_flag(self->wake_catcher_, LV_OBJ_FLAG_HIDDEN);
     }
@@ -971,6 +1022,9 @@ void CyberdeckDisplay::OnWakeCatcherPressed(lv_event_t* e) {
 void CyberdeckDisplay::OnTabClicked(lv_event_t* e) {
     auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
     auto btn = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    if (self == nullptr || btn == nullptr) {
+        return;
+    }
     auto tab = static_cast<Tab>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
     self->ShowTab(tab);
 }
@@ -978,6 +1032,9 @@ void CyberdeckDisplay::OnTabClicked(lv_event_t* e) {
 void CyberdeckDisplay::OnPortraitEvent(lv_event_t* e) {
     auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
     auto& behavior = AnyaBehaviorManager::GetInstance();
+    if (self == nullptr) {
+        return;
+    }
     switch (lv_event_get_code(e)) {
         case LV_EVENT_CLICKED:
         case LV_EVENT_PRESSING:  // rubbing counts as a headpat too
@@ -1012,12 +1069,18 @@ void CyberdeckDisplay::OnHenshinClicked(lv_event_t* e) {
 
 void CyberdeckDisplay::OnBatteryChipClicked(lv_event_t* e) {
     auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    if (self == nullptr) {
+        return;
+    }
     self->battery_chip_detailed_ = !self->battery_chip_detailed_;
     self->UpdateBatteryWidgets();
 }
 
 void CyberdeckDisplay::OnBrightnessEvent(lv_event_t* e) {
     auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    if (self == nullptr || self->brightness_slider_ == nullptr) {
+        return;
+    }
     lv_event_code_t code = lv_event_get_code(e);
     int32_t value = lv_slider_get_value(self->brightness_slider_);
     if (code == LV_EVENT_VALUE_CHANGED) {
@@ -1034,6 +1097,9 @@ void CyberdeckDisplay::OnBrightnessEvent(lv_event_t* e) {
 
 void CyberdeckDisplay::OnVolumeEvent(lv_event_t* e) {
     auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    if (self == nullptr || self->volume_slider_ == nullptr) {
+        return;
+    }
     lv_event_code_t code = lv_event_get_code(e);
     int32_t value = lv_slider_get_value(self->volume_slider_);
     if (code == LV_EVENT_VALUE_CHANGED) {
@@ -1053,7 +1119,13 @@ void CyberdeckDisplay::OnVolumeEvent(lv_event_t* e) {
 void CyberdeckDisplay::OnTimeoutClicked(lv_event_t* e) {
     auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
     auto btn = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    if (self == nullptr || btn == nullptr) {
+        return;
+    }
     int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
+    if (index < 0 || index >= 4) {
+        return;
+    }
     CyberdeckSettings::GetInstance().SetScreenTimeout(CyberdeckSettings::kTimeoutChoices[index]);
     self->RefreshSettingsWidgets();
 }
@@ -1061,6 +1133,9 @@ void CyberdeckDisplay::OnTimeoutClicked(lv_event_t* e) {
 void CyberdeckDisplay::OnSwitchChanged(lv_event_t* e) {
     auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
     auto sw = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    if (self == nullptr || sw == nullptr) {
+        return;
+    }
     bool on = lv_obj_has_state(sw, LV_STATE_CHECKED);
     auto& settings = CyberdeckSettings::GetInstance();
     if (sw == self->wifi_switch_) {
