@@ -43,12 +43,20 @@ commas and registers each alias as its own MultiNet command.
 ## UI
 
 - Top bar (640 × 22): `[ ANYA | TAMA | RPG | MP3 | SET ]`, DND badge, Wi-Fi, BT,
-  battery icon + %, clock, steps. Tabs are 20 px tall but have a 44 px touch area.
+  battery icon + %, clock, steps. Tabs are 20 px tall but have a ~48 px touch area.
   The battery turns red below 15 %.
 - `[ ANYA ]`: 64 × 64 pixel-art portrait drawn at 2×, with blinking, idle fidgets,
   a Work/DND desk pose, an armored Henshin pose and lip-sync while XiaoZhi speaks.
-  The HUD shows subtitles, affection and boredom bars, TALK / HENSHIN! buttons and a
-  battery chip (tap it to see the exact voltage).
+  The HUD shows subtitles, live affection (AFF) and mood, a wide TALK button and a
+  battery chip (tap it to see the exact voltage). Henshin is on a long press of the
+  portrait or BOOT.
+  - AFF +1 when you tap the portrait (2 s anti-spam) and when a voice chat starts
+    (once per 2 min). Saved in NVS.
+  - Mood: LISTENING / HAPPY while talking, BORED after 5 min idle, SLEEPY after
+    30 min or during quiet hours.
+  - MCP tools for the cloud persona: `self.cyberdeck.set_affinity` (delta -5..+5),
+    `self.cyberdeck.set_mood` (HAPPY, SHY, SURPRISED, BORED, SLEEPY) and
+    `self.cyberdeck.get_status`.
 - `[ SET ]`: brightness (10–100 %), volume (0–100 %), screen timeout
   (15 s / 30 s / 60 s / never), Wi-Fi, BLE and Work/DND toggles. These are saved in the
   NVS namespace `cyberdeck_cfg`.

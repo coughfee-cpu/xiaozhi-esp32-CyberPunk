@@ -6,6 +6,9 @@
 //   - GPIO4 Li-Po monitor, QMI8658 pick-up detection, PCF85063 RTC
 //   - MicroSD offline voice clips and AnyaBehaviorManager
 
+#include <algorithm>
+#include <string>
+
 #include <cJSON.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_io.h>
@@ -242,11 +245,20 @@ private:
         lv_indev_set_type(touch_indev_, LV_INDEV_TYPE_POINTER);
         lv_indev_set_read_cb(touch_indev_, TouchReadCallback);
         lv_indev_set_user_data(touch_indev_, touch_dev_);
+        if (display_ != nullptr && display_->lvgl_display() != nullptr) {
+            lv_indev_set_display(touch_indev_, display_->lvgl_display());
+        }
         lvgl_port_unlock();
     }
 
-    // Reports native (portrait) panel coordinates; LVGL applies the display
-    // rotation to pointer input, so the landscape UI receives rotated points.
+    // AXS15231B touch, same raw I2C protocol as the stock V2 board and the
+    // Waveshare V2 demo. The controller reports its point in the long-axis
+    // frame: raw X runs 0..639 along the 640 px side and raw Y 0..171 along the
+    // 172 px side. Like the Waveshare demo, convert to the native portrait
+    // panel point (x = rawY, y = 639 - rawX); LVGL then applies the display's
+    // 90 degree rotation (x' = 639 - y, y' = x), so the 640 x 172 landscape UI
+    // receives (rawX, rawY). The old code clamped raw X to 171, which pinned
+    // every touch to one strip outside the buttons.
     static void TouchReadCallback(lv_indev_t* indev, lv_indev_data_t* data) {
         auto dev = static_cast<i2c_master_dev_handle_t>(lv_indev_get_user_data(indev));
         if (dev == nullptr || data == nullptr) {
@@ -259,10 +271,12 @@ private:
             return;
         }
         if (buf[1] > 0 && buf[1] < 5) {
-            uint16_t x = ((buf[2] & 0x0f) << 8) | buf[3];
-            uint16_t y = ((buf[4] & 0x0f) << 8) | buf[5];
-            data->point.x = x >= DISPLAY_WIDTH ? DISPLAY_WIDTH - 1 : x;
-            data->point.y = y >= DISPLAY_HEIGHT ? DISPLAY_HEIGHT - 1 : y;
+            int32_t raw_x = ((buf[2] & 0x0f) << 8) | buf[3];  // 0..639 (long axis)
+            int32_t raw_y = ((buf[4] & 0x0f) << 8) | buf[5];  // 0..171 (short axis)
+            raw_x = std::min<int32_t>(raw_x, DISPLAY_HEIGHT - 1);
+            raw_y = std::min<int32_t>(raw_y, DISPLAY_WIDTH - 1);
+            data->point.x = raw_y;                       // native portrait X
+            data->point.y = (DISPLAY_HEIGHT - 1) - raw_x;  // native portrait Y
             data->state = LV_INDEV_STATE_PRESSED;
         } else {
             data->state = LV_INDEV_STATE_RELEASED;
@@ -342,10 +356,40 @@ private:
                 cJSON_AddBoolToObject(root, "wifi_enabled", cfg.wifi_enabled);
                 cJSON_AddNumberToObject(root, "anya_affection", behavior.affection());
                 cJSON_AddNumberToObject(root, "anya_boredom", behavior.boredom());
+                cJSON_AddStringToObject(root, "anya_mood",
+                                        AnyaBehaviorManager::MoodName(behavior.mood()));
                 cJSON_AddNumberToObject(root, "daily_steps", 0);
                 cJSON_AddStringToObject(root, "rpg", "not installed (Phase 4)");
                 cJSON_AddStringToObject(root, "tama_mood", "not installed (Phase 3)");
                 return root;
+            });
+
+        mcp.AddTool(
+            "self.cyberdeck.set_affinity",
+            "Adjust Anya's affection (AFF) toward the user by a delta from -5 to +5, e.g. +2 "
+            "when the user is kind or shares something nice, -1 when teased. The value is "
+            "clamped to 0..100 and saved on the device. Returns the new affection.",
+            PropertyList({Property("delta", kPropertyTypeInteger, -5, 5)}),
+            [](const PropertyList& properties) -> ReturnValue {
+                int delta = properties["delta"].value<int>();
+                return AnyaBehaviorManager::GetInstance().ApplyAffinityDelta(delta);
+            });
+
+        mcp.AddTool(
+            "self.cyberdeck.set_mood",
+            "Set Anya's on-screen mood for a while: HAPPY, SHY, SURPRISED, BORED or SLEEPY. "
+            "Use it to match how Anya feels in the conversation.",
+            PropertyList({Property("mood", kPropertyTypeString)}),
+            [](const PropertyList& properties) -> ReturnValue {
+                auto name = properties["mood"].value<std::string>();
+                AnyaBehaviorManager::Mood mood;
+                if (!AnyaBehaviorManager::ParseMood(name, mood) ||
+                    mood == AnyaBehaviorManager::Mood::kListening) {
+                    // C++ exceptions are disabled in this firmware: report in-band.
+                    return std::string("error: mood must be HAPPY, SHY, SURPRISED, BORED or SLEEPY");
+                }
+                AnyaBehaviorManager::GetInstance().SetMood(mood, 120);
+                return std::string(AnyaBehaviorManager::MoodName(mood));
             });
     }
 

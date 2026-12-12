@@ -1,6 +1,7 @@
 #include "anya_behavior.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <ctime>
 
@@ -26,7 +27,10 @@ constexpr int64_t kUsPerMin = 60 * kUsPerSec;
 constexpr int kRestlessMin = 20;
 constexpr int kBoredMinLow = 45;
 constexpr int kBoredMinHigh = 75;
-constexpr int64_t kHeadpatCooldownUs = 30 * kUsPerSec;
+constexpr int64_t kHeadpatCooldownUs = 2 * kUsPerSec;          // per-tap anti-spam
+constexpr int64_t kVoiceAffectionCooldownUs = 2 * kUsPerMin;  // +1 per chat, not per turn
+constexpr int kBoredMoodMin = 5;
+constexpr int kSleepyMoodMin = 30;
 constexpr int64_t kPickupCooldownUs = 2 * kUsPerMin;
 constexpr int64_t kStillRequiredUs = 20 * kUsPerSec;
 constexpr int32_t kStillToleranceMg = 60;
@@ -121,8 +125,66 @@ bool AnyaBehaviorManager::OnHeadpat() {
         return false;
     }
     last_headpat_us_ = now;
-    AddAffection(2);
+    AddAffection(1);
+    SetMood(Mood::kHappy, 8);
     return true;
+}
+
+int AnyaBehaviorManager::ApplyAffinityDelta(int delta) {
+    delta = std::clamp(delta, -5, 5);
+    AddAffection(delta);
+    NotifyInteraction();
+    return affection_;
+}
+
+void AnyaBehaviorManager::SetMood(Mood mood, int hold_s) {
+    mood_ = mood;
+    mood_hold_until_us_ = esp_timer_get_time() + static_cast<int64_t>(std::max(0, hold_s)) * kUsPerSec;
+}
+
+const char* AnyaBehaviorManager::MoodName(Mood mood) {
+    switch (mood) {
+        case Mood::kHappy: return "HAPPY";
+        case Mood::kListening: return "LISTENING";
+        case Mood::kShy: return "SHY";
+        case Mood::kSurprised: return "SURPRISED";
+        case Mood::kBored: return "BORED";
+        case Mood::kSleepy: return "SLEEPY";
+    }
+    return "HAPPY";
+}
+
+bool AnyaBehaviorManager::ParseMood(const std::string& name, Mood& mood) {
+    std::string upper;
+    for (char c : name) {
+        upper.push_back(static_cast<char>(toupper(static_cast<unsigned char>(c))));
+    }
+    static const Mood kAll[] = {Mood::kHappy, Mood::kListening, Mood::kShy,
+                                Mood::kSurprised, Mood::kBored, Mood::kSleepy};
+    for (Mood m : kAll) {
+        if (upper == MoodName(m)) {
+            mood = m;
+            return true;
+        }
+    }
+    return false;
+}
+
+void AnyaBehaviorManager::UpdateMood(DeviceState state, int idle_min) {
+    if (esp_timer_get_time() < mood_hold_until_us_) {
+        return;  // a tap or the cloud persona chose this mood recently
+    }
+    Mood mood = Mood::kHappy;
+    if (state == kDeviceStateListening) {
+        mood = Mood::kListening;
+    } else if (state == kDeviceStateSpeaking) {
+        mood = Mood::kHappy;
+    } else if (IsQuietHours() || idle_min >= kSleepyMoodMin) {
+        mood = Mood::kSleepy;
+    } else if (!CyberdeckSettings::GetInstance().Get().dnd && idle_min >= kBoredMoodMin) {
+        mood = Mood::kBored;
+    }
+    mood_ = mood;
 }
 
 void AnyaBehaviorManager::SendSystemEvent(const char* event, const char* offline_clip) {
@@ -154,6 +216,7 @@ void AnyaBehaviorManager::TickSecond() {
     }
     int idle_min = static_cast<int>((now - last_interaction_us_) / kUsPerMin);
     boredom_ = std::min(100, idle_min * 100 / std::max(1, bored_threshold_min_));
+    UpdateMood(state, idle_min);
 
     if (Suppressed()) {
         // DND / quiet hours: stay content and never escalate.
@@ -289,6 +352,16 @@ void AnyaBehaviorManager::OnDeviceStateChanged(DeviceState old_state, DeviceStat
         if (new_state == kDeviceStateListening && display_ != nullptr) {
             display_->WakeScreen();
         }
+    }
+    if (new_state == kDeviceStateListening || new_state == kDeviceStateSpeaking) {
+        // Talking to her (wake word or TALK) makes her happy, once per chat.
+        int64_t now = esp_timer_get_time();
+        if (last_voice_affection_us_ == 0 || now - last_voice_affection_us_ >= kVoiceAffectionCooldownUs) {
+            last_voice_affection_us_ = now;
+            AddAffection(1);
+        }
+        mood_hold_until_us_ = 0;
+        mood_ = new_state == kDeviceStateListening ? Mood::kListening : Mood::kHappy;
     }
 }
 

@@ -48,10 +48,13 @@ public:
     void WakeScreen();
     void ShowAnyaLine(const char* text);
     void ShowHearts();
+    // Short status-line reaction (3 s) next to the AFF / mood readout.
+    void ShowReaction(const char* text);
     void PlayHenshinAnimation();
     void ShowTab(Tab tab);
 
     Tab active_tab() const { return active_tab_; }
+    lv_display_t* lvgl_display() const { return display_; }
     bool screen_asleep() const { return asleep_; }
 
 private:
@@ -75,7 +78,6 @@ private:
     static void OnTabClicked(lv_event_t* e);
     static void OnPortraitEvent(lv_event_t* e);
     static void OnTalkClicked(lv_event_t* e);
-    static void OnHenshinClicked(lv_event_t* e);
     static void OnBatteryChipClicked(lv_event_t* e);
     static void OnBrightnessEvent(lv_event_t* e);
     static void OnVolumeEvent(lv_event_t* e);
@@ -105,6 +107,9 @@ private:
     lv_obj_t* affection_bar_ = nullptr;
     lv_obj_t* affection_label_ = nullptr;
     lv_obj_t* boredom_bar_ = nullptr;
+    lv_obj_t* mood_label_ = nullptr;
+    char reaction_text_[48] = {};
+    std::atomic<int64_t> reaction_until_us_{0};
     lv_obj_t* battery_chip_label_ = nullptr;
     bool battery_chip_detailed_ = false;
 
