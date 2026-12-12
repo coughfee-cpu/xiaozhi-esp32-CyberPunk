@@ -88,7 +88,7 @@ void InitDsc(lv_image_dsc_t& dsc, uint16_t* buf, int w, int h) {
 }
 
 void FormatTime(char* out, size_t len, uint32_t ms) {
-    uint32_t s = ms / 1000;
+    uint32_t s = std::min<uint32_t>(ms / 1000, 99 * 60 + 59);  // mm:ss, capped at 99:59
     snprintf(out, len, "%02u:%02u", static_cast<unsigned>(s / 60), static_cast<unsigned>(s % 60));
 }
 
@@ -232,7 +232,7 @@ void Mp3Page::Tick(uint32_t dt_ms) {
     uint32_t second = elapsed / 1000;
     if (second != shown_second_ && !seeking_) {
         shown_second_ = second;
-        char a[8], b[8], text[24];
+        char a[12], b[12], text[32];
         FormatTime(a, sizeof(a), elapsed);
         if (duration > 0) {
             FormatTime(b, sizeof(b), duration);
@@ -447,7 +447,7 @@ void Mp3Page::OnSeek(lv_event_t* e) {
         // Preview the target time while dragging.
         uint32_t duration = MusicPlayer::GetInstance().duration_ms();
         int pm = lv_slider_get_value(self->seek_slider_);
-        char a[8], b[8], text[24];
+        char a[12], b[12], text[32];
         FormatTime(a, sizeof(a), static_cast<uint32_t>(static_cast<uint64_t>(duration) * pm / 1000));
         FormatTime(b, sizeof(b), duration);
         snprintf(text, sizeof(text), "%s / %s", a, b);
