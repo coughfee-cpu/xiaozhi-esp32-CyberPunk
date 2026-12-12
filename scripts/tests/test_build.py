@@ -1807,12 +1807,16 @@ class LanguageBuildTests(unittest.TestCase):
             build.build_board(
                 "waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck",
                 name_filter="esp32-s3-touch-lcd-3.49-v2-cyberdeck",
+                language="zh-CN",
                 wake_word="custom",
                 custom_wake_word="hi xiao wen,xiao wen,hi a ni ya,a ni ya",
                 custom_wake_word_display="小雯",
                 idf_version=(6, 1, 0),
             )
             fragment = configure.call_args.args[1]
+            # A Chinese build must not fall back to the default WakeNet model.
+            self.assertIn("CONFIG_LANGUAGE_ZH_CN=y", fragment)
+            self.assertNotIn("CONFIG_USE_CUSTOM_WAKE_WORD=n", fragment)
             self.assertIn("CONFIG_USE_CUSTOM_WAKE_WORD=y", fragment)
             self.assertIn("CONFIG_USE_AFE_WAKE_WORD=n", fragment)
             self.assertIn("CONFIG_SR_MN_CN_MULTINET7_QUANT=y", fragment)
