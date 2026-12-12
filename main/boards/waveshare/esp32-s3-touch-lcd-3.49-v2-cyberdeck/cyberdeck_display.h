@@ -37,6 +37,9 @@ public:
     void SetupUI() override;
     bool SetEmotion(const char* emotion) override;
     void SetChatMessage(const char* role, const char* content) override;
+    void SetStatus(const char* status) override;
+    void ShowNotification(const char* notification, int duration_ms = 3000) override;
+    using LcdDisplay::ShowNotification;
     void RemoveChatMessage(const char* role, const char* content) override;
     void ClearChatMessages() override;
     void SetTheme(Theme* theme) override;
@@ -78,6 +81,7 @@ private:
     void OnSleepCheck();   // 500 ms, LVGL task
     void EnterSleep();
     void ExitSleepLocked();
+    void SetSubtitle(const char* text, uint32_t color);  // LVGL lock held
 
     static void OnTabClicked(lv_event_t* e);
     static void OnPortraitEvent(lv_event_t* e);
@@ -131,6 +135,7 @@ private:
     // Sleep / wake
     lv_obj_t* wake_catcher_ = nullptr;
     std::atomic<bool> asleep_{false};
+    bool system_message_shown_ = false;  // an alert is in the subtitle box
     lv_timer_t* ui_timer_ = nullptr;
     lv_timer_t* sleep_timer_ = nullptr;
 

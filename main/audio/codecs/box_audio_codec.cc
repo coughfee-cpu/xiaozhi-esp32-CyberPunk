@@ -185,6 +185,17 @@ void BoxAudioCodec::CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_
     ESP_LOGI(TAG, "Duplex channels created");
 }
 
+bool BoxAudioCodec::SetOutputVolumeCurve(const esp_codec_dev_vol_map_t* map, int count) {
+    if (map == nullptr || count < 2) {
+        return false;
+    }
+    esp_codec_dev_vol_curve_t curve = {
+        .vol_map = const_cast<esp_codec_dev_vol_map_t*>(map),
+        .count = count,
+    };
+    return esp_codec_dev_set_vol_curve(output_dev_, &curve) == ESP_CODEC_DEV_OK;
+}
+
 void BoxAudioCodec::SetOutputVolume(int volume) {
     ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(output_dev_, volume));
     AudioCodec::SetOutputVolume(volume);

@@ -38,6 +38,9 @@ public:
     virtual ~BoxAudioCodec();
 
     virtual void SetOutputVolume(int volume) override;
+    // Replace the 0-100 -> dB volume curve (esp_codec_dev defaults to a straight
+    // line from -50 dB to 0 dB). Call before output is enabled.
+    bool SetOutputVolumeCurve(const esp_codec_dev_vol_map_t* map, int count);
     virtual void EnableInput(bool enable) override;
     virtual void EnableOutput(bool enable) override;
 };

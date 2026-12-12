@@ -84,6 +84,8 @@ void StylePlain(lv_obj_t* obj, uint32_t bg, lv_opa_t opa = LV_OPA_COVER) {
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
 }
 
+constexpr const char* kIdleSubtitle = "Hi~ I'm Anya / 小雯. Say \"Hi 小雯\" or \"Anya\"!";
+
 lv_obj_t* MakeLabel(lv_obj_t* parent, const char* text, uint32_t color) {
     lv_obj_t* label = lv_label_create(parent);
     lv_label_set_text(label, text);
@@ -481,9 +483,12 @@ void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
     lv_obj_set_pos(anya_status_label_, 318, 2);
 
     // Streaming subtitles
-    chat_message_label_ = MakeLabel(hud, "Hi~ I'm Anya / 小雯. Say \"Hi 小雯\" or \"Anya\"!", kColorText);
+    chat_message_label_ = MakeLabel(hud, kIdleSubtitle, kColorText);
     lv_obj_set_size(chat_message_label_, 482, 74);
-    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_WRAP);
+    // Fixed 74 px box: long lines end in "..." instead of spilling over the
+    // buttons or under the next subtitle.
+    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_DOT);
+    lv_obj_remove_flag(chat_message_label_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_pos(chat_message_label_, 6, 24);
     lv_obj_set_style_text_line_space(chat_message_label_, 1, 0);
 
@@ -698,21 +703,64 @@ void CyberdeckDisplay::SetChatMessage(const char* role, const char* content) {
     if (chat_message_label_ == nullptr || content == nullptr) {
         return;
     }
+    bool is_system = role != nullptr && strcmp(role, "system") == 0;
     if (content[0] == '\0') {
-        return;  // keep the last line on screen instead of blanking the HUD
+        // Application::DismissAlert() clears an alert with an empty system line.
+        // Other empty lines keep the last subtitle on screen.
+        if (is_system && system_message_shown_) {
+            SetSubtitle(kIdleSubtitle, kColorText);
+            system_message_shown_ = false;
+        }
+        return;
     }
     if (role != nullptr && strcmp(role, "user") == 0) {
         std::string text = std::string("> ") + content;
-        lv_label_set_text(chat_message_label_, text.c_str());
-        lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(kColorCyan), 0);
+        SetSubtitle(text.c_str(), kColorCyan);
+        system_message_shown_ = false;
+    } else if (is_system) {
+        SetSubtitle(content, kColorYellow);
+        system_message_shown_ = true;
     } else {
-        lv_label_set_text(chat_message_label_, content);
-        lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(kColorText), 0);
+        SetSubtitle(content, kColorText);
+        system_message_shown_ = false;
         if (role != nullptr && strcmp(role, "assistant") == 0) {
             // Lip-sync fallback window, in case the state flips before audio ends.
             int64_t ms = std::min<int64_t>(8000, 400 + 70 * static_cast<int64_t>(strlen(content)));
             speech_until_us_ = esp_timer_get_time() + ms * 1000;
         }
+    }
+}
+
+// One subtitle at a time: replaces the text and colour in place, resets any
+// scroll, and redraws the whole subtitle box so no earlier line can show through.
+void CyberdeckDisplay::SetSubtitle(const char* text, uint32_t color) {
+    if (chat_message_label_ == nullptr) {
+        return;
+    }
+    lv_label_set_text(chat_message_label_, text);
+    lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(color), 0);
+    lv_obj_scroll_to(chat_message_label_, 0, 0, LV_ANIM_OFF);
+    lv_obj_invalidate(chat_message_label_);
+}
+
+void CyberdeckDisplay::ShowNotification(const char* notification, int duration_ms) {
+    // The base class swaps the top-bar status and notification labels; make sure
+    // neither is left drawn under the other in the shared status slot.
+    LcdDisplay::ShowNotification(notification, duration_ms);
+    DisplayLockGuard lock(this);
+    if (status_label_ != nullptr && notification_label_ != nullptr) {
+        lv_obj_add_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(notification_label_);
+        lv_obj_invalidate(lv_obj_get_parent(notification_label_));
+    }
+}
+
+void CyberdeckDisplay::SetStatus(const char* status) {
+    LcdDisplay::SetStatus(status);
+    DisplayLockGuard lock(this);
+    if (status_label_ != nullptr && notification_label_ != nullptr) {
+        lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_invalidate(lv_obj_get_parent(status_label_));
     }
 }
 
@@ -1059,6 +1107,29 @@ void CyberdeckDisplay::OnSleepCheck() {
         return;
     }
     auto& app = Application::GetInstance();
+
+    // The built-in MCP tool self.screen.set_brightness drives the backlight
+    // directly; adopt its level as the saved user brightness (clamped to the
+    // 10-100 % slider range, so the 40 % duty floor still applies).
+    uint8_t external = 0;
+    if (backlight_ != nullptr && backlight_->TakeExternalLevel(external)) {
+        ESP_LOGI(TAG, "Brightness %d%% set by the assistant; saving it", static_cast<int>(external));
+        CyberdeckSettings::GetInstance().SetBrightness(external);
+        if (asleep_) {
+            ExitSleepLocked();
+            if (wake_catcher_ != nullptr) {
+                lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
+            }
+            lv_display_trigger_activity(display_);
+        } else {
+            backlight_->SetLevel(
+                static_cast<uint8_t>(CyberdeckSettings::GetInstance().Get().brightness));
+        }
+        if (setup_ui_called_) {
+            RefreshSettingsWidgets();
+        }
+    }
+
     auto cfg = CyberdeckSettings::GetInstance().Get();
 
     // Wake word / listening / speaking wakes a sleeping screen (no tap needed).
