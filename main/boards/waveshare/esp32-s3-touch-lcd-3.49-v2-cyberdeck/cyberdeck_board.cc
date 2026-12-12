@@ -1,0 +1,363 @@
+// Waveshare ESP32-S3-Touch-LCD-3.49B V2 (Rev1.1) - Cyberdeck Anya / 小雯
+//
+// Same V2 wiring as boards/waveshare/esp32-s3-touch-lcd-3.49-v2, plus:
+//   - 640 x 172 landscape 5-tab Cyberdeck shell (CyberdeckDisplay)
+//   - dedicated LEDC timer/channel for LCD_BL (GPIO42)
+//   - GPIO4 Li-Po monitor, QMI8658 pick-up detection, PCF85063 RTC
+//   - MicroSD offline voice clips and AnyaBehaviorManager
+
+#include <cJSON.h>
+#include <driver/i2c_master.h>
+#include <esp_lcd_panel_io.h>
+#include <esp_lcd_panel_ops.h>
+#include <esp_lcd_panel_vendor.h>
+#include <esp_log.h>
+#include <wifi_manager.h>
+
+#include "anya_behavior.h"
+#include "application.h"
+#include "battery_monitor.h"
+#include "button.h"
+#include "codecs/box_audio_codec.h"
+#include "config.h"
+#include "cyberdeck_backlight.h"
+#include "cyberdeck_display.h"
+#include "cyberdeck_settings.h"
+#include "deck_sensors.h"
+#include "esp_io_expander_tca9554.h"
+#include "esp_lcd_axs15231b.h"
+#include "mcp_server.h"
+#include "sd_voice.h"
+#include "wifi_board.h"
+
+#include <lvgl.h>
+
+#define TAG "CyberdeckBoard"
+
+static const axs15231b_lcd_init_cmd_t kLcdInitCmds[] = {
+    {0x11, (uint8_t[]){0x00}, 0, 100},
+    {0x29, (uint8_t[]){0x00}, 0, 100},
+};
+
+class CyberdeckBoard : public WifiBoard {
+private:
+    Button boot_button_;
+    Button pwr_button_;
+    i2c_master_bus_handle_t i2c_bus_ = nullptr;
+    esp_io_expander_handle_t io_expander_ = nullptr;
+    CyberdeckDisplay* display_ = nullptr;
+    i2c_master_dev_handle_t touch_dev_ = nullptr;
+    lv_indev_t* touch_indev_ = nullptr;
+    BatteryMonitor* battery_ = nullptr;
+    Qmi8658* imu_ = nullptr;
+    Pcf85063* rtc_ = nullptr;
+    bool pwr_control_enabled_ = false;
+    bool network_started_ = false;
+
+    void InitializeI2c() {
+        i2c_master_bus_config_t cfg = {};
+        cfg.i2c_port = I2C_NUM_0;
+        cfg.sda_io_num = SENSOR_I2C_SDA_PIN;
+        cfg.scl_io_num = SENSOR_I2C_SCL_PIN;
+        cfg.clk_source = I2C_CLK_SRC_DEFAULT;
+        cfg.glitch_ignore_cnt = 7;
+        cfg.flags.enable_internal_pullup = 1;
+        ESP_ERROR_CHECK(i2c_new_master_bus(&cfg, &i2c_bus_));
+    }
+
+    void InitializeTca9554() {
+        esp_err_t ret = esp_io_expander_new_i2c_tca9554(
+            i2c_bus_, ESP_IO_EXPANDER_I2C_TCA9554_ADDRESS_000, &io_expander_);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "TCA9554 create returned error");
+        }
+        ESP_ERROR_CHECK(esp_io_expander_set_dir(
+            io_expander_, EXIO_LCD_BL_EN | EXIO_LCD_RESET | EXIO_PWR_HOLD | EXIO_AUX,
+            IO_EXPANDER_OUTPUT));
+        ESP_ERROR_CHECK(esp_io_expander_set_level(io_expander_, EXIO_LCD_BL_EN, 0));
+        ESP_ERROR_CHECK(esp_io_expander_set_level(
+            io_expander_, EXIO_LCD_RESET | EXIO_PWR_HOLD | EXIO_AUX, 1));
+    }
+
+    void InitializeSpi() {
+        spi_bus_config_t buscfg = {};
+        buscfg.data0_io_num = LCD_D0;
+        buscfg.data1_io_num = LCD_D1;
+        buscfg.data2_io_num = LCD_D2;
+        buscfg.data3_io_num = LCD_D3;
+        buscfg.sclk_io_num = LCD_PCLK;
+        buscfg.max_transfer_sz = LVGL_DMA_BUFF_LEN;
+        ESP_ERROR_CHECK(spi_bus_initialize(LCD_SPI_HOST, &buscfg, SPI_DMA_CH_AUTO));
+    }
+
+    void InitializeDisplay() {
+        esp_lcd_panel_io_handle_t panel_io = nullptr;
+        esp_lcd_panel_handle_t panel = nullptr;
+
+        esp_lcd_panel_io_spi_config_t io_config = {};
+        io_config.cs_gpio_num = LCD_CS;
+        io_config.dc_gpio_num = GPIO_NUM_NC;
+        io_config.spi_mode = 3;
+        io_config.pclk_hz = 40 * 1000 * 1000;
+        io_config.trans_queue_depth = 10;
+        io_config.lcd_cmd_bits = 32;
+        io_config.lcd_param_bits = 8;
+        io_config.flags.quad_mode = true;
+        ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi(LCD_SPI_HOST, &io_config, &panel_io));
+
+        const axs15231b_vendor_config_t vendor_config = {
+            .init_cmds = kLcdInitCmds,
+            .init_cmds_size = sizeof(kLcdInitCmds) / sizeof(kLcdInitCmds[0]),
+            .flags = {.use_qspi_interface = 1},
+        };
+        esp_lcd_panel_dev_config_t panel_config = {};
+        panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
+        panel_config.bits_per_pixel = 16;
+        panel_config.reset_gpio_num = LCD_RST;
+        panel_config.vendor_config = (void*)&vendor_config;
+        ESP_ERROR_CHECK(esp_lcd_new_panel_axs15231b(panel_io, &panel_config, &panel));
+
+        // V2: LCD reset is driven by TCA9554 EXIO5.
+        ESP_ERROR_CHECK(esp_io_expander_set_level(io_expander_, EXIO_LCD_RESET, 1));
+        vTaskDelay(pdMS_TO_TICKS(30));
+        ESP_ERROR_CHECK(esp_io_expander_set_level(io_expander_, EXIO_LCD_RESET, 0));
+        vTaskDelay(pdMS_TO_TICKS(250));
+        ESP_ERROR_CHECK(esp_io_expander_set_level(io_expander_, EXIO_LCD_RESET, 1));
+        vTaskDelay(pdMS_TO_TICKS(30));
+        esp_lcd_panel_init(panel);
+
+        CyberdeckHooks hooks;
+        hooks.on_wifi_toggle = [this](bool on) {
+            Application::GetInstance().Schedule([this, on]() { ApplyWifi(on); });
+        };
+        hooks.on_bt_toggle = [](bool on) {
+            // BLE (NimBLE) is not compiled into this build (CONFIG_BT_ENABLED=n), so
+            // the stack never claims SRAM. The preference is stored for Phase 2.
+            ESP_LOGI(TAG, "Bluetooth LE preference: %s", on ? "ON" : "OFF");
+        };
+        display_ = new CyberdeckDisplay(panel_io, panel, GetBacklight(), battery_, hooks);
+        // V2: backlight enable is TCA9554 EXIO1.
+        ESP_ERROR_CHECK(esp_io_expander_set_level(io_expander_, EXIO_LCD_BL_EN, 1));
+    }
+
+    void InitializeButtons() {
+        boot_button_.OnClick([this]() {
+            OnUserInput();
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateStarting && network_started_) {
+                EnterWifiConfigMode();
+                return;
+            }
+            if (AnyaBehaviorManager::GetInstance().IsOnline()) {
+                app.ToggleChatState();
+            } else {
+                AnyaBehaviorManager::GetInstance().HandleOfflineCommand("hello");
+            }
+        });
+        boot_button_.OnLongPress([this]() {
+            OnUserInput();
+            AnyaBehaviorManager::GetInstance().PlayHenshin();
+        });
+
+        pwr_button_.OnClick([this]() { OnUserInput(); });
+        pwr_button_.OnLongPress([this]() {
+            if (pwr_control_enabled_) {
+                pwr_control_enabled_ = false;
+                esp_io_expander_set_level(io_expander_, EXIO_PWR_HOLD, 0);  // power off
+            }
+        });
+        pwr_button_.OnPressUp([this]() { pwr_control_enabled_ = true; });
+    }
+
+    void OnUserInput() {
+        if (display_ != nullptr) {
+            display_->WakeScreen();
+        }
+        AnyaBehaviorManager::GetInstance().NotifyInteraction();
+    }
+
+    void InitializeTouch() {
+        i2c_master_bus_handle_t touch_bus = nullptr;
+        i2c_master_bus_config_t cfg = {};
+        cfg.i2c_port = I2C_NUM_1;
+        cfg.sda_io_num = TOUCH_I2C_SDA_PIN;
+        cfg.scl_io_num = TOUCH_I2C_SCL_PIN;
+        cfg.clk_source = I2C_CLK_SRC_DEFAULT;
+        cfg.glitch_ignore_cnt = 7;
+        cfg.flags.enable_internal_pullup = 1;
+        ESP_ERROR_CHECK(i2c_new_master_bus(&cfg, &touch_bus));
+
+        i2c_device_config_t dev_cfg = {};
+        dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+        dev_cfg.device_address = TOUCH_I2C_ADDR;
+        dev_cfg.scl_speed_hz = 300000;
+        ESP_ERROR_CHECK(i2c_master_bus_add_device(touch_bus, &dev_cfg, &touch_dev_));
+
+        lvgl_port_lock(0);
+        touch_indev_ = lv_indev_create();
+        lv_indev_set_type(touch_indev_, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_read_cb(touch_indev_, TouchReadCallback);
+        lv_indev_set_user_data(touch_indev_, touch_dev_);
+        lvgl_port_unlock();
+    }
+
+    // Reports native (portrait) panel coordinates; LVGL applies the display
+    // rotation to pointer input, so the landscape UI receives rotated points.
+    static void TouchReadCallback(lv_indev_t* indev, lv_indev_data_t* data) {
+        auto dev = static_cast<i2c_master_dev_handle_t>(lv_indev_get_user_data(indev));
+        uint8_t cmd[11] = {0xb5, 0xab, 0xa5, 0x5a, 0x0, 0x0, 0x0, 0x0e, 0x0, 0x0, 0x0};
+        uint8_t buf[32] = {0};
+        if (i2c_master_transmit_receive(dev, cmd, sizeof(cmd), buf, sizeof(buf), 50) != ESP_OK) {
+            data->state = LV_INDEV_STATE_RELEASED;
+            return;
+        }
+        if (buf[1] > 0 && buf[1] < 5) {
+            uint16_t x = ((buf[2] & 0x0f) << 8) | buf[3];
+            uint16_t y = ((buf[4] & 0x0f) << 8) | buf[5];
+            data->point.x = x >= DISPLAY_WIDTH ? DISPLAY_WIDTH - 1 : x;
+            data->point.y = y >= DISPLAY_HEIGHT ? DISPLAY_HEIGHT - 1 : y;
+            data->state = LV_INDEV_STATE_PRESSED;
+        } else {
+            data->state = LV_INDEV_STATE_RELEASED;
+        }
+    }
+
+    void InitializeSensors() {
+        rtc_ = new Pcf85063(i2c_bus_, PCF85063_I2C_ADDR);
+        if (rtc_->present()) {
+            rtc_->RestoreSystemTime();
+        }
+        imu_ = new Qmi8658(i2c_bus_, QMI8658_I2C_ADDR);
+        if (!imu_->present() || !imu_->Initialize()) {
+            delete imu_;
+            imu_ = nullptr;
+        }
+        // Keep the RTC in step once XiaoZhi has synced the clock from the server.
+        esp_timer_create_args_t args = {};
+        args.callback = [](void* arg) {
+            auto rtc = static_cast<Pcf85063*>(arg);
+            if (rtc->present()) {
+                rtc->SaveSystemTime();
+            }
+        };
+        args.arg = rtc_;
+        args.dispatch_method = ESP_TIMER_TASK;
+        args.name = "rtc_sync";
+        esp_timer_handle_t timer = nullptr;
+        if (esp_timer_create(&args, &timer) == ESP_OK) {
+            esp_timer_start_periodic(timer, 30ULL * 60 * 1000000);  // every 30 min
+        }
+    }
+
+    void ApplyWifi(bool on) {
+        if (on) {
+            if (!network_started_) {
+                network_started_ = true;
+                WifiBoard::StartNetwork();
+            } else {
+                TryWifiConnect();
+            }
+        } else if (network_started_) {
+            esp_timer_stop(connect_timer_);
+            WifiManager::GetInstance().StopStation();  // stops esp_wifi
+            ESP_LOGI(TAG, "Wi-Fi radio off: offline MultiNet + SD voice mode");
+        }
+        if (display_ != nullptr) {
+            display_->UpdateStatusBar(true);
+        }
+    }
+
+    void RegisterMcpTools() {
+        auto& mcp = McpServer::GetInstance();
+        mcp.AddTool(
+            "self.cyberdeck.get_status",
+            "Get the Cyberdeck status: active tab, battery percent and charging state, Work/DND "
+            "mode, Anya affection and boredom, Wi-Fi, daily steps. RPG and Tama fields are "
+            "placeholders until those modules ship.",
+            PropertyList(), [this](const PropertyList&) -> ReturnValue {
+                static const char* tabs[] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
+                auto cfg = CyberdeckSettings::GetInstance().Get();
+                auto& behavior = AnyaBehaviorManager::GetInstance();
+                auto battery = battery_->Get();
+                cJSON* root = cJSON_CreateObject();
+                cJSON_AddStringToObject(root, "active_tab",
+                                        display_ ? tabs[display_->active_tab()] : "ANYA");
+                cJSON_AddNumberToObject(root, "battery_percent", battery.percent);
+                cJSON_AddNumberToObject(root, "battery_mv", battery.millivolts);
+                cJSON_AddBoolToObject(root, "charging", battery.charging);
+                cJSON_AddBoolToObject(root, "dnd", cfg.dnd);
+                cJSON_AddBoolToObject(root, "wifi_enabled", cfg.wifi_enabled);
+                cJSON_AddNumberToObject(root, "anya_affection", behavior.affection());
+                cJSON_AddNumberToObject(root, "anya_boredom", behavior.boredom());
+                cJSON_AddNumberToObject(root, "daily_steps", 0);
+                cJSON_AddStringToObject(root, "rpg", "not installed (Phase 4)");
+                cJSON_AddStringToObject(root, "tama_mood", "not installed (Phase 3)");
+                return root;
+            });
+    }
+
+public:
+    CyberdeckBoard() : boot_button_(BOOT_BUTTON_GPIO), pwr_button_(PWR_BUTTON_GPIO) {
+        CyberdeckSettings::GetInstance().Load();
+        InitializeI2c();
+        InitializeTca9554();
+        InitializeSpi();
+        battery_ = new BatteryMonitor();
+        battery_->Start();
+        InitializeDisplay();
+        InitializeButtons();
+        InitializeTouch();
+        InitializeSensors();
+        if (gpio_get_level(PWR_BUTTON_GPIO)) {
+            pwr_control_enabled_ = true;
+        }
+        GetBacklight()->SetBrightness(CyberdeckSettings::GetInstance().Get().brightness);
+        SdVoice::GetInstance().Mount();
+        AnyaBehaviorManager::GetInstance().Start(display_, imu_, battery_);
+        RegisterMcpTools();
+    }
+
+    void StartNetwork() override {
+        if (!CyberdeckSettings::GetInstance().Get().wifi_enabled) {
+            ESP_LOGI(TAG, "Wi-Fi disabled in [ SET ]: staying offline");
+            return;
+        }
+        network_started_ = true;
+        WifiBoard::StartNetwork();
+    }
+
+    AudioCodec* GetAudioCodec() override {
+        static BoxAudioCodec audio_codec(i2c_bus_, AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+                                         AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_BCLK,
+                                         AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT,
+                                         AUDIO_I2S_GPIO_DIN, AUDIO_CODEC_PA_PIN,
+                                         AUDIO_CODEC_ES8311_ADDR, AUDIO_CODEC_ES7210_ADDR,
+                                         AUDIO_INPUT_REFERENCE);
+        return &audio_codec;
+    }
+
+    Display* GetDisplay() override { return display_; }
+
+    Backlight* GetBacklight() override {
+        static CyberdeckBacklight backlight(
+            DISPLAY_BACKLIGHT_PIN, DISPLAY_BACKLIGHT_OUTPUT_INVERT, DISPLAY_BACKLIGHT_LEDC_MODE,
+            DISPLAY_BACKLIGHT_LEDC_TIMER, DISPLAY_BACKLIGHT_LEDC_CHANNEL, DISPLAY_BACKLIGHT_PWM_HZ);
+        return &backlight;
+    }
+
+    bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
+        if (battery_ == nullptr) {
+            return false;
+        }
+        auto r = battery_->Get();
+        if (r.percent < 0) {
+            return false;
+        }
+        level = r.percent;
+        charging = r.charging;
+        discharging = !r.charging;
+        return true;
+    }
+};
+
+DECLARE_BOARD(CyberdeckBoard);

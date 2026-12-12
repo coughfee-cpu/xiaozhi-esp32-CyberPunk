@@ -1802,6 +1802,41 @@ class LanguageBuildTests(unittest.TestCase):
                     if expected is None:
                         self.assertIn("CONFIG_WAKE_WORD_DISABLED=y", fragment)
 
+    def test_custom_wake_word_selects_multinet_and_phrases(self):
+        with self.mock_idf() as (_, configure, validate):
+            build.build_board(
+                "waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck",
+                name_filter="esp32-s3-touch-lcd-3.49-v2-cyberdeck",
+                wake_word="custom",
+                custom_wake_word="hi xiao wen,xiao wen,hi a ni ya,a ni ya",
+                custom_wake_word_display="小雯",
+                idf_version=(6, 1, 0),
+            )
+            fragment = configure.call_args.args[1]
+            self.assertIn("CONFIG_USE_CUSTOM_WAKE_WORD=y", fragment)
+            self.assertIn("CONFIG_USE_AFE_WAKE_WORD=n", fragment)
+            self.assertIn("CONFIG_SR_MN_CN_MULTINET7_QUANT=y", fragment)
+            self.assertIn(
+                'CONFIG_CUSTOM_WAKE_WORD="hi xiao wen,xiao wen,hi a ni ya,a ni ya"', fragment
+            )
+            self.assertIn('CONFIG_CUSTOM_WAKE_WORD_DISPLAY="小雯"', fragment)
+            self.assertFalse(any(item.startswith("CONFIG_SR_WN_") for item in fragment))
+            validate.assert_any_call(
+                ["CONFIG_USE_CUSTOM_WAKE_WORD", "CONFIG_SR_MN_CN_MULTINET7_QUANT"],
+                "--wake-word",
+            )
+
+    def test_custom_wake_word_phrase_requires_custom_mode(self):
+        with self.mock_idf() as (prepare, configure, _):
+            with self.assertRaisesRegex(ValueError, "require --wake-word custom"):
+                build.build_board(
+                    "waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck",
+                    name_filter="esp32-s3-touch-lcd-3.49-v2-cyberdeck",
+                    custom_wake_word="xiao wen", idf_version=(6, 1, 0),
+                )
+            prepare.assert_not_called()
+            configure.assert_not_called()
+
     def test_unavailable_wake_word_is_rejected_before_sdk_mutations(self):
         with self.mock_idf() as (prepare, configure, _):
             for board, name in (
@@ -1963,6 +1998,8 @@ class CliTests(unittest.TestCase):
             language=None,
             wake_word=None,
             wake_word_display_name=None,
+            custom_wake_word=None,
+            custom_wake_word_display=None,
             build_options=None,
             idf_version=(6, 0, 2),
         )

@@ -1,0 +1,294 @@
+#include "anya_behavior.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <ctime>
+
+#include <esp_log.h>
+#include <esp_random.h>
+#include <esp_timer.h>
+#include <wifi_manager.h>
+
+#include "application.h"
+#include "battery_monitor.h"
+#include "config.h"
+#include "cyberdeck_display.h"
+#include "cyberdeck_settings.h"
+#include "deck_sensors.h"
+#include "sd_voice.h"
+#include "settings.h"
+
+#define TAG "AnyaBehavior"
+
+namespace {
+constexpr int64_t kUsPerSec = 1000000LL;
+constexpr int64_t kUsPerMin = 60 * kUsPerSec;
+constexpr int kRestlessMin = 20;
+constexpr int kBoredMinLow = 45;
+constexpr int kBoredMinHigh = 75;
+constexpr int64_t kHeadpatCooldownUs = 30 * kUsPerSec;
+constexpr int64_t kPickupCooldownUs = 2 * kUsPerMin;
+constexpr int64_t kStillRequiredUs = 20 * kUsPerSec;
+constexpr int32_t kStillToleranceMg = 60;
+constexpr int32_t kPickupSpikeMg = 350;
+constexpr int64_t kHenshinDurationUs = 20 * kUsPerSec;
+constexpr const char* kKeyAffection = "affection";
+
+int RandomBoredThreshold() {
+    return kBoredMinLow + static_cast<int>(esp_random() % (kBoredMinHigh - kBoredMinLow + 1));
+}
+}  // namespace
+
+void AnyaBehaviorManager::Start(CyberdeckDisplay* display, Qmi8658* imu, BatteryMonitor* battery) {
+    display_ = display;
+    imu_ = imu;
+    battery_ = battery;
+    {
+        Settings settings(CyberdeckSettings::kNamespace, false);
+        affection_ = std::clamp<int>(settings.GetInt(kKeyAffection, 50), 0, 100);
+    }
+    bored_threshold_min_ = RandomBoredThreshold();
+    last_interaction_us_ = esp_timer_get_time();
+    xTaskCreate([](void* arg) { static_cast<AnyaBehaviorManager*>(arg)->Task(); }, "anya_behavior",
+                4096, this, 2, &task_);
+}
+
+void AnyaBehaviorManager::Task() {
+    int ticks = 0;
+    DeviceState last_state = Application::GetInstance().GetDeviceState();
+    while (true) {
+        // Board code cannot subscribe to the application's state machine, so
+        // watch the state here (50 ms latency is fine for audio arbitration).
+        DeviceState state = Application::GetInstance().GetDeviceState();
+        if (state != last_state) {
+            OnDeviceStateChanged(last_state, state);
+            last_state = state;
+        }
+        PollImu();  // 20 Hz
+        if (++ticks >= 20) {
+            ticks = 0;
+            TickSecond();
+        }
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
+bool AnyaBehaviorManager::IsQuietHours() const {
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    if (t.tm_year < 2025 - 1900) {
+        return false;  // clock unknown: do not guess
+    }
+    int minutes = t.tm_hour * 60 + t.tm_min;
+    return minutes >= (22 * 60 + 30) || minutes < (8 * 60);
+}
+
+bool AnyaBehaviorManager::IsOnline() const {
+    return CyberdeckSettings::GetInstance().Get().wifi_enabled &&
+           WifiManager::GetInstance().IsConnected();
+}
+
+bool AnyaBehaviorManager::Suppressed() const {
+    return CyberdeckSettings::GetInstance().Get().dnd || IsQuietHours();
+}
+
+void AnyaBehaviorManager::NotifyInteraction() {
+    last_interaction_us_ = esp_timer_get_time();
+    if (stage_ != IdleStage::kHappy) {
+        stage_ = IdleStage::kHappy;
+        bored_threshold_min_ = RandomBoredThreshold();
+    }
+    boredom_ = 0;
+}
+
+void AnyaBehaviorManager::AddAffection(int delta) {
+    int value = std::clamp(affection_.load() + delta, 0, 100);
+    affection_ = value;
+    Settings(CyberdeckSettings::kNamespace, true).SetInt(kKeyAffection, value);
+}
+
+bool AnyaBehaviorManager::OnHeadpat() {
+    NotifyInteraction();
+    int64_t now = esp_timer_get_time();
+    if (now - last_headpat_us_ < kHeadpatCooldownUs && last_headpat_us_ != 0) {
+        return false;
+    }
+    last_headpat_us_ = now;
+    AddAffection(2);
+    return true;
+}
+
+void AnyaBehaviorManager::SendSystemEvent(const char* event, const char* offline_clip) {
+    auto& app = Application::GetInstance();
+    if (display_ != nullptr) {
+        display_->WakeScreen();
+    }
+    if (IsOnline() && app.GetDeviceState() == kDeviceStateIdle) {
+        ESP_LOGI(TAG, "Invoking %s", event);
+        app.WakeWordInvoke(event);
+    } else if (offline_clip != nullptr) {
+        SdVoice::GetInstance().PlayVoice(offline_clip);
+    }
+}
+
+void AnyaBehaviorManager::TickSecond() {
+    int64_t now = esp_timer_get_time();
+
+    if (henshin_until_us_ > 0 && now > henshin_until_us_) {
+        henshin_until_us_ = 0;
+    }
+
+    CheckBattery();
+
+    // Boredom only accumulates while nobody is talking to her.
+    auto state = Application::GetInstance().GetDeviceState();
+    if (state != kDeviceStateIdle) {
+        last_interaction_us_ = now;
+    }
+    int idle_min = static_cast<int>((now - last_interaction_us_) / kUsPerMin);
+    boredom_ = std::min(100, idle_min * 100 / std::max(1, bored_threshold_min_));
+
+    if (Suppressed()) {
+        // DND / quiet hours: stay content and never escalate.
+        stage_ = IdleStage::kHappy;
+        return;
+    }
+
+    if (idle_min >= bored_threshold_min_) {
+        stage_ = IdleStage::kBored;
+        ESP_LOGI(TAG, "Bored after %d min idle", idle_min);
+        SendSystemEvent("[IDLE_BORED]", "bored");
+        AddAffection(-1);  // neglect costs a little affection
+        last_interaction_us_ = now;
+        bored_threshold_min_ = RandomBoredThreshold();
+        stage_ = IdleStage::kHappy;
+    } else if (idle_min >= kRestlessMin) {
+        stage_ = IdleStage::kRestless;
+    } else {
+        stage_ = IdleStage::kHappy;
+    }
+}
+
+void AnyaBehaviorManager::PollImu() {
+    if (imu_ == nullptr) {
+        return;
+    }
+    int32_t x, y, z;
+    if (!imu_->ReadAccel(x, y, z)) {
+        return;
+    }
+    // |a| without sqrt precision issues: integer sqrt is fine at mg scale.
+    int64_t sq = static_cast<int64_t>(x) * x + static_cast<int64_t>(y) * y + static_cast<int64_t>(z) * z;
+    int32_t mag = 0;
+    while (static_cast<int64_t>(mag + 64) * (mag + 64) <= sq) mag += 64;
+    while (static_cast<int64_t>(mag + 1) * (mag + 1) <= sq) mag++;
+
+    int64_t now = esp_timer_get_time();
+    int32_t delta = std::abs(mag - last_mag_mg_);
+    last_mag_mg_ = mag;
+
+    if (delta < kStillToleranceMg) {
+        if (still_since_us_ == 0) {
+            still_since_us_ = now;
+        }
+        return;
+    }
+
+    bool was_still = still_since_us_ != 0 && (now - still_since_us_) >= kStillRequiredUs;
+    still_since_us_ = 0;
+    if (delta >= kPickupSpikeMg && was_still && (now - last_pickup_us_) > kPickupCooldownUs) {
+        last_pickup_us_ = now;
+        NotifyInteraction();
+        if (!CyberdeckSettings::GetInstance().Get().dnd) {
+            ESP_LOGI(TAG, "Picked up (spike %ld mg)", static_cast<long>(delta));
+            SendSystemEvent("[PICKED_UP]", "picked_up");
+        } else if (display_ != nullptr) {
+            display_->WakeScreen();
+        }
+    }
+}
+
+void AnyaBehaviorManager::CheckBattery() {
+    if (battery_ == nullptr) {
+        return;
+    }
+    auto reading = battery_->Get();
+    if (reading.percent < 0) {
+        return;
+    }
+    if (reading.charging || reading.percent > BATTERY_LOW_PERCENT + 3) {
+        low_battery_warned_ = false;  // re-arm once charged
+        return;
+    }
+    if (reading.percent < BATTERY_LOW_PERCENT && !low_battery_warned_) {
+        low_battery_warned_ = true;
+        if (CyberdeckSettings::GetInstance().Get().dnd) {
+            return;  // icon still turns red; voice stays silent
+        }
+        if (display_ != nullptr) {
+            display_->WakeScreen();
+            display_->ShowAnyaLine(
+                "Master~ my battery is down to 15%, feed me USB-C juice soon!");
+        }
+        SdVoice::GetInstance().PlayVoice("low_battery");
+    }
+}
+
+void AnyaBehaviorManager::PlayHenshin() {
+    NotifyInteraction();
+    henshin_until_us_ = esp_timer_get_time() + kHenshinDurationUs;
+    if (display_ != nullptr) {
+        display_->WakeScreen();
+        display_->PlayHenshinAnimation();
+    }
+    SdVoice::GetInstance().PlayVoice("henshin");
+}
+
+void AnyaBehaviorManager::HandleOfflineCommand(const std::string& command) {
+    NotifyInteraction();
+    if (command == "henshin") {
+        PlayHenshin();
+    } else if (command == "status") {
+        if (display_ != nullptr && battery_ != nullptr) {
+            auto r = battery_->Get();
+            char line[96];
+            snprintf(line, sizeof(line), "Status: battery %d%%%s, affection %d, boredom %d",
+                     r.percent, r.charging ? " (charging)" : "", affection_.load(),
+                     boredom_.load());
+            display_->ShowAnyaLine(line);
+        }
+        SdVoice::GetInstance().PlayVoice("status");
+    } else if (command == "feed") {
+        AddAffection(5);
+        if (display_ != nullptr) {
+            display_->ShowHearts();
+            display_->ShowAnyaLine("Nom nom~ data snacks! Thank you!");
+        }
+        SdVoice::GetInstance().PlayVoice("feed");
+    } else if (command == "hello") {
+        if (display_ != nullptr) {
+            display_->ShowAnyaLine("Hi hi~ I'm right here!");
+        }
+        SdVoice::GetInstance().PlayVoice("hello");
+    }
+}
+
+void AnyaBehaviorManager::OnDeviceStateChanged(DeviceState old_state, DeviceState new_state) {
+    (void)old_state;
+    if (new_state != kDeviceStateIdle) {
+        // Audio arbitration: XiaoZhi owns the ES8311 while it is active.
+        SdVoice::GetInstance().Stop();
+        NotifyInteraction();
+        if (new_state == kDeviceStateListening && display_ != nullptr) {
+            display_->WakeScreen();
+        }
+    }
+}
+
+void AnyaBehaviorManager::OnDndChanged(bool dnd) {
+    NotifyInteraction();
+    if (dnd) {
+        SdVoice::GetInstance().Stop();
+    }
+}

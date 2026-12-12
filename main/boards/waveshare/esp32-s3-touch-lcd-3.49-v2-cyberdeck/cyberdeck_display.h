@@ -1,0 +1,137 @@
+#ifndef CYBERDECK_DISPLAY_H
+#define CYBERDECK_DISPLAY_H
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+
+#include "anya_sprite.h"
+#include "lcd_display.h"
+
+class Backlight;
+class BatteryMonitor;
+
+// Board hooks the [ SET ] tab needs but which live outside the UI.
+struct CyberdeckHooks {
+    std::function<void(bool)> on_wifi_toggle;
+    std::function<void(bool)> on_bt_toggle;
+};
+
+// 640 x 172 landscape Cyberdeck shell on the AXS15231B (portrait panel,
+// software-rotated). Replaces the stock LcdDisplay layout with:
+//   - a persistent 640 x 22 top status bar: [ ANYA | TAMA | RPG | MP3 | SET ],
+//     DND badge, Wi-Fi/BT, battery icon + %, clock, steps
+//   - a 640 x 150 viewport with one page per tab
+//   - screen auto-timeout with first-touch consumption on wake
+class CyberdeckDisplay : public LcdDisplay {
+public:
+    enum Tab : uint8_t { kTabAnya = 0, kTabTama, kTabRpg, kTabMp3, kTabSet, kTabCount };
+
+    CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel,
+                     Backlight* backlight, BatteryMonitor* battery, CyberdeckHooks hooks);
+    ~CyberdeckDisplay();
+
+    // Display overrides
+    void SetupUI() override;
+    bool SetEmotion(const char* emotion) override;
+    void SetChatMessage(const char* role, const char* content) override;
+    void RemoveChatMessage(const char* role, const char* content) override;
+    void ClearChatMessages() override;
+    void SetTheme(Theme* theme) override;
+    void SetHideSubtitle(bool hide) override;
+    void SetPreviewImage(std::unique_ptr<LvglImage> image) override;
+    void SetPowerSaveMode(bool on) override;
+    void UpdateStatusBar(bool update_all = false) override;
+
+    // Thread-safe helpers (take the LVGL lock).
+    void WakeScreen();
+    void ShowAnyaLine(const char* text);
+    void ShowHearts();
+    void PlayHenshinAnimation();
+    void ShowTab(Tab tab);
+
+    Tab active_tab() const { return active_tab_; }
+    bool screen_asleep() const { return asleep_; }
+
+private:
+    // Panel flush (software rotation + chunked DMA writes)
+    static bool FlushReadyCallback(esp_lcd_panel_io_handle_t panel_io,
+                                   esp_lcd_panel_io_event_data_t* edata, void* user_ctx);
+    static void FlushCallback(lv_display_t* drv, const lv_area_t* area, uint8_t* color_map);
+
+    void BuildStatusBar(lv_obj_t* screen);
+    void BuildAnyaPage(lv_obj_t* page);
+    void BuildSetPage(lv_obj_t* page);
+    void BuildPlaceholderPage(lv_obj_t* page, const char* title, const char* subtitle);
+    void RefreshSettingsWidgets();
+    void UpdateBatteryWidgets();
+    void OnUiTick();       // 100 ms, LVGL task
+    void OnSleepCheck();   // 500 ms, LVGL task
+    void EnterSleep();
+    void ExitSleepLocked();
+
+    static void OnTabClicked(lv_event_t* e);
+    static void OnPortraitEvent(lv_event_t* e);
+    static void OnTalkClicked(lv_event_t* e);
+    static void OnHenshinClicked(lv_event_t* e);
+    static void OnBatteryChipClicked(lv_event_t* e);
+    static void OnBrightnessEvent(lv_event_t* e);
+    static void OnVolumeEvent(lv_event_t* e);
+    static void OnTimeoutClicked(lv_event_t* e);
+    static void OnSwitchChanged(lv_event_t* e);
+    static void OnWakeCatcherPressed(lv_event_t* e);
+
+    Backlight* backlight_;
+    BatteryMonitor* battery_;
+    CyberdeckHooks hooks_;
+    AnyaSprite sprite_;
+
+    Tab active_tab_ = kTabAnya;
+    lv_obj_t* tab_buttons_[kTabCount] = {};
+    lv_obj_t* pages_[kTabCount] = {};
+
+    // Status bar extras
+    lv_obj_t* dnd_badge_ = nullptr;
+    lv_obj_t* bt_label_ = nullptr;
+    lv_obj_t* battery_pct_label_ = nullptr;
+    lv_obj_t* steps_label_ = nullptr;
+
+    // ANYA page
+    lv_obj_t* portrait_panel_ = nullptr;
+    lv_obj_t* focus_badge_ = nullptr;
+    lv_obj_t* anya_status_label_ = nullptr;
+    lv_obj_t* affection_bar_ = nullptr;
+    lv_obj_t* affection_label_ = nullptr;
+    lv_obj_t* boredom_bar_ = nullptr;
+    lv_obj_t* battery_chip_label_ = nullptr;
+    bool battery_chip_detailed_ = false;
+
+    // SET page
+    lv_obj_t* brightness_slider_ = nullptr;
+    lv_obj_t* brightness_label_ = nullptr;
+    lv_obj_t* volume_slider_ = nullptr;
+    lv_obj_t* volume_label_ = nullptr;
+    lv_obj_t* timeout_buttons_[4] = {};
+    lv_obj_t* wifi_switch_ = nullptr;
+    lv_obj_t* bt_switch_ = nullptr;
+    lv_obj_t* dnd_switch_ = nullptr;
+    lv_obj_t* set_battery_label_ = nullptr;
+
+    // Sleep / wake
+    lv_obj_t* wake_catcher_ = nullptr;
+    std::atomic<bool> asleep_{false};
+    lv_timer_t* ui_timer_ = nullptr;
+    lv_timer_t* sleep_timer_ = nullptr;
+
+    // Portrait animation state
+    int64_t next_blink_us_ = 0;
+    int64_t blink_until_us_ = 0;
+    int64_t emotion_until_us_ = 0;
+    AnyaSprite::Eyes emotion_eyes_ = AnyaSprite::Eyes::kOpen;
+    int64_t speech_until_us_ = 0;
+    uint32_t ui_ticks_ = 0;
+    bool last_low_battery_ = false;
+};
+
+#endif  // CYBERDECK_DISPLAY_H

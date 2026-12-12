@@ -1,0 +1,78 @@
+# Waveshare ESP32-S3-Touch-LCD-3.49B V2 — Cyberdeck Anya / 小雯
+
+Board variant for the Waveshare **ESP32-S3-Touch-LCD-3.49B V2 (Rev1.1)**, which is
+electrically identical to the ESP32-S3-Touch-LCD-3.49 V2. It reuses the V2 wiring from
+`../esp32-s3-touch-lcd-3.49-v2` (never the V1 pins) and replaces the stock UI with a
+640 × 172 landscape "Cyberdeck" shell.
+
+Build (the same command the CI `cyberdeck` job runs):
+
+```sh
+python3 scripts/build.py waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck \
+    --wake-word custom \
+    --custom-wake-word "hi xiao wen,xiao wen,hi a ni ya,a ni ya" \
+    --custom-wake-word-display "小雯"
+```
+
+## Pinout (V2)
+
+| Function | Pin |
+| --- | --- |
+| LCD (AXS15231B QSPI) | CS 9, PCLK 10, D0–D3 11–14, reset = TCA9554 EXIO5 |
+| Backlight PWM | GPIO42, LEDC **TIMER_1 / CHANNEL_1**, enable = TCA9554 EXIO1 |
+| Touch (I2C_NUM_1) | SDA 17, SCL 18, addr 0x3B |
+| Sensor bus (I2C_NUM_0) | SDA 47, SCL 48: PCF85063 0x51, QMI8658 0x6B, TCA9554, ES8311, ES7210 |
+| I2S | MCLK 7, BCLK 15, WS 46, DOUT 45, DIN 6 |
+| Battery sense | GPIO4 (ADC1_CH3), divider ×3 |
+| MicroSD (SPI2) | CS 38, MOSI 39, MISO 40, SCK 41 |
+| Buttons | BOOT 0, PWR 16 (power hold = TCA9554 EXIO6) |
+
+The backlight uses its own LEDC timer and channel so the shared `PwmBacklight`
+helper (TIMER_0 / CHANNEL_0) cannot retune it. The ES8311 MCLK on GPIO7 comes from the
+I2S peripheral, not LEDC.
+
+## Wake words
+
+The build parameters above select the ESP-SR MultiNet (`mn7_cn`) custom wake word with
+four aliases. The repository keeps wake-word settings out of board `config.json` files,
+so they are passed to `scripts/build.py` instead:
+`"hi xiao wen,xiao wen,hi a ni ya,a ni ya"`. Saying **"Hi 小雯"**, **"小雯"**,
+**"Hi Anya"** or **"Anya"** wakes the assistant. `CustomWakeWord` splits the list on
+commas and registers each alias as its own MultiNet command.
+
+## UI
+
+- Top bar (640 × 22): `[ ANYA | TAMA | RPG | MP3 | SET ]`, DND badge, Wi-Fi, BT,
+  battery icon + %, clock, steps. Tabs are 20 px tall but have a 44 px touch area.
+  The battery turns red below 15 %.
+- `[ ANYA ]`: 64 × 64 pixel-art portrait drawn at 2×, with blinking, idle fidgets,
+  a Work/DND desk pose, an armored Henshin pose and lip-sync while XiaoZhi speaks.
+  The HUD shows subtitles, affection and boredom bars, TALK / HENSHIN! buttons and a
+  battery chip (tap it to see the exact voltage).
+- `[ SET ]`: brightness (10–100 %), volume (0–100 %), screen timeout
+  (15 s / 30 s / 60 s / never), Wi-Fi, BLE and Work/DND toggles. These are saved in the
+  NVS namespace `cyberdeck_cfg`.
+- `[ TAMA ]`, `[ RPG ]`, `[ MP3 ]`: placeholders for later phases.
+
+## Offline voice clips
+
+Put 16-bit PCM WAV files (mono or stereo, any sample rate) in `/sdcard/voice/`:
+
+```
+henshin_master.wav   henshin_coughfee.wav
+bored_master.wav     bored_coughfee.wav
+picked_up_master.wav picked_up_coughfee.wav
+low_battery_master.wav ...
+status_*.wav  feed_*.wav  hello_*.wav
+```
+
+Each event picks the `_master` or `_coughfee` variant at random. A plain
+`<event>.wav` is used if neither variant exists.
+
+## Calibration notes
+
+- `BATTERY_DIVIDER_RATIO` in `config.h` is 3.0. Check it against a multimeter.
+- The board has no charger status pin, so the deck treats a sustained voltage rise,
+  or a reading above a full cell, as charging.
+- If touch comes out mirrored after the landscape rotation, change
+  `DISPLAY_LANDSCAPE_ROTATION` to `LV_DISPLAY_ROTATION_270`.

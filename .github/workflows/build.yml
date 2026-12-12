@@ -3,6 +3,11 @@ name: Build Boards
 on:
   # Manual runs exercise the full matrix, including CI-specific options.
   workflow_dispatch:
+    inputs:
+      cyberdeck_only:
+        description: "Only build the Cyberdeck Anya firmware (skip the board matrix)"
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -15,8 +20,43 @@ permissions:
   contents: read
 
 jobs:
+  # Cyberdeck Anya / 小雯: Waveshare ESP32-S3-Touch-LCD-3.49B V2 (Rev1.1).
+  # Built on every push so a fresh merged-binary.bin is always ready for
+  # WebSerial / USB-OTG flashing from a phone (flash it at offset 0x0).
+  cyberdeck:
+    name: Build Cyberdeck Anya (ESP32-S3-Touch-LCD-3.49 V2)
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:release-v6.1
+    env:
+      BOARD: waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck
+      VARIANT: esp32-s3-touch-lcd-3.49-v2-cyberdeck
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build esp32s3 merged binary
+        shell: bash
+        run: |
+          source "$IDF_PATH/export.sh"
+          idf.py --version
+          # Dual wake words "Hi 小雯" / "Anya" via ESP-SR MultiNet (mn7_cn).
+          python scripts/build.py "$BOARD" --name "$VARIANT" \
+            --wake-word custom \
+            --custom-wake-word "hi xiao wen,xiao wen,hi a ni ya,a ni ya" \
+            --custom-wake-word-display "小雯"
+          test -s build/merged-binary.bin
+
+      - name: Upload merged-binary.bin
+        uses: actions/upload-artifact@v7
+        with:
+          name: cyberdeck-anya_esp32-s3-touch-lcd-3.49-v2_${{ github.sha }}
+          path: build/merged-binary.bin
+          if-no-files-found: error
+
   prepare:
     name: Determine variants to build
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.cyberdeck_only) }}
     runs-on: ubuntu-latest
     container:
       image: espressif/idf:release-v6.1
