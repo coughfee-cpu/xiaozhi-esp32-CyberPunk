@@ -50,6 +50,7 @@ void CyberdeckBacklight::SetLevel(uint8_t percent) {
     if (percent > 100) {
         percent = 100;
     }
+    level_target_ = percent;
     target_brightness_ = percent;
     if (brightness_ == percent) {
         if (transition_timer_ != nullptr) {
@@ -69,4 +70,14 @@ void CyberdeckBacklight::SetBrightnessImpl(uint8_t brightness) {
     uint32_t duty = (1023u * EffectivePercent(brightness)) / 100u;
     ledc_set_duty(mode_, channel_, duty);
     ledc_update_duty(mode_, channel_);
+}
+
+bool CyberdeckBacklight::TakeExternalLevel(uint8_t& percent) {
+    uint8_t target = target_brightness_;
+    if (target == level_target_) {
+        return false;
+    }
+    level_target_ = target;
+    percent = target;
+    return true;
 }

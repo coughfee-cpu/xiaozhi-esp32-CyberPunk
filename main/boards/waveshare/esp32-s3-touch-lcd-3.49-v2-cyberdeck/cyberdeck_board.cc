@@ -367,20 +367,11 @@ private:
                 return root;
             });
 
-        // Registered before McpServer::AddCommonTools(), which skips duplicate names,
-        // so this replaces the generic tool: it saves to the Cyberdeck user
-        // brightness, keeps the 40 % duty floor and survives screen sleep.
-        mcp.AddTool("self.screen.set_brightness", "Set the brightness of the screen (10-100).",
-                    PropertyList({Property("brightness", kPropertyTypeInteger, 0, 100)}),
-                    [this](const PropertyList& properties) -> ReturnValue {
-                        int percent = properties["brightness"].value<int>();
-                        if (display_ != nullptr) {
-                            display_->SetUserBrightness(percent);
-                        } else {
-                            CyberdeckSettings::GetInstance().SetBrightness(percent);
-                        }
-                        return true;
-                    });
+        // self.screen.set_brightness is NOT registered here: McpServer::AddCommonTools()
+        // adds it for any board whose GetBacklight() is non-null, and registering it
+        // twice makes the server reject the whole tool list ("Duplicate tool names").
+        // The display adopts the level that tool sets (see CyberdeckBacklight::
+        // TakeExternalLevel), so it is still saved to cyberdeck_cfg and keeps the floor.
 
         mcp.AddTool(
             "self.cyberdeck.set_affinity",
@@ -478,6 +469,25 @@ public:
                                          AUDIO_I2S_GPIO_DIN, AUDIO_CODEC_PA_PIN,
                                          AUDIO_CODEC_ES8311_ADDR, AUDIO_CODEC_ES7210_ADDR,
                                          AUDIO_INPUT_REFERENCE);
+        // Same codec, pins and PA settings as the stock 3.49 V2 board. Only the
+        // volume curve differs: esp_codec_dev's default is a straight line from
+        // -50 dB (1 %) to 0 dB (100 %), which leaves 70 % at -15 dB and sounds
+        // quiet on this small speaker. This curve keeps the same 0 dB maximum
+        // (so 100 % is exactly as loud as stock and no louder, no extra clipping)
+        // but lifts the middle: 70 % is -4 dB instead of -15 dB.
+        static const bool curve_set = [] {
+            static const esp_codec_dev_vol_map_t kCurve[] = {
+                {.vol = 1, .db_value = -40.0f},  {.vol = 25, .db_value = -20.0f},
+                {.vol = 50, .db_value = -10.0f}, {.vol = 70, .db_value = -4.0f},
+                {.vol = 85, .db_value = -1.5f},  {.vol = 100, .db_value = 0.0f},
+            };
+            bool ok = audio_codec.SetOutputVolumeCurve(kCurve, sizeof(kCurve) / sizeof(kCurve[0]));
+            if (!ok) {
+                ESP_LOGW(TAG, "Could not set the speaker volume curve; using the default");
+            }
+            return ok;
+        }();
+        (void)curve_set;
         return &audio_codec;
     }
 

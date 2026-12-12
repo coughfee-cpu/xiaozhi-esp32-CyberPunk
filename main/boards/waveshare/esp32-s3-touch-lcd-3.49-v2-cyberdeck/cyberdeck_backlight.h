@@ -24,12 +24,19 @@ public:
     // 0 (screen off) reaches 0 % duty.
     static uint32_t EffectivePercent(uint8_t percent);
 
+    // True once when something other than SetLevel() (the built-in MCP tool
+    // self.screen.set_brightness, which calls Backlight::SetBrightness) picked a
+    // new level; `percent` is that level. The display then saves it as the user
+    // brightness so sleep/wake and reboots restore it.
+    bool TakeExternalLevel(uint8_t& percent);
+
 protected:
     void SetBrightnessImpl(uint8_t brightness) override;
 
 private:
     ledc_mode_t mode_;
     ledc_channel_t channel_;
+    volatile uint8_t level_target_ = 0;  // last level chosen through SetLevel()
 };
 
 #endif  // CYBERDECK_BACKLIGHT_H
