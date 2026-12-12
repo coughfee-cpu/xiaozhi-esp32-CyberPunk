@@ -38,7 +38,7 @@ constexpr uint32_t kColorDim = 0x5A6A8A;
 constexpr uint32_t kColorRed = 0xFF3B3B;
 constexpr uint32_t kColorGreen = 0x39FF14;
 
-constexpr int kTabWidth = 52;
+constexpr int kTabWidth = 58;
 constexpr int kTouchMin = 44;  // minimum touch hitbox
 
 const char* const kTabNames[CyberdeckDisplay::kTabCount] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
@@ -369,8 +369,10 @@ void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
         lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_STATE_CHECKED);
         lv_obj_set_style_text_color(btn, lv_color_hex(kColorCyan), 0);
         lv_obj_set_style_text_color(btn, lv_color_hex(kColorBg), LV_STATE_CHECKED);
-        // 20 px tall visually, 44 px tall to the finger.
-        lv_obj_set_ext_click_area(btn, (kTouchMin - (CYBERDECK_STATUS_HEIGHT - 2)) / 2);
+        // 20 px tall visually; ~48 px tall and 62 px wide to the finger. The
+        // status bar is created after the pages, so it wins the overlap.
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_ext_click_area(btn, (kTouchMin - (CYBERDECK_STATUS_HEIGHT - 2)) / 2 + 2);
         lv_obj_t* label = lv_label_create(btn);
         lv_label_set_text(label, kTabNames[i]);
         lv_obj_center(label);
@@ -463,11 +465,12 @@ void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
     lv_bar_set_range(affection_bar_, 0, 100);
     StyleBar(affection_bar_, kColorMagenta);
 
-    lv_obj_t* bored_label = MakeLabel(hud, "BORED", kColorYellow);
-    lv_obj_set_pos(bored_label, 176, 2);
+    mood_label_ = MakeLabel(hud, "HAPPY", kColorYellow);
+    lv_obj_set_width(mood_label_, 84);
+    lv_obj_set_pos(mood_label_, 176, 2);
     boredom_bar_ = lv_bar_create(hud);
-    lv_obj_set_size(boredom_bar_, 80, 8);
-    lv_obj_set_pos(boredom_bar_, 230, 8);
+    lv_obj_set_size(boredom_bar_, 50, 8);
+    lv_obj_set_pos(boredom_bar_, 262, 8);
     lv_bar_set_range(boredom_bar_, 0, 100);
     StyleBar(boredom_bar_, kColorYellow);
 
@@ -484,13 +487,10 @@ void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
     lv_obj_set_pos(chat_message_label_, 6, 24);
     lv_obj_set_style_text_line_space(chat_message_label_, 1, 0);
 
-    lv_obj_t* talk = MakeNeonButton(hud, "TALK", 96, kTouchMin, kColorCyan);
+    // TALK spans the bottom-left action area up to the battery card.
+    lv_obj_t* talk = MakeNeonButton(hud, "TALK", 224, kTouchMin, kColorCyan);
     lv_obj_set_pos(talk, 6, 98);
     lv_obj_add_event_cb(talk, OnTalkClicked, LV_EVENT_CLICKED, this);
-
-    lv_obj_t* henshin = MakeNeonButton(hud, "HENSHIN!", 120, kTouchMin, kColorMagenta);
-    lv_obj_set_pos(henshin, 110, 98);
-    lv_obj_add_event_cb(henshin, OnHenshinClicked, LV_EVENT_CLICKED, this);
 
     lv_obj_t* chip = MakeNeonButton(hud, "", 250, kTouchMin, kColorGreen);
     lv_obj_set_pos(chip, 238, 98);
@@ -779,6 +779,12 @@ void CyberdeckDisplay::SetPowerSaveMode(bool on) { (void)on; }
 
 // ============================================================== helpers (thread-safe)
 
+void CyberdeckDisplay::ShowReaction(const char* text) {
+    snprintf(reaction_text_, sizeof(reaction_text_), "%s", text != nullptr ? text : "");
+    reaction_until_us_ = esp_timer_get_time() + 3 * 1000000LL;
+    ui_ticks_ = (ui_ticks_ / 10) * 10 + 9;  // refresh the HUD on the next tick
+}
+
 void CyberdeckDisplay::ShowAnyaLine(const char* text) {
     SetChatMessage("assistant", text);
 }
@@ -932,6 +938,24 @@ void CyberdeckDisplay::OnUiTick() {
         blink_until_us_ = now + 150000;
         next_blink_us_ = now + (2500 + esp_random() % 3500) * 1000LL;
     }
+    auto mood = behavior.mood();
+    switch (mood) {
+        case AnyaBehaviorManager::Mood::kShy:
+        case AnyaBehaviorManager::Mood::kHappy:
+            frame.eyes = AnyaSprite::Eyes::kOpen;
+            break;
+        case AnyaBehaviorManager::Mood::kBored:
+            frame.eyes = AnyaSprite::Eyes::kSad;
+            break;
+        case AnyaBehaviorManager::Mood::kSleepy:
+            frame.eyes = ((ui_ticks_ / 20) % 4 == 0) ? AnyaSprite::Eyes::kOpen : AnyaSprite::Eyes::kClosed;
+            break;
+        default:
+            break;
+    }
+    if (mood == AnyaBehaviorManager::Mood::kShy) {
+        frame.eyes = AnyaSprite::Eyes::kHappy;
+    }
     if (now < emotion_until_us_) {
         frame.eyes = emotion_eyes_;
     }
@@ -957,6 +981,8 @@ void CyberdeckDisplay::OnUiTick() {
     if (speaking && state != kDeviceStateListening) {
         static const uint8_t kPattern[] = {0, 1, 2, 1, 2, 2, 1, 0, 1, 2};
         frame.mouth = kPattern[(ui_ticks_ + (esp_random() & 1)) % sizeof(kPattern)];
+    } else if (mood == AnyaBehaviorManager::Mood::kSurprised) {
+        frame.mouth = 2;  // little "o!"
     } else if (frame.eyes == AnyaSprite::Eyes::kHappy) {
         frame.mouth = 1;
     }
@@ -978,20 +1004,41 @@ void CyberdeckDisplay::OnUiTick() {
     lv_label_set_text(affection_label_, buf);
     lv_bar_set_value(boredom_bar_, behavior.boredom(), LV_ANIM_ON);
 
-    const char* mood = "~ humming happily ~";
-    if (cfg.dnd) {
-        mood = "WORK MODE - shh";
-    } else if (state == kDeviceStateListening) {
-        mood = "Listening...";
-    } else if (state == kDeviceStateSpeaking) {
-        mood = "Talking~";
-    } else if (stage == AnyaBehaviorManager::IdleStage::kRestless) {
-        mood = "*taps the glass* so bored...";
-    } else if (!behavior.IsOnline()) {
-        mood = "OFFLINE MODE";
+    if (mood_label_ != nullptr) {
+        static const uint32_t kMoodColors[] = {kColorGreen,  kColorCyan,   kColorMagenta,
+                                               kColorYellow, kColorYellow, kColorDim};
+        const char* name = AnyaBehaviorManager::MoodName(mood);
+        if (strcmp(lv_label_get_text(mood_label_), name) != 0) {
+            lv_label_set_text(mood_label_, name);
+            lv_obj_set_style_text_color(mood_label_,
+                                        lv_color_hex(kMoodColors[static_cast<int>(mood) % 6]), 0);
+        }
     }
-    if (strcmp(lv_label_get_text(anya_status_label_), mood) != 0) {
-        lv_label_set_text(anya_status_label_, mood);
+
+    const char* line = "~ humming happily ~";
+    if (now < reaction_until_us_) {
+        line = reaction_text_;
+    } else if (cfg.dnd) {
+        line = "WORK MODE - shh";
+    } else if (state == kDeviceStateListening) {
+        line = "Listening...";
+    } else if (state == kDeviceStateSpeaking) {
+        line = "Talking~";
+    } else if (mood == AnyaBehaviorManager::Mood::kShy) {
+        line = "e-eh?! *blushes*";
+    } else if (mood == AnyaBehaviorManager::Mood::kSurprised) {
+        line = "Whoa?!";
+    } else if (mood == AnyaBehaviorManager::Mood::kSleepy) {
+        line = "zzz... so sleepy";
+    } else if (stage == AnyaBehaviorManager::IdleStage::kRestless) {
+        line = "*taps the glass* so bored...";
+    } else if (mood == AnyaBehaviorManager::Mood::kBored) {
+        line = "Hmm... play with me?";
+    } else if (!behavior.IsOnline()) {
+        line = "OFFLINE MODE";
+    }
+    if (strcmp(lv_label_get_text(anya_status_label_), line) != 0) {
+        lv_label_set_text(anya_status_label_, line);
     }
     UpdateBatteryWidgets();
 }
@@ -1074,11 +1121,11 @@ void CyberdeckDisplay::OnPortraitEvent(lv_event_t* e) {
         return;
     }
     switch (lv_event_get_code(e)) {
-        case LV_EVENT_CLICKED:
-        case LV_EVENT_PRESSING:  // rubbing counts as a headpat too
+        case LV_EVENT_CLICKED:  // headpat: +1 affection
             if (behavior.OnHeadpat()) {
                 self->ShowHearts();
                 self->SetEmotion("happy");
+                self->ShowReaction("*happy wiggle* +1 AFF");
             }
             break;
         case LV_EVENT_LONG_PRESSED:
@@ -1098,11 +1145,6 @@ void CyberdeckDisplay::OnTalkClicked(lv_event_t* e) {
     } else {
         behavior.HandleOfflineCommand("hello");
     }
-}
-
-void CyberdeckDisplay::OnHenshinClicked(lv_event_t* e) {
-    (void)e;
-    AnyaBehaviorManager::GetInstance().PlayHenshin();
 }
 
 void CyberdeckDisplay::OnBatteryChipClicked(lv_event_t* e) {
