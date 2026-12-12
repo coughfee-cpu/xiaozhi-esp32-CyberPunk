@@ -44,11 +44,13 @@ jobs:
           idf.py --version
           # Chinese MultiNet (mn7_cn) custom wake words: "Hi 小雯" / "小雯" / "Hi Anya" / "Anya".
           # Passing --wake-word stops build.py from choosing its default WakeNet model.
+          # Threshold 30 (default 20) cuts false wakes on these short phrases.
           python scripts/build.py "$BOARD" --name "$VARIANT" \
             --language zh-CN \
             --wake-word custom \
             --custom-wake-word "hi xiao wen,xiao wen,hi a ni ya,a ni ya" \
-            --custom-wake-word-display "小雯"
+            --custom-wake-word-display "小雯" \
+            --custom-wake-word-threshold 30
 
       - name: Verify wake-word configuration
         shell: bash
@@ -58,7 +60,8 @@ jobs:
             'CONFIG_LANGUAGE_ZH_CN=y' \
             'CONFIG_USE_CUSTOM_WAKE_WORD=y' \
             'CONFIG_SR_MN_CN_MULTINET7_QUANT=y' \
-            'CONFIG_CUSTOM_WAKE_WORD="hi xiao wen,xiao wen,hi a ni ya,a ni ya"'; do
+            'CONFIG_CUSTOM_WAKE_WORD="hi xiao wen,xiao wen,hi a ni ya,a ni ya"' \
+            'CONFIG_CUSTOM_WAKE_WORD_THRESHOLD=30'; do
             grep -qxF "$opt" sdkconfig || { echo "::error::missing $opt in sdkconfig"; exit 1; }
           done
           if grep -qE '^CONFIG_(USE_AFE_WAKE_WORD|SR_WN_[A-Z0-9_]+)=y' sdkconfig; then

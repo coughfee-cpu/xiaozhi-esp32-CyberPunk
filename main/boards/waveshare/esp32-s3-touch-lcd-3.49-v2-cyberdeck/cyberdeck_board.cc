@@ -386,18 +386,26 @@ private:
 
         mcp.AddTool(
             "self.cyberdeck.set_mood",
-            "Set Anya's on-screen mood for a while: HAPPY, SHY, SURPRISED, BORED or SLEEPY. "
-            "Use it to match how Anya feels in the conversation.",
+            "Set Anya's on-screen mood and face for a while: HAPPY, SHY, SURPRISED, BORED, "
+            "SLEEPY, ANGRY, SAD, DISAPPOINTED, CURIOUS or DIZZY (a 3 second head-spin). Use it "
+            "to match how Anya feels in the conversation.",
             PropertyList({Property("mood", kPropertyTypeString)}),
             [](const PropertyList& properties) -> ReturnValue {
                 auto name = properties["mood"].value<std::string>();
+                auto& behavior = AnyaBehaviorManager::GetInstance();
                 AnyaBehaviorManager::Mood mood;
                 if (!AnyaBehaviorManager::ParseMood(name, mood) ||
                     mood == AnyaBehaviorManager::Mood::kListening) {
                     // C++ exceptions are disabled in this firmware: report in-band.
-                    return std::string("error: mood must be HAPPY, SHY, SURPRISED, BORED or SLEEPY");
+                    return std::string(
+                        "error: mood must be HAPPY, SHY, SURPRISED, BORED, SLEEPY, ANGRY, SAD, "
+                        "DISAPPOINTED, CURIOUS or DIZZY");
                 }
-                AnyaBehaviorManager::GetInstance().SetMood(mood, 120);
+                if (mood == AnyaBehaviorManager::Mood::kDizzy) {
+                    behavior.TriggerDizzy();
+                } else {
+                    behavior.SetMood(mood, 120, true);
+                }
                 return std::string(AnyaBehaviorManager::MoodName(mood));
             });
     }
@@ -419,6 +427,7 @@ private:
         }
         late_init_done_ = true;
         InitializeSensors();
+        Application::GetInstance().GetAudioService().SetEchoTailGuardMs(AUDIO_ECHO_TAIL_GUARD_MS);
         SdVoice::GetInstance().Mount();
         AnyaBehaviorManager::GetInstance().Start(display_, imu_, battery_);
     }
@@ -468,7 +477,7 @@ public:
                                          AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT,
                                          AUDIO_I2S_GPIO_DIN, AUDIO_CODEC_PA_PIN,
                                          AUDIO_CODEC_ES8311_ADDR, AUDIO_CODEC_ES7210_ADDR,
-                                         AUDIO_INPUT_REFERENCE);
+                                         AUDIO_INPUT_REFERENCE, AUDIO_INPUT_GAIN_DB);
         // Same codec, pins and PA settings as the stock 3.49 V2 board. Only the
         // volume curve differs: esp_codec_dev's default is a straight line from
         // -50 dB (1 %) to 0 dB (100 %), which leaves 70 % at -15 dB and sounds

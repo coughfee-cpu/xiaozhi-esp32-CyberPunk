@@ -144,24 +144,6 @@ void StyleSwitch(lv_obj_t* sw) {
     lv_obj_set_ext_click_area(sw, 8);
 }
 
-AnyaSprite::Eyes EyesForEmotion(const char* emotion) {
-    if (emotion == nullptr) {
-        return AnyaSprite::Eyes::kOpen;
-    }
-    static const char* happy[] = {"happy", "laughing", "funny", "loving", "winking", "cool",
-                                  "delicious", "kissy", "confident", "relaxed", "silly"};
-    static const char* sad[] = {"sad", "crying", "embarrassed", "angry", "shocked", "surprised"};
-    for (auto e : happy) {
-        if (strcmp(emotion, e) == 0) return AnyaSprite::Eyes::kHappy;
-    }
-    for (auto e : sad) {
-        if (strcmp(emotion, e) == 0) return AnyaSprite::Eyes::kSad;
-    }
-    if (strcmp(emotion, "sleepy") == 0) {
-        return AnyaSprite::Eyes::kClosed;
-    }
-    return AnyaSprite::Eyes::kOpen;
-}
 }  // namespace
 
 // ============================================================== panel flush
@@ -469,6 +451,7 @@ void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
 
     mood_label_ = MakeLabel(hud, "HAPPY", kColorYellow);
     lv_obj_set_width(mood_label_, 84);
+    lv_label_set_long_mode(mood_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);  // fits "DISAPPOINTED"
     lv_obj_set_pos(mood_label_, 176, 2);
     boredom_bar_ = lv_bar_create(hud);
     lv_obj_set_size(boredom_bar_, 50, 8);
@@ -693,8 +676,9 @@ void CyberdeckDisplay::UpdateStatusBar(bool update_all) {
 // ============================================================== Display overrides
 
 bool CyberdeckDisplay::SetEmotion(const char* emotion) {
-    emotion_eyes_ = EyesForEmotion(emotion);
-    emotion_until_us_ = esp_timer_get_time() + 4 * 1000000LL;
+    // XiaoZhi emotions drive Anya's mood/face (angry, sad/crying, confused/
+    // thinking/curious, surprised, happy, ...); "neutral" keeps the current one.
+    AnyaBehaviorManager::GetInstance().OnEmotion(emotion);
     return true;
 }
 
@@ -839,6 +823,7 @@ void CyberdeckDisplay::SetUserBrightness(int percent) {
 }
 
 void CyberdeckDisplay::ShowReaction(const char* text) {
+    DisplayLockGuard lock(this);  // also called from the behavior task (dizzy)
     snprintf(reaction_text_, sizeof(reaction_text_), "%s", text != nullptr ? text : "");
     reaction_until_us_ = esp_timer_get_time() + 3 * 1000000LL;
     ui_ticks_ = (ui_ticks_ / 10) * 10 + 9;  // refresh the HUD on the next tick
@@ -997,36 +982,66 @@ void CyberdeckDisplay::OnUiTick() {
         blink_until_us_ = now + 150000;
         next_blink_us_ = now + (2500 + esp_random() % 3500) * 1000LL;
     }
+    using Mood = AnyaBehaviorManager::Mood;
     auto mood = behavior.mood();
     switch (mood) {
-        case AnyaBehaviorManager::Mood::kShy:
-        case AnyaBehaviorManager::Mood::kHappy:
-            frame.eyes = AnyaSprite::Eyes::kOpen;
+        case Mood::kShy:
+            frame.eyes = AnyaSprite::Eyes::kHappy;
             break;
-        case AnyaBehaviorManager::Mood::kBored:
-            frame.eyes = AnyaSprite::Eyes::kSad;
+        case Mood::kBored:
+            frame.eyes = AnyaSprite::Eyes::kFlat;
             break;
-        case AnyaBehaviorManager::Mood::kSleepy:
+        case Mood::kSleepy:
             frame.eyes = ((ui_ticks_ / 20) % 4 == 0) ? AnyaSprite::Eyes::kOpen : AnyaSprite::Eyes::kClosed;
             break;
+        case Mood::kAngry:
+            frame.eyes = AnyaSprite::Eyes::kAngry;
+            frame.decor = AnyaSprite::Decor::kVein;
+            frame.mouth = 3;
+            break;
+        case Mood::kSad:
+            frame.eyes = AnyaSprite::Eyes::kSad;
+            frame.decor = AnyaSprite::Decor::kTear;
+            frame.mouth = 3;
+            break;
+        case Mood::kDisappointed:
+            frame.eyes = AnyaSprite::Eyes::kFlat;
+            frame.decor = AnyaSprite::Decor::kSweat;
+            frame.mouth = 3;
+            break;
+        case Mood::kCurious:
+            frame.eyes = AnyaSprite::Eyes::kCurious;
+            frame.decor = AnyaSprite::Decor::kQuestion;
+            frame.tilt = 1;
+            frame.mouth = 1;  // little "o"
+            frame.phase = static_cast<uint8_t>((ui_ticks_ / 4) % 2);  // "?" twinkle
+            break;
+        case Mood::kDizzy: {
+            // Spinning @_@ eyes, stars circling, head wobbling side to side.
+            static const int8_t kWobble[] = {0, 1, 2, 2, 1, 0, -1, -2, -2, -1};
+            frame.eyes = AnyaSprite::Eyes::kSpiral;
+            frame.decor = AnyaSprite::Decor::kStars;
+            frame.mouth = 4;
+            frame.phase = static_cast<uint8_t>(ui_ticks_ % 8);
+            frame.offset_x = kWobble[ui_ticks_ % sizeof(kWobble)];
+            frame.tilt = static_cast<int8_t>(kWobble[(ui_ticks_ + 3) % sizeof(kWobble)] / 2);
+            break;
+        }
         default:
             break;
     }
-    if (mood == AnyaBehaviorManager::Mood::kShy) {
-        frame.eyes = AnyaSprite::Eyes::kHappy;
-    }
-    if (now < emotion_until_us_) {
-        frame.eyes = emotion_eyes_;
-    }
-    if (now < blink_until_us_) {
+    const bool dizzy = mood == Mood::kDizzy;
+    if (now < blink_until_us_ && !dizzy && mood != Mood::kAngry) {
         frame.eyes = AnyaSprite::Eyes::kClosed;
     }
 
     // Idle fidgets / restless sway
     auto stage = behavior.idle_stage();
-    if (stage == AnyaBehaviorManager::IdleStage::kRestless) {
+    if (dizzy) {
+        // the wobble above owns the offsets
+    } else if (stage == AnyaBehaviorManager::IdleStage::kRestless) {
         frame.offset_x = ((ui_ticks_ / 3) % 4 == 0) ? 1 : ((ui_ticks_ / 3) % 4 == 2 ? -1 : 0);
-        if ((ui_ticks_ % 80) < 10) {
+        if ((ui_ticks_ % 80) < 10 && frame.decor == AnyaSprite::Decor::kNone) {
             frame.eyes = AnyaSprite::Eyes::kSad;  // sigh
         }
     } else if (stage == AnyaBehaviorManager::IdleStage::kHappy && !cfg.dnd) {
@@ -1037,9 +1052,11 @@ void CyberdeckDisplay::OnUiTick() {
     auto state = app.GetDeviceState();
     bool speaking = state == kDeviceStateSpeaking || SdVoice::GetInstance().IsPlaying() ||
                     now < speech_until_us_;
-    if (speaking && state != kDeviceStateListening) {
+    if (speaking && state != kDeviceStateListening && !dizzy) {
         static const uint8_t kPattern[] = {0, 1, 2, 1, 2, 2, 1, 0, 1, 2};
         frame.mouth = kPattern[(ui_ticks_ + (esp_random() & 1)) % sizeof(kPattern)];
+    } else if (frame.mouth != 0) {
+        // expression mouth (frown / wavy) set above
     } else if (mood == AnyaBehaviorManager::Mood::kSurprised) {
         frame.mouth = 2;  // little "o!"
     } else if (frame.eyes == AnyaSprite::Eyes::kHappy) {
@@ -1064,25 +1081,43 @@ void CyberdeckDisplay::OnUiTick() {
     lv_bar_set_value(boredom_bar_, behavior.boredom(), LV_ANIM_ON);
 
     if (mood_label_ != nullptr) {
-        static const uint32_t kMoodColors[] = {kColorGreen,  kColorCyan,   kColorMagenta,
-                                               kColorYellow, kColorYellow, kColorDim};
+        // Same order as AnyaBehaviorManager::Mood.
+        static const uint32_t kMoodColors[] = {
+            kColorGreen,  kColorCyan, kColorMagenta, kColorYellow, kColorYellow, kColorDim,
+            kColorRed,    kColorCyan, kColorDim,     kColorYellow, kColorMagenta,
+        };
+        static_assert(sizeof(kMoodColors) / sizeof(kMoodColors[0]) ==
+                          AnyaBehaviorManager::kMoodCount,
+                      "one colour per mood");
         const char* name = AnyaBehaviorManager::MoodName(mood);
         if (strcmp(lv_label_get_text(mood_label_), name) != 0) {
             lv_label_set_text(mood_label_, name);
-            lv_obj_set_style_text_color(mood_label_,
-                                        lv_color_hex(kMoodColors[static_cast<int>(mood) % 6]), 0);
+            lv_obj_set_style_text_color(
+                mood_label_,
+                lv_color_hex(kMoodColors[static_cast<int>(mood) % AnyaBehaviorManager::kMoodCount]),
+                0);
         }
     }
 
     const char* line = "~ humming happily ~";
     if (now < reaction_until_us_) {
         line = reaction_text_;
+    } else if (mood == AnyaBehaviorManager::Mood::kDizzy) {
+        line = "Whoa, my head is spinning~!";
     } else if (cfg.dnd) {
         line = "WORK MODE - shh";
     } else if (state == kDeviceStateListening) {
         line = "Listening...";
     } else if (state == kDeviceStateSpeaking) {
         line = "Talking~";
+    } else if (mood == AnyaBehaviorManager::Mood::kAngry) {
+        line = "Hmph! *puffs cheeks*";
+    } else if (mood == AnyaBehaviorManager::Mood::kSad) {
+        line = "*sniff*... so sad...";
+    } else if (mood == AnyaBehaviorManager::Mood::kDisappointed) {
+        line = "...seriously, Master?";
+    } else if (mood == AnyaBehaviorManager::Mood::kCurious) {
+        line = "Hmm? What's that~?";
     } else if (mood == AnyaBehaviorManager::Mood::kShy) {
         line = "e-eh?! *blushes*";
     } else if (mood == AnyaBehaviorManager::Mood::kSurprised) {

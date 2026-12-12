@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 
 #include <esp_log.h>
@@ -36,6 +37,13 @@ constexpr int64_t kStillRequiredUs = 20 * kUsPerSec;
 constexpr int32_t kStillToleranceMg = 60;
 constexpr int32_t kPickupSpikeMg = 350;
 constexpr int64_t kHenshinDurationUs = 20 * kUsPerSec;
+constexpr int32_t kShakeThresholdMg = 2200;     // 2.2 g
+constexpr int kShakeMinSamples = 2;             // over-threshold samples ...
+constexpr uint8_t kShakeWindowMask = 0xFF;      // ... within the last 8 x 50 ms
+constexpr int kDizzySeconds = 3;
+constexpr int64_t kDizzyRearmUs = 5 * kUsPerSec;  // after a spin starts
+constexpr int64_t kPickupConfirmUs = 600000;      // wait to rule out a shake
+constexpr int kEmotionHoldSeconds = 6;
 constexpr const char* kKeyAffection = "affection";
 
 int RandomBoredThreshold() {
@@ -137,7 +145,14 @@ int AnyaBehaviorManager::ApplyAffinityDelta(int delta) {
     return affection_;
 }
 
-void AnyaBehaviorManager::SetMood(Mood mood, int hold_s) {
+bool AnyaBehaviorManager::dizzy_active() const {
+    return mood_ == Mood::kDizzy && esp_timer_get_time() < mood_hold_until_us_;
+}
+
+void AnyaBehaviorManager::SetMood(Mood mood, int hold_s, bool force) {
+    if (!force && mood != Mood::kDizzy && dizzy_active()) {
+        return;  // let the head-spin finish
+    }
     mood_ = mood;
     mood_hold_until_us_ = esp_timer_get_time() + static_cast<int64_t>(std::max(0, hold_s)) * kUsPerSec;
 }
@@ -150,6 +165,11 @@ const char* AnyaBehaviorManager::MoodName(Mood mood) {
         case Mood::kSurprised: return "SURPRISED";
         case Mood::kBored: return "BORED";
         case Mood::kSleepy: return "SLEEPY";
+        case Mood::kAngry: return "ANGRY";
+        case Mood::kSad: return "SAD";
+        case Mood::kDisappointed: return "DISAPPOINTED";
+        case Mood::kCurious: return "CURIOUS";
+        case Mood::kDizzy: return "DIZZY";
     }
     return "HAPPY";
 }
@@ -159,15 +179,66 @@ bool AnyaBehaviorManager::ParseMood(const std::string& name, Mood& mood) {
     for (char c : name) {
         upper.push_back(static_cast<char>(toupper(static_cast<unsigned char>(c))));
     }
-    static const Mood kAll[] = {Mood::kHappy, Mood::kListening, Mood::kShy,
-                                Mood::kSurprised, Mood::kBored, Mood::kSleepy};
-    for (Mood m : kAll) {
+    for (int i = 0; i < kMoodCount; i++) {
+        Mood m = static_cast<Mood>(i);
         if (upper == MoodName(m)) {
             mood = m;
             return true;
         }
     }
     return false;
+}
+
+bool AnyaBehaviorManager::MoodForEmotion(const char* emotion, Mood& mood) {
+    if (emotion == nullptr) {
+        return false;
+    }
+    static const struct {
+        const char* emotion;
+        Mood mood;
+    } kMap[] = {
+        {"happy", Mood::kHappy},        {"laughing", Mood::kHappy},
+        {"funny", Mood::kHappy},        {"loving", Mood::kHappy},
+        {"winking", Mood::kHappy},      {"cool", Mood::kHappy},
+        {"delicious", Mood::kHappy},    {"kissy", Mood::kHappy},
+        {"confident", Mood::kHappy},    {"relaxed", Mood::kHappy},
+        {"silly", Mood::kHappy},        {"angry", Mood::kAngry},
+        {"sad", Mood::kSad},            {"crying", Mood::kSad},
+        {"confused", Mood::kCurious},   {"thinking", Mood::kCurious},
+        {"curious", Mood::kCurious},    {"surprised", Mood::kSurprised},
+        {"shocked", Mood::kSurprised},  {"embarrassed", Mood::kShy},
+        {"shy", Mood::kShy},            {"sleepy", Mood::kSleepy},
+        {"disappointed", Mood::kDisappointed},
+        {"dizzy", Mood::kDizzy},
+    };
+    for (const auto& entry : kMap) {
+        if (strcmp(emotion, entry.emotion) == 0) {
+            mood = entry.mood;
+            return true;
+        }
+    }
+    return false;
+}
+
+void AnyaBehaviorManager::OnEmotion(const char* emotion) {
+    Mood mood;
+    if (!MoodForEmotion(emotion, mood)) {
+        return;  // "neutral" etc.: keep whatever the idle/voice logic shows
+    }
+    if (mood == Mood::kDizzy) {
+        TriggerDizzy();
+        return;
+    }
+    SetMood(mood, kEmotionHoldSeconds);
+}
+
+void AnyaBehaviorManager::TriggerDizzy() {
+    last_dizzy_us_ = esp_timer_get_time();
+    SetMood(Mood::kDizzy, kDizzySeconds, true);
+    if (display_ != nullptr) {
+        display_->WakeScreen();
+        display_->ShowReaction("Whoa, my head is spinning~!");
+    }
 }
 
 void AnyaBehaviorManager::UpdateMood(DeviceState state, int idle_min) {
@@ -257,6 +328,24 @@ void AnyaBehaviorManager::PollImu() {
     int32_t delta = std::abs(mag - last_mag_mg_);
     last_mag_mg_ = mag;
 
+    // Shake -> DIZZY: 2+ samples above 2.2 g within the last 400 ms.
+    shake_bits_ = static_cast<uint8_t>((shake_bits_ << 1) | (mag > kShakeThresholdMg ? 1 : 0));
+    if (__builtin_popcount(shake_bits_ & kShakeWindowMask) >= kShakeMinSamples &&
+        (last_dizzy_us_ == 0 || now - last_dizzy_us_ >= kDizzyRearmUs)) {
+        ESP_LOGI(TAG, "Shake detected (%ld mg): dizzy", static_cast<long>(mag));
+        pending_pickup_us_ = 0;  // it was a shake, not a pick-up
+        shake_bits_ = 0;
+        NotifyInteraction();
+        TriggerDizzy();
+    }
+    if (pending_pickup_us_ != 0 && now - pending_pickup_us_ >= kPickupConfirmUs) {
+        pending_pickup_us_ = 0;
+        if (!CyberdeckSettings::GetInstance().Get().dnd && !dizzy_active()) {
+            ESP_LOGI(TAG, "Picked up");
+            SendSystemEvent("[PICKED_UP]", "picked_up");
+        }
+    }
+
     if (delta < kStillToleranceMg) {
         if (still_since_us_ == 0) {
             still_since_us_ = now;
@@ -269,12 +358,12 @@ void AnyaBehaviorManager::PollImu() {
     if (delta >= kPickupSpikeMg && was_still && (now - last_pickup_us_) > kPickupCooldownUs) {
         last_pickup_us_ = now;
         NotifyInteraction();
-        if (!CyberdeckSettings::GetInstance().Get().dnd) {
-            ESP_LOGI(TAG, "Picked up (spike %ld mg)", static_cast<long>(delta));
-            SendSystemEvent("[PICKED_UP]", "picked_up");
-        } else if (display_ != nullptr) {
+        if (display_ != nullptr) {
             display_->WakeScreen();
         }
+        // Confirmed (and [PICKED_UP] sent) only if no shake follows.
+        ESP_LOGI(TAG, "Pick-up spike %ld mg", static_cast<long>(delta));
+        pending_pickup_us_ = now;
     }
 }
 
@@ -360,8 +449,10 @@ void AnyaBehaviorManager::OnDeviceStateChanged(DeviceState old_state, DeviceStat
             last_voice_affection_us_ = now;
             AddAffection(1);
         }
-        mood_hold_until_us_ = 0;
-        mood_ = new_state == kDeviceStateListening ? Mood::kListening : Mood::kHappy;
+        if (!dizzy_active()) {
+            mood_hold_until_us_ = 0;
+            mood_ = new_state == kDeviceStateListening ? Mood::kListening : Mood::kHappy;
+        }
     }
 }
 

@@ -1,6 +1,8 @@
 #include "audio_service.h"
 #include <esp_log.h>
+#include <algorithm>
 #include <cstring>
+#include <esp_timer.h>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
     (esp_ae_rate_cvt_cfg_t) {                                                                \
@@ -311,6 +313,11 @@ void AudioService::AudioInputTask() {
             int samples = 160;  // 10ms
             std::vector<int16_t> data;
             if (ReadAudioData(data, 16000, samples)) {
+                if ((bits & AS_EVENT_AUDIO_PROCESSOR_RUNNING) &&
+                    esp_timer_get_time() < input_silence_until_us_.load()) {
+                    // Echo-tail guard: keep the stream going, but as silence.
+                    std::fill(data.begin(), data.end(), 0);
+                }
                 audio_engine_->Feed(std::move(data));
                 continue;
             }
@@ -352,6 +359,7 @@ void AudioService::AudioOutputTask() {
 
         /* Update the last output time */
         last_output_time_ = std::chrono::steady_clock::now();
+        last_output_us_ = esp_timer_get_time();
         debug_statistics_.playback_count++;
 
         bool notify_drained = false;
@@ -723,6 +731,10 @@ void AudioService::EnableVoiceProcessing(bool enable) {
         }
         ResetDecoder();
         audio_input_need_warmup_ = true;
+        int guard_ms = echo_tail_guard_ms_.load();
+        int64_t last_out = last_output_us_.load();
+        input_silence_until_us_ =
+            (guard_ms > 0 && last_out > 0) ? last_out + static_cast<int64_t>(guard_ms) * 1000 : 0;
         {
             std::lock_guard<std::mutex> lock(input_resampler_mutex_);
             if (input_resampler_ != nullptr) {

@@ -142,8 +142,6 @@ private:
     // Portrait animation state
     int64_t next_blink_us_ = 0;
     int64_t blink_until_us_ = 0;
-    int64_t emotion_until_us_ = 0;
-    AnyaSprite::Eyes emotion_eyes_ = AnyaSprite::Eyes::kOpen;
     int64_t speech_until_us_ = 0;
     uint32_t ui_ticks_ = 0;
     bool last_low_battery_ = false;
