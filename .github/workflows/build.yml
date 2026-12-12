@@ -6,6 +6,11 @@ name: Build Cyberdeck Anya
 
 on:
   workflow_dispatch:
+    inputs:
+      crash_addrs:
+        description: "Optional backtrace addresses to decode (space separated, e.g. 0x420e1933 0x420f96b9)"
+        required: false
+        default: ""
   push:
     branches:
       - main
@@ -61,9 +66,29 @@ jobs:
           fi
           test -s build/merged-binary.bin
 
+      - name: Decode crash backtrace
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.crash_addrs != '' }}
+        shell: bash
+        env:
+          CRASH_ADDRS: ${{ inputs.crash_addrs }}
+        run: |
+          source "$IDF_PATH/export.sh" > /dev/null
+          ELF=$(ls build/*.elf | head -1)
+          for a in $CRASH_ADDRS; do
+            [[ "$a" =~ ^0x[0-9a-fA-F]+$ ]] || continue
+            xtensa-esp32s3-elf-addr2line -pfiaC -e "$ELF" "$a"
+          done
+
       - name: Upload merged-binary.bin
         uses: actions/upload-artifact@v7
         with:
           name: xiaozhi_esp32-s3-touch-lcd-3.49-v2-cyberdeck_${{ github.sha }}
           path: build/merged-binary.bin
           if-no-files-found: error
+
+      - name: Upload ELF (for decoding serial backtraces)
+        uses: actions/upload-artifact@v7
+        with:
+          name: xiaozhi_esp32-s3-touch-lcd-3.49-v2-cyberdeck_${{ github.sha }}_elf
+          path: build/*.elf
+          if-no-files-found: warn
