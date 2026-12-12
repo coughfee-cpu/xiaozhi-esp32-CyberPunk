@@ -1,6 +1,9 @@
 #include "cyberdeck_backlight.h"
 
 #include <esp_err.h>
+#include <esp_timer.h>
+
+#include "config.h"
 
 CyberdeckBacklight::CyberdeckBacklight(gpio_num_t pin, bool output_invert, ledc_mode_t mode,
                                        ledc_timer_t timer, ledc_channel_t channel,
@@ -28,8 +31,42 @@ CyberdeckBacklight::CyberdeckBacklight(gpio_num_t pin, bool output_invert, ledc_
 
 CyberdeckBacklight::~CyberdeckBacklight() { ledc_stop(mode_, channel_, 0); }
 
+uint32_t CyberdeckBacklight::EffectivePercent(uint8_t percent) {
+    if (percent == 0) {
+        return 0;
+    }
+    if (percent > 100) {
+        percent = 100;
+    }
+    constexpr uint32_t kFloor = BACKLIGHT_MIN_DUTY_PERCENT;
+    constexpr uint32_t kUiMin = 10;  // the [ SET ] slider starts at 10 %
+    if (percent <= kUiMin) {
+        return kFloor;
+    }
+    return kFloor + (percent - kUiMin) * (100 - kFloor) / (100 - kUiMin);
+}
+
+void CyberdeckBacklight::SetLevel(uint8_t percent) {
+    if (percent > 100) {
+        percent = 100;
+    }
+    target_brightness_ = percent;
+    if (brightness_ == percent) {
+        if (transition_timer_ != nullptr) {
+            esp_timer_stop(transition_timer_);
+        }
+        SetBrightnessImpl(percent);  // re-assert the duty
+        return;
+    }
+    step_ = (target_brightness_ > brightness_) ? 1 : -1;
+    if (transition_timer_ != nullptr) {
+        esp_timer_stop(transition_timer_);
+        esp_timer_start_periodic(transition_timer_, 5 * 1000);
+    }
+}
+
 void CyberdeckBacklight::SetBrightnessImpl(uint8_t brightness) {
-    uint32_t duty = (1023u * brightness) / 100u;
+    uint32_t duty = (1023u * EffectivePercent(brightness)) / 100u;
     ledc_set_duty(mode_, channel_, duty);
     ledc_update_duty(mode_, channel_);
 }

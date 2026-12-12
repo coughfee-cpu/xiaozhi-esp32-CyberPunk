@@ -165,7 +165,7 @@ private:
             // the stack never claims SRAM. The preference is stored for Phase 2.
             ESP_LOGI(TAG, "Bluetooth LE preference: %s", on ? "ON" : "OFF");
         };
-        display_ = new CyberdeckDisplay(panel_io, panel, GetBacklight(), battery_, hooks);
+        display_ = new CyberdeckDisplay(panel_io, panel, deck_backlight(), battery_, hooks);
         // V2: backlight enable is TCA9554 EXIO1.
         SetExio(EXIO_LCD_BL_EN, 1, "EXIO1 high");
     }
@@ -189,6 +189,9 @@ private:
             AnyaBehaviorManager::GetInstance().PlayHenshin();
         });
 
+        // Short press wakes the screen. Press-down rather than click, because a
+        // deliberate press of the PWR key is often longer than the click window.
+        pwr_button_.OnPressDown([this]() { OnUserInput(); });
         pwr_button_.OnClick([this]() { OnUserInput(); });
         // Stock V2 power handling: long-press PWR releases the EXIO6 latch. It is
         // armed only after PWR has been released once, so the long press used
@@ -364,6 +367,21 @@ private:
                 return root;
             });
 
+        // Registered before McpServer::AddCommonTools(), which skips duplicate names,
+        // so this replaces the generic tool: it saves to the Cyberdeck user
+        // brightness, keeps the 40 % duty floor and survives screen sleep.
+        mcp.AddTool("self.screen.set_brightness", "Set the brightness of the screen (10-100).",
+                    PropertyList({Property("brightness", kPropertyTypeInteger, 0, 100)}),
+                    [this](const PropertyList& properties) -> ReturnValue {
+                        int percent = properties["brightness"].value<int>();
+                        if (display_ != nullptr) {
+                            display_->SetUserBrightness(percent);
+                        } else {
+                            CyberdeckSettings::GetInstance().SetBrightness(percent);
+                        }
+                        return true;
+                    });
+
         mcp.AddTool(
             "self.cyberdeck.set_affinity",
             "Adjust Anya's affection (AFF) toward the user by a delta from -5 to +5, e.g. +2 "
@@ -434,7 +452,9 @@ public:
         InitializeButtons();
         InitializeTouch();
         GetPwrCurrentState();
-        GetBacklight()->SetBrightness(CyberdeckSettings::GetInstance().Get().brightness);
+        // Saved user brightness (NVS, default 75 %), mapped onto the 40-100 % duty floor.
+        deck_backlight()->SetLevel(
+            static_cast<uint8_t>(CyberdeckSettings::GetInstance().Get().brightness));
         RegisterMcpTools();
     }
 
@@ -463,7 +483,9 @@ public:
 
     Display* GetDisplay() override { return display_; }
 
-    Backlight* GetBacklight() override {
+    Backlight* GetBacklight() override { return deck_backlight(); }
+
+    static CyberdeckBacklight* deck_backlight() {
         static CyberdeckBacklight backlight(
             DISPLAY_BACKLIGHT_PIN, DISPLAY_BACKLIGHT_OUTPUT_INVERT, DISPLAY_BACKLIGHT_LEDC_MODE,
             DISPLAY_BACKLIGHT_LEDC_TIMER, DISPLAY_BACKLIGHT_LEDC_CHANNEL, DISPLAY_BACKLIGHT_PWM_HZ);
