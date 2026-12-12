@@ -6,7 +6,7 @@
 #include <cstring>
 #include <vector>
 
-#include <driver/sdspi_host.h>
+#include <driver/sdmmc_host.h>
 #include <esp_log.h>
 #include <esp_random.h>
 #include <esp_vfs_fat.h>
@@ -34,24 +34,22 @@ bool SdVoice::Mount() {
     if (mounted_) {
         return true;
     }
-    spi_bus_config_t bus_cfg = {};
-    bus_cfg.mosi_io_num = SD_PIN_MOSI;
-    bus_cfg.miso_io_num = SD_PIN_MISO;
-    bus_cfg.sclk_io_num = SD_PIN_SCK;
-    bus_cfg.quadwp_io_num = GPIO_NUM_NC;
-    bus_cfg.quadhd_io_num = GPIO_NUM_NC;
-    bus_cfg.max_transfer_sz = 4096;
-    esp_err_t err = spi_bus_initialize(SD_SPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(TAG, "SD SPI bus init failed: %s", esp_err_to_name(err));
-        return false;
-    }
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.slot = SDMMC_HOST_SLOT_1;
+    host.flags = (host.flags & ~(SDMMC_HOST_FLAG_4BIT | SDMMC_HOST_FLAG_8BIT)) | SDMMC_HOST_FLAG_1BIT;
+    host.max_freq_khz = SDMMC_FREQ_DEFAULT;
 
-    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
-    host.slot = SD_SPI_HOST;
-    sdspi_device_config_t slot_cfg = SDSPI_DEVICE_CONFIG_DEFAULT();
-    slot_cfg.gpio_cs = SD_PIN_CS;
-    slot_cfg.host_id = static_cast<spi_host_device_t>(host.slot);
+    sdmmc_slot_config_t slot_cfg = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot_cfg.width = 1;
+    slot_cfg.clk = SD_PIN_CLK;
+    slot_cfg.cmd = SD_PIN_CMD;
+    slot_cfg.d0 = SD_PIN_D0;
+    slot_cfg.d1 = GPIO_NUM_NC;
+    slot_cfg.d2 = GPIO_NUM_NC;
+    slot_cfg.d3 = GPIO_NUM_NC;
+    slot_cfg.cd = SDMMC_SLOT_NO_CD;
+    slot_cfg.wp = SDMMC_SLOT_NO_WP;
+    slot_cfg.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
 
     esp_vfs_fat_mount_config_t mount_cfg = {};
     mount_cfg.format_if_mount_failed = false;
@@ -59,7 +57,7 @@ bool SdVoice::Mount() {
     mount_cfg.allocation_unit_size = 16 * 1024;
 
     sdmmc_card_t* card = nullptr;
-    err = esp_vfs_fat_sdspi_mount(SD_MOUNT_POINT, &host, &slot_cfg, &mount_cfg, &card);
+    esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_MOUNT_POINT, &host, &slot_cfg, &mount_cfg, &card);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "MicroSD not mounted (%s) - offline voice clips disabled",
                  esp_err_to_name(err));

@@ -108,12 +108,14 @@
 #define SD_VOICE_TASK_STACK   8192
 #define LVGL_PORT_TASK_STACK  8192
 
-// ---------------------------------------------------------------- MicroSD (SPI mode)
-#define SD_SPI_HOST   SPI2_HOST
-#define SD_PIN_CS     GPIO_NUM_38
-#define SD_PIN_MOSI   GPIO_NUM_39
-#define SD_PIN_MISO   GPIO_NUM_40
-#define SD_PIN_SCK    GPIO_NUM_41
+// ---------------------------------------------------------------- MicroSD (SDMMC 1-bit)
+// The slot is wired CLK=41, CMD=39, D0=40, D3/CS=38. SDMMC 1-bit mode needs
+// only CLK/CMD/D0, so GPIO38 is never configured (the SPI-mode driver used to
+// reserve it as CS and again on cleanup, which logged "conflict found for
+// GPIO[38]").
+#define SD_PIN_CLK    GPIO_NUM_41
+#define SD_PIN_CMD    GPIO_NUM_39
+#define SD_PIN_D0     GPIO_NUM_40
 #define SD_MOUNT_POINT "/sdcard"
 
 #endif  // _BOARD_CONFIG_H_
