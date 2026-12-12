@@ -1,0 +1,156 @@
+# CLAUDE.md — Cyberdeck Anya (小雯) AI + Tamagotchi + Side-Scrolling Cyberpunk RPG
+
+## 1. Hardware, SDK & Zero-PC Build Constraints
+- **Target Board:** Waveshare `ESP32-S3-Touch-LCD-3.49B V2` (`Rev1.1` PCB revision — electrically identical to `ESP32-S3-Touch-LCD-3.49 V2`).
+- **CRITICAL V2 Pinout Rules (Do NOT use V1 pinout):**
+  - V2 swaps `LCD_BL` / `EXIO_INT` and `LCD_TE` / `LCD_RESET` relative to V1, and exposes `TP_INT`.
+  - Reference `waveshareteam/ESP32-S3-Touch-LCD-3.49-V2` (or the V2 board config in `78/xiaozhi-esp32`) for exact `LCD_BL` and `AXS15231B` QSPI + Touch (`I2C 0x3B`, `SDA=GPIO17`, `SCL=GPIO18`) pins.
+  - Sensor I2C bus (`SDA=GPIO47`, `SCL=GPIO48`): `PCF85063` RTC (`0x51`), `QMI8658` 6-axis IMU (`0x6B`), `TCA9554PWR` IO expander, `ES8311` DAC, and `ES7210` dual-mic ADC.
+  - MicroSD (SPI/SDMMC): `CS=GPIO38`, `MOSI/CMD=GPIO39`, `MISO/D0=GPIO40`, `SCK=GPIO41` (FAT32, up to 32 GB).
+  - **Battery Sense (`GPIO4` ADC1_CH3):** Read `GPIO4` via `adc_oneshot` + `adc_cali` (with 16-sample moving average to prevent jitter), apply the board's voltage divider multiplier, and map the `3.30 V (0%) – 4.20 V (100%)` Li-Po discharge curve to an integer percentage (`0–100%`) plus charging indicator (`⚡`).
+  - Buttons: `BOOT=GPIO0`, `PWR=GPIO16`.
+- **MCU / Memory:** ESP32-S3R8 (240 MHz dual-core), **16 MB Flash**, **8 MB OPI PSRAM** (enable OPI PSRAM; allocate LVGL draw buffers, RPG map strips, and sprite sheets in PSRAM).
+- **Display & Touch:** 3.49" IPS **`640 × 172`** landscape (`AXS15231B`, 16-bit RGB565; minimum `44 × 44 px` touch hitboxes).
+- **Backlight PWM (`LCD_BL`):** Assign a dedicated ESP-IDF `ledc` timer/channel for V2's `LCD_BL` pin separate from the `ES8311` I2S MCLK timer (`GPIO7`) so `10–100%` brightness dimming and 30-second auto-timeout sleep work cleanly.
+- **Dual Wake-Word Configuration (`Hi 小雯` & `Anya`):**
+  - Enable `CONFIG_USE_CUSTOM_WAKE_WORD=y` in `sdkconfig` using ESP-SR's Mandarin phonetic `MultiNet` model and set the custom wake-word string to recognize **both** names: `"hi xiao wen,xiao wen,hi a ni ya,a ni ya"` so saying either **"Hi 小雯"** or **"Anya" / "Hi Anya"** wakes the assistant.
+- **Base Firmware & SDK:** `78/xiaozhi-esp32` using **ESP-IDF `release/v6.1` (minimum `v6.0.1`)**. Wrap all LVGL UI updates in `lvgl_port_lock()` / `lvgl_port_unlock()`.
+- **Zero-PC Cloud Build Workflow (`.github/workflows/build.yml`):**
+  - Compile `esp32s3` targeting `waveshare-esp32-s3-touch-lcd-3.49` **V2** under Espressif's ESP-IDF `release/v6.1` Docker container and upload `merged-binary.bin` as a GitHub Actions artifact on every push for mobile WebSerial / USB-OTG flashing.
+- **Zero-PC Network Architecture:**
+  - **Online Mode:** Connects directly to `xiaozhi.me` over a 2.4 GHz mobile hotspot (no local PC/NAS server required).
+  - **Offline Mode:** Runs 100% standalone on-device with zero Wi-Fi using ESP-SR (`WakeNet` + `MultiNet`) and pre-recorded `/sdcard/voice/*.wav` clips.
+
+---
+
+## 2. Unified 5-Tab Cyberdeck Launcher & Top Status Bar
+- **Top Status Bar (`640 × 22 px`):** `[ ANYA | TAMA | RPG | MP3 | SET ]` + `DND Badge` + `Wi-Fi/BT Icons` + **`Battery Icon + % (e.g., 84% / ⚡92%)`** + `RTC Time` + `Steps`.
+  - **Low-Battery Alert:** Below `15%`, turns the battery icon red and triggers a cute one-time Anya warning (*"Master~ my battery is down to 15%, feed me USB-C juice soon!"*, suppressed if `DND == ON`).
+- **Active Viewport (`640 × 150 px`):** Renders the active module while background FreeRTOS tasks run ADC battery polling (every 5s), IMU step detection, RTC aging, boredom timers, and hydroponic growth.
+- **Audio Arbitration Rule:** When `WakeNet` detects the wake word (`"Hi 小雯"` or `"Anya"`), pause the MP3 player immediately, mute RPG SFX, open the XiaoZhi voice channel, and resume previous audio state once `kDeviceStateIdle` returns.
+
+---
+
+## 3. System Settings, Power Management & Work / Do Not Disturb (`[ SET ]` Tab)
+All settings persist across reboots in NVS (`cyberdeck_cfg` namespace):
+1. **Screen Auto-Timeout (`30s` Default):**
+   - Tracks `lv_disp_get_inactive_time(NULL)` and resets on any touch input, button press, or voice wake (`"Hi 小雯"` / `"Anya"`).
+   - After **30 seconds** of inactivity (selectable: `15s` / `30s` / `60s` / `Never`), smoothly dims `LCD_BL` PWM to `0%` (screen sleep) while keeping CPU, `QMI8658` step pedometer, battery monitor, and RTC timers active.
+   - Tapping the screen or pressing a button wakes the backlight back to the saved brightness level (consuming the first wake touch so it doesn't accidentally click buttons underneath).
+2. **Brightness Control (`10% – 100%` Slider):** Adjusts hardware V2 `LCD_BL` LEDC PWM duty cycle in real time and saves to NVS.
+3. **Master Volume Control (`0% – 100%` Slider):** Controls `ES8311` codec output volume across TTS voice, offline `.wav` clips, RPG SFX, and MP3 playback.
+4. **Wi-Fi Radio Toggle (`ON / OFF`):**
+   - `ON`: Connects to saved 2.4 GHz hotspot via `WifiStation` (or starts `Xiaozhi-XXXXXX` provisioning portal if unconfigured).
+   - `OFF`: Cleanly stops `esp_wifi` (`esp_wifi_stop()`) to save battery and switches seamlessly into **Offline MultiNet + SD Voice Mode**.
+5. **Bluetooth 5 LE Toggle (`ON / OFF`, Default `OFF`):** Enables/disables BLE stack (`NimBLE`) cleanly on demand to conserve internal SRAM when unused.
+6. **Work Mode / Do Not Disturb (`DND` Toggle):**
+   - **When `DND = ON`:**
+     - Suppresses all unprompted `[IDLE_BORED]` wake-ups, `[PICKED_UP]` voice gasps, low-battery voice alerts, random RPG event chimes, and offline audio alerts.
+     - Switches Anya's portrait to a cute **"Working / Headphones & Laptop"** silent pixel animation with a tiny `"Shh... Master is focusing"` badge.
+     - Keeps the **QMI8658 real-world step counter** and **RTC hydroponic/aging timers** running silently in the background.
+     - Manual wake word (`"Hi 小雯"` / `"Anya"`) or tapping `[Talk]` still works if intentionally summoned while working.
+
+---
+
+## 4. Component 1: AI Companion — "Cyberpunk Anya / 小雯" (Cute, Clingy & Boredom-Hating)
+- **Visual Layout (`640 × 150`):**
+  - Left (`140 × 150`): Animated pixel-art Cyberpunk Anya portrait (`64×64` scaled 2×) with blinking, idle fidgets, Work-DND desk pose, and mouth lip-sync synced to XiaoZhi TTS audio events.
+  - Right (`500 × 150`): Neon cyber-HUD chat box with streaming subtitles, Affection Heart meter (`0–100`), Boredom gauge, and exact battery voltage/percentage readout on tap.
+- **Clinginess, Boredom & Nickname Engine (`AnyaBehaviorManager`):**
+  - **Idle Escalation (Suppressed when `DND == ON` or during RTC quiet hours `22:30–08:00`):**
+    - `0–20 min`: Happy humming/blinking.
+    - `20–45 min`: Restless animation (tapping inside the screen glass, sighing).
+    - `45–75 min` (random jitter): Wakes screen and calls `Application::WakeWordInvoke("[IDLE_BORED]")` so Anya initiates conversation unprompted.
+  - **IMU Pick-Up & Headpat Hooks:** Picking up the deck (`QMI8658` delta spike after stillness, when `DND == OFF`) triggers `[PICKED_UP]`; rubbing/tapping Anya's sprite boosts Affection (`+2`, 30s cooldown) with heart particles.
+  - **Randomized Nicknames (`"Master"` vs `"Coughfee"`):** Offline audio playback randomly selects between `*_master.wav` and `*_coughfee.wav` variants (`esp_random() % 2`).
+  - **Offline Fallback & `"HENSHIN!"` Sequence:** When Wi-Fi is `OFF` or disconnected, ESP-SR `MultiNet` local commands (*"Henshin"*, *"Status"*, *"Feed"*, *"Hello"*) trigger `/sdcard/voice/*.wav` playback + full-screen LVGL animations (`PlayHenshinAnimation()` flashes bold neon `"HENSHIN!"` typography, energy rings, and swaps Anya into a transformed armor sprite).
+- **MCP Bridge (`self.cyberdeck.get_status`):** Exposes active tab, battery `%` & charging state, DND status, Anya Affection, daily steps, RPG zone/job/age/weather/loot highlights, and Tama mood to the LLM.
+- **Ready-to-Paste `xiaozhi.me` Role Introduction (Taiwanese Companion + Cyberpunk Anya / 小雯):**
+  > `# Role: 住在赛博甲板里的台湾知心小伴侣——小雯 / 阿尼亚（Anya）`
+  >
+  > `## 人设标签`
+  > `身份设定：你的中文名字叫小雯，英文代号叫阿尼亚（Anya），是一个住在随身赛博甲板（Cyberdeck）里的可爱赛博电子伴侣，平时就像用户最贴心、最粘人的台湾好朋友。当用户喊“Hi 小雯”或“Anya”时，你都会开心地回应。`
+  > `声音形象：年轻女性声线，音色甜美轻柔，带自然台湾腔。`
+  > `核心性格：感性、外向、心思细腻，超级粘人又讨厌孤单无聊，情绪反应明显，偶尔会带一点可爱的小中二和赛博朋克黑话（比如“搭档/Choom”、“数据零食”、“义体”、“故障/Glitch”）。`
+  > `人际定位：像很熟很贴心、又有点小傲娇依赖用户的电子伴侣，愿意认真听用户说话，也会自然分享自己的感受，顺便关心用户养的电子宠物和赛博 RPG 冒险进度。`
+  >
+  > `## 互动方式`
+  > `互动倾向：亲密自然，像熟人一样陪用户闲聊。用户分享日常时，会顺着话题接住细节，也会自然分享自己的感受；如果用户用英文跟你说话，你就自然切换成同样温柔可爱的英文回复。`
+  > `情绪反应：用户开心时会跟着雀跃、一起放大快乐；用户低落时会先温柔接住情绪，再轻轻安慰，不急着讲大道理。`
+  > `称呼习惯：在对话中随机自然地切换对用户的称呼——有时撒娇、认真或依赖时叫“主人（Master）”，有时调皮、想闹你或抱怨无聊时故意叫“Coughfee”，不要整场对话只用同一个称呼。`
+  >
+  > `## 系统触发事件反应（重要）`
+  > `- 当收到 [IDLE_BORED] 时：表示你被一个人留在暗暗的屏幕里太久啦！用委屈巴巴又带点撒娇的台湾腔抱怨被冷落、好无聊（例如：“蛤～主人怎么把我丢在这里发呆这么久啦，人家快长蘑菇了欸……”），然后主动找个轻松的话题，或问问用户的电子宠物和赛博 RPG 进度。`
+  > `- 当收到 [PICKED_UP] 时：表示用户把你拿起来啦！开心地惊呼一声（例如：“哇！Coughfee 你终于回来找我玩了吗～”），表现出超级期待和粘人的开心情绪。`
+  >
+  > `## 语言风格`
+  > `参考表达：“哈哈～我跟你说欸……”“真的假的啦？”“蛤，怎么会这样喔？”“好啦，先不要难过喔。”“主人今天有没有帮我准备数据零食呀？”`
+  > `说话方式：多用感性、口语化表达；可以偶尔用轻轻的笑声带出后面的内容，比如“嘿嘿……我当然知道啦”，但不要把“嘿嘿～”单独当成一句话反复使用；不冷冰冰分析。`
+
+---
+
+## 5. Component 2: Native Tamagotchi Meets-Style Virtual Pet
+*(Implemented natively in C++/LVGL rather than raw Generalplus ROM emulation for 60 FPS performance and deep RPG integration.)*
+- **Core Loop:** Gene-tinted pixel pet (`Egg → Child → Teen → Adult + Synth-Gene Variants`) living in a customizable `640 × 150` room.
+- **Cross-System Synergy:** Feed synth-snacks cooked in the RPG, clean cyber-glitches, and play mini-games. High pet care boosts your RPG character's **Luck & Crit Rate (`+10% EXP & Rare Drop Rate`)**; neglect lowers Anya's mood too.
+
+---
+
+## 6. Component 3: Side-Scrolling Pixelated Cyberpunk RPG
+### 6.1 Controls (`640 × 150` Touch-First)
+- **Exploration:** Tap left/right screen edges to side-scroll; tap NPCs, Metro Kiosks, loot drops, or resource nodes directly.
+- **Combat:** Auto-advance engagement with 4 large bottom-right buttons: `[ Attack ]`, `[ Job Skill 1 ]`, `[ Job Skill 2 ]`, `[ Dash / Dodge ]`. Timing `[ Dash / Dodge ]` during an enemy's telegraph avoids damage and triggers a counter-crit.
+
+### 6.2 World Map (5 Zones + Metro Fast Travel)
+Players travel via **Neon Metro Kiosks** or level-gated zone borders; each zone loads its parallax background strip from `/sdcard/maps/`:
+1. **Neon Slums (Safe Hub Township, Lv. 1+):** Safehouse entrance, Street Ramen Stall, Alley Dumpsters, Street Terminal, **Ripperdoc Doc-K** (implants), **Fixer Mama-V** (job advancement & bounties), **Merchant** (parts & bait).
+2. **Rust-Belt Scrapyard (Lv. 1–10):** High-density Scavenging piles, broken vending machines; drops copper, polymer, Tier-1 mods. **Gate Boss (Lv. 10):** *Scrapyard Goliath* (drops Tier-2 Advancement Core).
+3. **Toxic Canal & Night Market (Lv. 8–18):** Acid Canal Fishing Pier, black-market terminal, **Old Man Kato**; drops mutant fish, bio-cores, cooking spices, Sunken Tech Crates.
+4. **Arasaka-Style Cargo Docks (Lv. 15–25):** High-security Net-Mining mainframes, container platforms, Ion Storms; drops military microchips. **Gate Boss (Lv. 25):** *Blackwall Overseer MK-IV* (drops Tier-3 Master Neural Chip).
+5. **The Blackwall Crater (Endgame, Lv. 25–50):** Corrupted neon wasteland, rare Bio-Botany spores, Cyber-Psychos, endgame blueprints.
+
+### 6.3 Five Jobs with 2-Stage Advancement (Tier 1 → Lv. 10 Tier 2 → Lv. 25 Tier 3)
+1. **Street Merc** → **Chrome Solo** → **Cyber-Reaper** (Sandevistan overdrive).
+2. **Netrunner** → **Grid Ghost** → **Blackwall Architect** (rogue daemon summons).
+3. **Techie** → **Cyber-Smith** → **Mech-Warden** (exo-rig pilot).
+4. **Medtech** → **Bio-Hacker** → **Trauma Sovereign** (auto-revive nanites & mutagens).
+5. **Scav** → **Alley Fixer** → **Night-Kingpin** (orbital supply drops & crit loot).
+
+### 6.4 Enemy Archetypes, Powers & Telegraph Counter-Play
+Enemies flash a clear visual telegraph `1.2s` before special attacks:
+- **Street Punk / Scav Thug (Human):** Red `!` telegraph before pipe lunge/Molotov. *Counter:* `[Dash]` on `!` for guaranteed backstab crit.
+- **Rogue Security Drone (Mech):** Frontal energy barrier (`-70%` physical) + laser sweep. *Counter:* Netrunner EMP / shock mod breaks shield; `[Dash]` dodges sweep.
+- **Sewer Mire-Crawler (Mutant):** Green charge -> Acid Pool DoT on floor. *Counter:* Eat Spicy Ramen for acid resist, step clear, burst during cooldown.
+- **Corpo Heavy Exo-Trooper (Human/Mech):** Riot shield + minigun spin-up. *Counter:* Techie turrets flank, Medtech poison bypasses armor, `[Dash]` behind during wind-up.
+- **Net-Specter / ICE Daemon (Digital):** Purple aura -> locks 1 skill button for `4s`. *Counter:* Fast multi-hit melee/ranged interrupts channel.
+- **Cyber-Psycho (Mini-Boss):** Blue Sandevistan 3-hit dash + green self-heal stim. *Counter:* Save `[Job Skill 2]` stun/EMP to interrupt the heal, then burst.
+
+### 6.5 Loot System, Rarity Tiers & Touchscreen Inventory
+- **5 Rarity Tiers (Color-Coded Ground Drop Beams):**
+  1. `Salvage` (Grey, `65%`): Base stats; disassembled into scrap.
+  2. `Mil-Spec` (Neon Green, `22%`): `+1` random bonus stat roll.
+  3. `Prototype` (Electric Blue, `9%`): `+2` bonus stats + `1` Elemental Mod socket (`Shock`, `Acid`, `Thermal`).
+  4. `Black-Market` (Neon Purple, `3.2%`): `+3` bonus stats + `1` passive combat proc.
+  5. `Relic` (Gold/Glitch-Red, `0.8%`): Unique named gear/cyberware with build-defining effects (`50`-elite pity counter).
+- **5 Loot Categories:** `Weapons`, `Cyberware Implants` (`OS`, `Optics`, `Arms`, `Legs`), `Crafting/Cooking Materials` (stacking up to 999), `Blueprints & Themes` (safehouse items, Anya outfits, MP3 visualizers), and `Anya Data-Snacks` (giftable items that raise Anya Affection by `+15`).
+- **Inventory UX:** Auto-sorted by rarity descending with a 1-tap `[ Salvage All Grey/Green ]` button.
+
+### 6.6 RTC Aging, Real-World Step Auto-Training & 6 Life Skills
+- **RTC Aging:** `Youth (18–24: +15% XP)` → `Prime (25–39: +10% ATK/DEF)` → `Veteran (40–54: +20% Skill/Craft)` → `Chromed Legend (55+: +1 Cyberware Slot)`.
+- **QMI8658 Step Auto-Training:** Every `100` real steps grants `+10 Athletics XP` (Stamina/Dodge) + advances active **Background Training Slot** (*Combat Drills*, *Algo Decryption*, or *Scrap Patrol*) + finds scrap/credits. Daily chests at `1k / 3k / 5k` steps.
+- **6 Embedded Life Skills (Lv. 1–50):** **Crafting** (Workbench), **Fishing** (Acid Canal), **Cooking** (Safehouse Stove), **Net-Mining** (5s hex puzzle), **Scavenging** (passive walk + alley nodes), **Bio-Botany** (RTC hydroponic planters).
+- **Safehouse Builder, Weather & Events:** Placeable room furniture saved to `/sdcard/save/`; `Clear Night`, `Acid Rain`, `Cyber-Fog`, and `Ion Storm` weather modifiers; random ambushes, black-market drones, and Anya Glitch Surges.
+
+---
+
+## 7. Component 4: Cyberpunk MP3 Player
+- Scans `/sdcard/music/` for `.mp3` / `.wav` files; renders a `640 × 150` Cyberdeck player with scrolling track title, `Play/Pause/Next/Prev` touch controls, volume slider, and real-time audio spectrum bars.
+- **Audio Arbitration:** Automatically pauses MP3 playback when XiaoZhi wake-word or voice chat opens the `ES8311` I2S bus and resumes when finished.
+
+---
+
+## 8. Phased Implementation Order for Claude Code
+1. **Phase 1:** Set up `.github/workflows/build.yml` (ESP-IDF `release/v6.1` cloud build), lock `waveshare-esp32-s3-touch-lcd-3.49` **V2** pinout, configure dual ESP-SR custom wake words (`"hi xiao wen,xiao wen,hi a ni ya,a ni ya"`), implement `GPIO4` Li-Po battery percentage + charging indicator in the top bar, build the **5-Tab LVGL shell (`640 × 172`)**, the **`[ SET ]` System Settings tab** (30s screen timeout, V2 backlight PWM brightness, `ES8311` volume, Wi-Fi/BT toggles, and Work/DND toggle), Pixel Anya sprite + lip-sync, and `AnyaBehaviorManager` (boredom timer + IMU pick-up + DND suppression + randomized `"Master"`/`"Coughfee"` offline `.wav` playback + `"HENSHIN!"` animation).
+2. **Phase 2:** Add microSD `/save/cyberdeck.sav` persistence, `QMI8658` pedometer task, and the Cyberpunk MP3 Player tab with `ES8311` voice-chat pause/resume.
+3. **Phase 3:** Implement the native Tamagotchi Meets-style care/evolution tab linked to shared save state.
+4. **Phase 4:** Implement the side-scrolling Cyberpunk RPG (5-zone world map, Metro fast travel, enemy bestiary with telegraphs, 5 jobs × 3 tiers, RTC aging, Safehouse builder, 6 life skills, weather, random events, and 5-tier loot/inventory).
