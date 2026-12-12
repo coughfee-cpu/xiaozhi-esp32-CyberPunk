@@ -2,13 +2,15 @@
 
 #include <algorithm>
 
+#include <esp_timer.h>
+
 #include <esp_log.h>
 
 #include "config.h"
 
 #define TAG "BatteryMonitor"
 
-static_assert(BATTERY_SAMPLE_COUNT == 16, "samples_ buffer is sized for 16 samples");
+static_assert(BATTERY_BURST_SAMPLES >= 8 && BATTERY_BURST_SAMPLES <= 64, "burst size");
 
 BatteryMonitor::BatteryMonitor() {
     adc_oneshot_unit_init_cfg_t unit_cfg = {};
@@ -65,10 +67,8 @@ void BatteryMonitor::Start() {
     if (adc_ == nullptr || task_ != nullptr) {
         return;
     }
-    // Prime the moving average so the status bar shows a value immediately.
-    for (int i = 0; i < BATTERY_SAMPLE_COUNT; i++) {
-        Poll();
-    }
+    // First poll seeds the filter so the status bar shows a value immediately.
+    Poll();
     // Own task (not the shared esp_timer task, whose stack is small).
     BaseType_t ok = xTaskCreate(
         [](void* arg) {
@@ -109,25 +109,45 @@ int BatteryMonitor::ReadRawMillivolts() {
     return raw * 3100 / 4095;
 }
 
+int BatteryMonitor::ReadBurstMillivolts() {
+    int values[BATTERY_BURST_SAMPLES];
+    int n = 0;
+    for (int i = 0; i < BATTERY_BURST_SAMPLES; i++) {
+        int mv = ReadRawMillivolts();
+        if (mv >= 0) {
+            values[n++] = mv;
+        }
+    }
+    if (n == 0) {
+        return -1;
+    }
+    std::sort(values, values + n);
+    int drop = n / 4;  // trimmed mean: ignore the highest and lowest quarter
+    int sum = 0;
+    int count = 0;
+    for (int i = drop; i < n - drop; i++) {
+        sum += values[i];
+        count++;
+    }
+    return count > 0 ? sum / count : values[n / 2];
+}
+
 void BatteryMonitor::Poll() {
-    int pin_mv = ReadRawMillivolts();
+    int pin_mv = ReadBurstMillivolts();
     if (pin_mv < 0) {
         return;
     }
-    int battery_mv = static_cast<int>(pin_mv * BATTERY_DIVIDER_RATIO);
+    float battery_mv = pin_mv * BATTERY_DIVIDER_RATIO;
 
-    // 16-sample moving average
-    if (sample_count_ < BATTERY_SAMPLE_COUNT) {
-        sample_count_++;
+    // Exponential moving average over polls.
+    if (ema_mv_ <= 0.0f) {
+        ema_mv_ = battery_mv;
     } else {
-        sample_sum_ -= samples_[sample_index_];
+        ema_mv_ += (battery_mv - ema_mv_) * BATTERY_EMA_ALPHA;
     }
-    samples_[sample_index_] = battery_mv;
-    sample_sum_ += battery_mv;
-    sample_index_ = (sample_index_ + 1) % BATTERY_SAMPLE_COUNT;
-    int avg_mv = sample_sum_ / sample_count_;
+    int avg_mv = static_cast<int>(ema_mv_ + 0.5f);
 
-    // Charging heuristic: compare against the average ~60 s ago.
+    // Charging heuristic: compare against the filtered voltage ~60 s ago.
     int oldest = trend_count_ < kTrendLen ? trend_[0] : trend_[trend_index_];
     if (trend_count_ < kTrendLen) {
         trend_[trend_count_++] = avg_mv;
@@ -139,26 +159,63 @@ void BatteryMonitor::Poll() {
     int delta = trend_count_ >= 2 ? avg_mv - oldest : 0;
     if (avg_mv >= BATTERY_FULL_MV + 30) {
         charging = true;  // above a full cell: USB-C is feeding the charger
-    } else if (delta >= 12) {
+    } else if (delta >= 15) {
         charging = true;
-    } else if (delta <= -6) {
+    } else if (delta <= -8) {
         charging = false;
     }
 
+    // While charging the terminal voltage sits above the resting voltage.
+    int resting_mv = charging ? avg_mv - BATTERY_CHARGE_OFFSET_MV : avg_mv;
+    int target = MillivoltsToPercent(resting_mv);
+    if (charging && avg_mv >= BATTERY_FULL_MV + 30 && delta <= 2) {
+        target = 100;  // charger in constant-voltage phase: full
+    }
+
+    int64_t now = esp_timer_get_time();
+    if (shown_percent_ < 0) {
+        shown_percent_ = target;  // first reading
+        last_charge_step_us_ = now;
+    } else {
+        bool charge_step = (now - last_charge_step_us_) >= 30 * 1000000LL;
+        int next = StepShownPercent(shown_percent_, target, charging, charge_step);
+        if (next > shown_percent_ && charging) {
+            last_charge_step_us_ = now;
+        }
+        shown_percent_ = next;
+    }
+
     millivolts_ = avg_mv;
-    percent_ = MillivoltsToPercent(avg_mv);
+    percent_ = shown_percent_;
     charging_ = charging;
 }
 
+int BatteryMonitor::StepShownPercent(int shown, int target, bool charging, bool charge_step_allowed) {
+    if (target == shown) {
+        return shown;
+    }
+    if (charging) {
+        if (target > shown && charge_step_allowed) {
+            return shown + 1;
+        }
+        return shown;  // never drops while on USB-C
+    }
+    if (target < shown) {
+        return shown - 1;
+    }
+    // Discharging but the target is higher: only follow a clear recovery
+    // (e.g. after a heavy load ended), never small upward jitter.
+    return (target - shown >= 3) ? shown + 1 : shown;
+}
+
 int BatteryMonitor::MillivoltsToPercent(int mv) {
-    // Typical single-cell Li-Po discharge curve between 3.30 V and 4.20 V.
+    // Resting single-cell Li-Po discharge curve.
     static const struct {
         int mv;
         int pct;
     } kCurve[] = {
-        {BATTERY_EMPTY_MV, 0}, {3500, 8},  {3600, 15}, {3700, 35}, {3750, 45},
-        {3800, 55},            {3850, 63}, {3900, 72}, {4000, 85}, {4100, 94},
-        {BATTERY_FULL_MV, 100},
+        {BATTERY_EMPTY_MV, 0}, {3550, 10}, {3700, 25}, {3820, 50},
+        {3950, 75},            {4060, 90}, {BATTERY_FULL_MV, 100},
     };
     constexpr int n = sizeof(kCurve) / sizeof(kCurve[0]);
     if (mv <= kCurve[0].mv) {

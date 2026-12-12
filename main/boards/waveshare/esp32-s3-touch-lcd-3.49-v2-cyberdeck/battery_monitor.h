@@ -11,11 +11,17 @@
 #include <freertos/task.h>
 
 // Li-Po monitor on GPIO4 (ADC1_CH3).
-// - adc_oneshot + adc_cali (curve fitting) for calibrated millivolts
-// - 16-sample moving average to remove jitter
-// - divider multiplier -> battery millivolts -> 3.30 V (0%) .. 4.20 V (100%) curve
-// - charging is inferred: the board has no charger status line, so a sustained
-//   voltage rise (or a reading above a full cell) is treated as "on USB-C".
+// - adc_oneshot + adc_cali (curve fitting) for calibrated millivolts, x3 divider
+//   (same as Waveshare's V2 ADC demo)
+// - each poll reads a burst of samples and drops the highest/lowest quarter,
+//   then an exponential moving average rides out speaker / Wi-Fi voltage sag
+// - resting-voltage Li-Po curve: 4.20 V 100 %, 4.06 V 90 %, 3.95 V 75 %,
+//   3.82 V 50 %, 3.70 V 25 %, 3.55 V 10 %, 3.25 V 0 %
+// - the shown percentage moves at most 1 % per poll, never rises while
+//   discharging (unless the cell clearly recovered) and rises slowly while
+//   charging, so it neither drops in jumps nor leaps up on USB-C
+// - charging is inferred: the board has no VBUS or charger status line, so a
+//   sustained voltage rise (or a reading above a full cell) means "on USB-C".
 class BatteryMonitor {
 public:
     struct Reading {
@@ -36,10 +42,9 @@ private:
     adc_cali_handle_t cali_ = nullptr;
     TaskHandle_t task_ = nullptr;
 
-    int samples_[16] = {};
-    int sample_count_ = 0;
-    int sample_index_ = 0;
-    int sample_sum_ = 0;
+    float ema_mv_ = 0.0f;  // filtered battery millivolts (0 until the first poll)
+    int shown_percent_ = -1;
+    int64_t last_charge_step_us_ = 0;
 
     // Trend history (one entry per poll) for the charging heuristic.
     static constexpr int kTrendLen = 12;  // 12 x 5 s = 60 s window
@@ -52,8 +57,16 @@ private:
     std::atomic<bool> charging_{false};
 
     int ReadRawMillivolts();
+    int ReadBurstMillivolts();  // trimmed mean of a burst, pin millivolts
     void Poll();
+
+public:
+    // Resting cell voltage -> 0..100 % (piecewise-linear Li-Po curve).
     static int MillivoltsToPercent(int mv);
+    // Next shown percentage: at most 1 % per step; while discharging it only
+    // falls (or rises once the target is 3+ % higher); while charging it rises
+    // at most 1 % per `charge_step_allowed` and does not fall.
+    static int StepShownPercent(int shown, int target, bool charging, bool charge_step_allowed);
 };
 
 #endif  // CYBERDECK_BATTERY_MONITOR_H

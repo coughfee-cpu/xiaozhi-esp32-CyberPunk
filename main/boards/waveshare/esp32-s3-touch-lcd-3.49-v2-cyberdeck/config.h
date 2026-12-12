@@ -17,7 +17,11 @@
 // ---------------------------------------------------------------- Audio (ES8311 + ES7210)
 #define AUDIO_INPUT_SAMPLE_RATE  24000
 #define AUDIO_OUTPUT_SAMPLE_RATE 24000
-#define AUDIO_INPUT_REFERENCE    true
+#define AUDIO_INPUT_REFERENCE    true   // ES7210 reference channel feeds the device AEC
+#define AUDIO_INPUT_GAIN_DB      24.0f  // ES7210 mic gain (BoxAudioCodec default is 30 dB)
+// After Anya speaks, feed the mic as silence until this long after the last
+// speaker sample so her own echo tail is not detected as the user's speech.
+#define AUDIO_ECHO_TAIL_GUARD_MS 350
 
 #define AUDIO_I2S_GPIO_MCLK GPIO_NUM_7
 #define AUDIO_I2S_GPIO_WS   GPIO_NUM_46
@@ -97,10 +101,16 @@
 // Board divider: VBAT -> 200k -> GPIO4 -> 100k -> GND (x3). Confirm against a
 // multimeter on your unit and adjust if the reading is off.
 #define BATTERY_DIVIDER_RATIO 3.0f
-#define BATTERY_EMPTY_MV      3300
+// Same x3 divider and curve-fitting calibration as Waveshare's own V2 ADC demo
+// (01_ADC_Test: adc_cali_raw_to_voltage(...) * 3).
+#define BATTERY_EMPTY_MV      3250   // resting cell voltage shown as 0 %
 #define BATTERY_FULL_MV       4200
-#define BATTERY_SAMPLE_COUNT  16
+#define BATTERY_BURST_SAMPLES 32     // ADC reads per poll; the 8 highest/lowest are dropped
 #define BATTERY_POLL_MS       5000
+#define BATTERY_EMA_ALPHA     0.15f  // per poll: ~30 s time constant, rides out speaker sag
+// While charging the cell reads ~0.1 V above its resting voltage; subtract it so
+// the percentage does not jump the moment USB-C is plugged in.
+#define BATTERY_CHARGE_OFFSET_MV 100
 #define BATTERY_LOW_PERCENT   15
 
 // FreeRTOS task stacks (bytes). Generous on purpose: these tasks format text,

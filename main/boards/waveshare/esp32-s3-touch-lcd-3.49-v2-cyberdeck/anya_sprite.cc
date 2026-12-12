@@ -28,6 +28,8 @@ enum : uint8_t {
     LAPTOP,
     GLOW,
     VISOR,
+    RED,
+    TEAR,
     kPaletteSize
 };
 
@@ -50,6 +52,8 @@ constexpr uint32_t kPaletteRgb[kPaletteSize] = {
     0x3A3F5A,  // LAPTOP
     0x39FF14,  // GLOW (screen green)
     0xFF2E97,  // VISOR
+    0xFF3344,  // RED (anger vein / angry blush)
+    0x7FD8FF,  // TEAR (tear / sweat drop)
 };
 
 inline uint16_t ToRgb565(uint32_t rgb) {
@@ -91,6 +95,9 @@ lv_obj_t* AnyaSprite::Create(lv_obj_t* parent) {
 }
 
 void AnyaSprite::Px(int x, int y, uint8_t c) {
+    if (tilt_ != 0 && y < 47) {
+        x += tilt_ * (47 - y) / 16;  // tilt the head about the neck
+    }
     x += ox_;
     y += oy_;
     if (x >= 0 && x < kSize && y >= 0 && y < kSize) {
@@ -120,6 +127,7 @@ void AnyaSprite::Compose(const Frame& f) {
     memset(idx_, BG, sizeof(idx_));
     ox_ = f.offset_x;
     oy_ = f.offset_y;
+    tilt_ = f.tilt;  // Px() only shears rows above the neck, so the body stays put
     const bool henshin = f.pose == Pose::kHenshin;
     const uint8_t hair = henshin ? STREAK : HAIR;
     const uint8_t hair_shade = henshin ? HAIR_SHADE : HAIR_SHADE;
@@ -177,16 +185,21 @@ void AnyaSprite::Compose(const Frame& f) {
     Px(15, 31, STREAK);
     Rect(14, 36, 21, 37, METAL);  // mic boom
 
-    // Eyes.
-    auto draw_eye = [&](int ex) {
+    // Eyes. side = -1 for her right eye (screen left), +1 for the other one;
+    // "inner" means toward the nose.
+    auto open_eye = [&](int ex) {
+        Rect(ex - 3, 28, ex + 3, 34, OUTLINE);
+        Rect(ex - 2, 29, ex + 2, 34, EYE_WHITE);
+        Rect(ex - 1, 30, ex + 2, 34, IRIS);
+        Rect(ex, 31, ex + 1, 33, OUTLINE);
+        Px(ex - 1, 30, EYE_WHITE);
+        Px(ex + 2, 33, EYE_WHITE);
+    };
+    auto draw_eye = [&](int ex, int side) {
+        const int inner = -side;  // direction toward the nose
         switch (f.eyes) {
             case Eyes::kOpen:
-                Rect(ex - 3, 28, ex + 3, 34, OUTLINE);
-                Rect(ex - 2, 29, ex + 2, 34, EYE_WHITE);
-                Rect(ex - 1, 30, ex + 2, 34, IRIS);
-                Rect(ex, 31, ex + 1, 33, OUTLINE);
-                Px(ex - 1, 30, EYE_WHITE);
-                Px(ex + 2, 33, EYE_WHITE);
+                open_eye(ex);
                 break;
             case Eyes::kClosed:
                 Rect(ex - 3, 32, ex + 3, 32, OUTLINE);
@@ -201,26 +214,87 @@ void AnyaSprite::Compose(const Frame& f) {
                 Px(ex + 2, 32, OUTLINE);
                 Px(ex + 3, 33, OUTLINE);
                 break;
-            case Eyes::kSad:
+            case Eyes::kSad:  // droopy lids, worried brows (inner end raised)
                 Rect(ex - 3, 32, ex + 3, 33, OUTLINE);
                 Rect(ex - 2, 33, ex + 2, 34, IRIS);
-                Px(ex + 2, 35, IRIS);  // tear
+                Px(ex + 3 * side, 34, OUTLINE);  // outer corner droops
+                for (int i = 0; i <= 4; i++) {
+                    Px(ex + inner * (2 - i), 25 + (i * 2) / 4, OUTLINE);
+                }
                 break;
+            case Eyes::kAngry:  // open eyes cut by furrowed brows (inner end low)
+                open_eye(ex);
+                for (int i = 0; i <= 6; i++) {
+                    int bx = ex + inner * (3 - i);
+                    int by = 29 - (i + 1) / 2;  // inner end at y=29, outer at y=26
+                    Px(bx, by, OUTLINE);
+                    Px(bx, by - 1, OUTLINE);
+                    for (int y = by + 1; y <= 29; y++) {
+                        Px(bx, y, SKIN);  // lid follows the brow
+                    }
+                }
+                break;
+            case Eyes::kFlat:  // half-lidded flat stare
+                Rect(ex - 3, 31, ex + 3, 31, OUTLINE);
+                Rect(ex - 2, 32, ex + 2, 33, EYE_WHITE);
+                Rect(ex - 1, 32, ex + 1, 33, IRIS);
+                Rect(ex - 3, 34, ex + 3, 34, OUTLINE);
+                Rect(ex - 2, 27, ex + 2, 27, OUTLINE);  // flat brow
+                break;
+            case Eyes::kCurious:  // one brow up, that eye a little wider
+                open_eye(ex);
+                if (side > 0) {
+                    Rect(ex - 3, 27, ex + 3, 27, OUTLINE);  // widen upward
+                    Rect(ex - 2, 28, ex + 2, 28, EYE_WHITE);
+                    Px(ex - 3, 28, OUTLINE);
+                    Px(ex + 3, 28, OUTLINE);
+                    Rect(ex - 2, 24, ex + 2, 24, OUTLINE);  // raised brow
+                    Px(ex - 3, 25, OUTLINE);
+                    Px(ex + 3, 25, OUTLINE);
+                } else {
+                    Rect(ex - 2, 26, ex + 2, 26, OUTLINE);
+                }
+                break;
+            case Eyes::kSpiral: {  // @_@ : ring with a rotating gap + centre dot
+                static const int8_t kRing[12][2] = {
+                    {-1, -3}, {0, -3}, {1, -3}, {2, -2}, {3, -1}, {3, 0},
+                    {3, 1},   {2, 2},  {1, 3},  {0, 3},  {-1, 3}, {-2, 2},
+                };
+                // Remaining ring points close the circle on the left side.
+                static const int8_t kRingLeft[4][2] = {{-3, 1}, {-3, 0}, {-3, -1}, {-2, -2}};
+                Rect(ex - 3, 28, ex + 3, 34, SKIN);
+                int gap = (f.phase * 2 + (side > 0 ? 6 : 0)) % 16;
+                for (int i = 0; i < 16; i++) {
+                    if (i == gap || i == (gap + 1) % 16) {
+                        continue;
+                    }
+                    const int8_t* pt = i < 12 ? kRing[i] : kRingLeft[i - 12];
+                    Px(ex + pt[0], 31 + pt[1], OUTLINE);
+                }
+                Rect(ex - 1, 30, ex + 1, 32, IRIS);
+                Px(ex, 31, OUTLINE);
+                break;
+            }
         }
     };
-    draw_eye(25);
-    draw_eye(39);
+    draw_eye(25, -1);
+    draw_eye(39, +1);
     if (henshin) {
         Rect(17, 29, 47, 33, VISOR);
         Rect(17, 29, 47, 29, OUTLINE);
         Rect(19, 30, 26, 30, EYE_WHITE);
     }
 
-    // Blush.
-    Rect(20, 37, 22, 37, BLUSH);
-    Rect(42, 37, 44, 37, BLUSH);
+    // Blush (bigger and red when angry).
+    if (f.decor == Decor::kVein) {
+        Rect(19, 36, 23, 38, RED);
+        Rect(41, 36, 45, 38, RED);
+    } else {
+        Rect(20, 37, 22, 37, BLUSH);
+        Rect(42, 37, 44, 37, BLUSH);
+    }
 
-    // Mouth (lip-sync level).
+    // Mouth (lip-sync level, or an expression shape).
     switch (f.mouth) {
         case 0:
             Rect(30, 40, 34, 40, MOUTH);
@@ -229,9 +303,94 @@ void AnyaSprite::Compose(const Frame& f) {
             Rect(31, 39, 33, 41, OUTLINE);
             Px(32, 40, MOUTH);
             break;
-        default:
+        case 2:
             Rect(30, 39, 34, 42, OUTLINE);
             Rect(31, 40, 33, 42, MOUTH);
+            break;
+        case 3:  // frown
+            Rect(30, 40, 34, 40, MOUTH);
+            Px(29, 41, MOUTH);
+            Px(35, 41, MOUTH);
+            break;
+        default:  // 4: wavy (dizzy)
+            Px(28, 41, MOUTH);
+            Px(29, 40, MOUTH);
+            Px(30, 40, MOUTH);
+            Px(31, 41, MOUTH);
+            Px(32, 41, MOUTH);
+            Px(33, 40, MOUTH);
+            Px(34, 40, MOUTH);
+            Px(35, 41, MOUTH);
+            break;
+    }
+
+    // Expression marks.
+    switch (f.decor) {
+        case Decor::kVein:  // cross-shaped anger vein on the temple
+            Rect(43, 23, 43, 26, RED);
+            Rect(46, 23, 46, 26, RED);
+            Rect(42, 24, 47, 24, RED);
+            Rect(42, 25, 47, 25, RED);
+            Px(44, 24, SKIN);
+            Px(45, 25, SKIN);
+            break;
+        case Decor::kTear:  // tear under her right eye (screen left)
+            Px(24, 35, TEAR);
+            Rect(23, 36, 25, 38, TEAR);
+            Px(24, 39, TEAR);
+            Px(22, 37, OUTLINE);
+            Px(26, 37, OUTLINE);
+            break;
+        case Decor::kSweat:  // sweat drop on the side of the head
+            Px(50, 18, TEAR);
+            Rect(49, 19, 51, 20, TEAR);
+            Rect(48, 21, 52, 23, TEAR);
+            Rect(49, 24, 51, 24, TEAR);
+            Px(48, 20, OUTLINE);
+            Px(52, 20, OUTLINE);
+            Px(49, 25, OUTLINE);
+            Px(51, 25, OUTLINE);
+            Px(49, 21, EYE_WHITE);
+            break;
+        case Decor::kQuestion: {  // "?" with a sparkle, top right
+            const int saved_tilt = tilt_;
+            tilt_ = 0;
+            static const char* kGlyph[7] = {".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."};
+            for (int y = 0; y < 7; y++) {
+                for (int x = 0; x < 5; x++) {
+                    if (kGlyph[y][x] == '#') {
+                        Px(55 + x, 2 + y, TRIM);
+                    }
+                }
+            }
+            int sp = f.phase % 2;  // twinkle
+            Px(53, 10 - sp, EYE_WHITE);
+            Px(52 + sp, 11, EYE_WHITE);
+            Px(54 - sp, 11, EYE_WHITE);
+            Px(53, 12 + sp, EYE_WHITE);
+            tilt_ = saved_tilt;
+            break;
+        }
+        case Decor::kStars: {  // three little stars orbiting the head
+            const int saved_tilt = tilt_;
+            tilt_ = 0;
+            static const int8_t kOrbit[8][2] = {{32, 2},  {50, 5},  {58, 14}, {50, 22},
+                                                {32, 24}, {14, 22}, {6, 14},  {14, 5}};
+            for (int k = 0; k < 3; k++) {
+                const int8_t* p = kOrbit[(f.phase + k * 3) % 8];
+                if (p[1] > 20) {
+                    continue;  // behind the face this frame
+                }
+                Px(p[0], p[1], TRIM);
+                Px(p[0] - 1, p[1], TRIM);
+                Px(p[0] + 1, p[1], TRIM);
+                Px(p[0], p[1] - 1, TRIM);
+                Px(p[0], p[1] + 1, TRIM);
+            }
+            tilt_ = saved_tilt;
+            break;
+        }
+        case Decor::kNone:
             break;
     }
 

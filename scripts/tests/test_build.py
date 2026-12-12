@@ -1811,9 +1811,11 @@ class LanguageBuildTests(unittest.TestCase):
                 wake_word="custom",
                 custom_wake_word="hi xiao wen,xiao wen,hi a ni ya,a ni ya",
                 custom_wake_word_display="小雯",
+                custom_wake_word_threshold=30,
                 idf_version=(6, 1, 0),
             )
             fragment = configure.call_args.args[1]
+            self.assertIn("CONFIG_CUSTOM_WAKE_WORD_THRESHOLD=30", fragment)
             # A Chinese build must not fall back to the default WakeNet model.
             self.assertIn("CONFIG_LANGUAGE_ZH_CN=y", fragment)
             self.assertNotIn("CONFIG_USE_CUSTOM_WAKE_WORD=n", fragment)
@@ -2004,6 +2006,7 @@ class CliTests(unittest.TestCase):
             wake_word_display_name=None,
             custom_wake_word=None,
             custom_wake_word_display=None,
+            custom_wake_word_threshold=None,
             build_options=None,
             idf_version=(6, 0, 2),
         )

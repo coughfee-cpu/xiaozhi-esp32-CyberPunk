@@ -140,6 +140,11 @@ public:
     void EnableVoiceProcessing(bool enable);
     void EnableAudioTesting(bool enable);
     void EnableDeviceAec(bool enable);
+    // Echo-tail guard: when voice processing starts within `ms` of the last
+    // speaker sample, the microphone is fed as silence until `ms` have passed
+    // since that sample, so the speaker's own tail is not heard as speech.
+    // 0 (the default) disables it.
+    void SetEchoTailGuardMs(int ms) { echo_tail_guard_ms_ = ms > 0 ? ms : 0; }
 
     void SetCallbacks(AudioServiceCallbacks& callbacks);
 
@@ -208,6 +213,9 @@ private:
 #endif
     std::atomic<bool> service_stopped_{true};
     std::atomic<bool> audio_input_need_warmup_{false};
+    std::atomic<int> echo_tail_guard_ms_{0};
+    std::atomic<int64_t> last_output_us_{0};       // esp_timer time of the last speaker write
+    std::atomic<int64_t> input_silence_until_us_{0};
 
     esp_timer_handle_t audio_power_timer_ = nullptr;
     std::chrono::steady_clock::time_point last_input_time_;

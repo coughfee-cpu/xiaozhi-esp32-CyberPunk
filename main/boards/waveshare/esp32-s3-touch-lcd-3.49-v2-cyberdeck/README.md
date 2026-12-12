@@ -39,6 +39,18 @@ so they are passed to `scripts/build.py` instead:
 `"hi xiao wen,xiao wen,hi a ni ya,a ni ya"`. Saying **"Hi 小雯"**, **"小雯"**,
 **"Hi Anya"** or **"Anya"** wakes the assistant. `CustomWakeWord` splits the list on
 commas and registers each alias as its own MultiNet command.
+The CI build also passes `--custom-wake-word-threshold 30` (default 20) so these short
+phrases trigger less often on background noise.
+
+## Audio
+
+Same ES8311 / ES7210 setup as the stock 3.49 V2 board, with device-side AEC fed by the
+ES7210 reference channel. The Cyberdeck differences are:
+
+- **Mic gain:** 24 dB instead of 30 dB, to cut background hiss.
+- **Speaker volume curve:** louder in the middle of the range.
+- **Echo-tail guard:** after Anya speaks, the mic is fed as silence until 350 ms after
+  the last speaker sample, so her own echo is not detected as speech.
 
 ## UI
 
@@ -54,9 +66,23 @@ commas and registers each alias as its own MultiNet command.
     (once per 2 min). Saved in NVS.
   - Mood: LISTENING / HAPPY while talking, BORED after 5 min idle, SLEEPY after
     30 min or during quiet hours.
-  - MCP tools for the cloud persona: `self.cyberdeck.set_affinity` (delta -5..+5),
-    `self.cyberdeck.set_mood` (HAPPY, SHY, SURPRISED, BORED, SLEEPY) and
-    `self.cyberdeck.get_status`.
+  - Expressions:
+    - ANGRY: furrowed brows, red blush and a vein mark.
+    - SAD: droopy eyes and a tear.
+    - DISAPPOINTED: half-lidded stare and a sweat drop.
+    - CURIOUS: tilted head and a `?` sparkle.
+    - Also SHY and SURPRISED.
+  - Where expressions come from:
+    - XiaoZhi's emotions: `happy`, `angry`, `sad` / `crying`,
+      `confused` / `thinking` / `curious`, `surprised` and more. Each shows for 6 s.
+    - The cloud persona, through `set_mood`.
+  - Shaking the deck (|a| > 2.2 g on 2+ samples within 400 ms, polled at 20 Hz)
+    plays a 3 s DIZZY head-spin: `@_@` eyes, circling stars and a head wobble.
+  - MCP tools for the cloud persona:
+    - `self.cyberdeck.set_affinity` (delta -5..+5)
+    - `self.cyberdeck.set_mood` (HAPPY, SHY, SURPRISED, BORED, SLEEPY, ANGRY, SAD,
+      DISAPPOINTED, CURIOUS, DIZZY)
+    - `self.cyberdeck.get_status`
 - `[ SET ]`: brightness (10–100 %), volume (0–100 %), screen timeout
   (15 s / 30 s / 60 s / never), Wi-Fi, BLE and Work/DND toggles. These are saved in the
   NVS namespace `cyberdeck_cfg`.
@@ -79,8 +105,18 @@ Each event picks the `_master` or `_coughfee` variant at random. A plain
 
 ## Calibration notes
 
-- `BATTERY_DIVIDER_RATIO` in `config.h` is 3.0. Check it against a multimeter.
-- The board has no charger status pin, so the deck treats a sustained voltage rise,
-  or a reading above a full cell, as charging.
+- `BATTERY_DIVIDER_RATIO` in `config.h` is 3.0, the same as Waveshare's V2 ADC demo.
+  Check it against a multimeter.
+- **Battery reading:** each 5 s poll averages a burst of 32 ADC reads, dropping the
+  highest and lowest quarter. An exponential moving average then removes load sag.
+- **Battery curve:** 4.20 V 100 %, 4.06 V 90 %, 3.95 V 75 %, 3.82 V 50 %, 3.70 V 25 %,
+  3.55 V 10 %, 3.25 V 0 %.
+- **Shown percentage:**
+  - It changes by at most 1 % per poll.
+  - While discharging it doesn't creep back up.
+  - While charging it rises at most 1 % per 30 s, after subtracting the ~0.1 V that
+    the charger adds.
+- The board has no VBUS or charger status pin, so the deck treats a sustained voltage
+  rise, or a reading above a full cell, as charging.
 - If touch comes out mirrored after the landscape rotation, change
   `DISPLAY_LANDSCAPE_ROTATION` to `LV_DISPLAY_ROTATION_270`.

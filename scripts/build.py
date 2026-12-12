@@ -1632,6 +1632,7 @@ def build_board(
     wake_word_display_name: Optional[str] = None,
     custom_wake_word: Optional[str] = None,
     custom_wake_word_display: Optional[str] = None,
+    custom_wake_word_threshold: Optional[int] = None,
     build_options: Optional[dict[str, object]] = None,
     idf_version: tuple[int, int, int] = (6, 0, 0),
 ) -> None:
@@ -1743,7 +1744,9 @@ def build_board(
                 f"Wake-word detection is disabled or unsupported for {final_name!r}; "
                 "check the board opt-out and target PSRAM requirements."
             )
-        if (custom_wake_word or custom_wake_word_display) and selected_wake_word != "custom":
+        if (
+            custom_wake_word or custom_wake_word_display or custom_wake_word_threshold is not None
+        ) and selected_wake_word != "custom":
             raise ValueError("--custom-wake-word options require --wake-word custom")
         user_options.extend(wake_word_options)
         validation_symbols.append((wake_word_symbols, "--wake-word"))
@@ -1754,6 +1757,11 @@ def build_board(
             user_options.append(
                 _kconfig_string_option("CONFIG_CUSTOM_WAKE_WORD_DISPLAY", custom_wake_word_display)
             )
+        if custom_wake_word_threshold is not None:
+            # MultiNet detection threshold in percent; higher = fewer false wakes.
+            if not 1 <= custom_wake_word_threshold <= 99:
+                raise ValueError("--custom-wake-word-threshold must be between 1 and 99")
+            user_options.append(f"CONFIG_CUSTOM_WAKE_WORD_THRESHOLD={custom_wake_word_threshold}")
         display_name_option = _wake_word_display_option(
             selected_wake_word,
             wake_word_display_name,
@@ -1945,6 +1953,15 @@ def main(argv: Optional[list[str]] = None) -> None:
         "--custom-wake-word-display",
         metavar="TEXT",
         help="With --wake-word custom: greeting text sent after detection",
+    )
+    parser.add_argument(
+        "--custom-wake-word-threshold",
+        metavar="PERCENT",
+        type=int,
+        help=(
+            "With --wake-word custom: MultiNet detection threshold, 1-99 "
+            "(default 20; higher means fewer false wakes)"
+        ),
     )
     parser.add_argument(
         "--wake-word-display-name",
@@ -2139,6 +2156,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             wake_word_display_name=args.wake_word_display_name,
             custom_wake_word=args.custom_wake_word,
             custom_wake_word_display=args.custom_wake_word_display,
+            custom_wake_word_threshold=args.custom_wake_word_threshold,
             build_options=parsed_build_options,
             idf_version=idf_version,
         )
