@@ -299,7 +299,7 @@ void CyberdeckDisplay::SetupUI() {
     BuildAnyaPage(pages_[kTabAnya]);
     BuildPlaceholderPage(pages_[kTabTama], "[ TAMA ]", "Synth-pet incubator boots in Phase 3");
     BuildPlaceholderPage(pages_[kTabRpg], "[ RPG ]", "Neon Slums map loads in Phase 4");
-    BuildPlaceholderPage(pages_[kTabMp3], "[ MP3 ]", "Cyberdeck player arrives in Phase 2");
+    mp3_page_.Build(pages_[kTabMp3]);
     BuildSetPage(pages_[kTabSet]);
 
     BuildStatusBar(screen);
@@ -970,6 +970,14 @@ void CyberdeckDisplay::OnUiTick() {
 
     if (asleep_) {
         return;  // nothing visible to animate
+    }
+
+    if (active_tab_ == kTabMp3) {
+        int64_t dt_us = last_mp3_tick_us_ > 0 ? now - last_mp3_tick_us_ : 100000;
+        last_mp3_tick_us_ = now;
+        mp3_page_.Tick(static_cast<uint32_t>(std::clamp<int64_t>(dt_us / 1000, 1, 200)));
+    } else {
+        last_mp3_tick_us_ = 0;
     }
 
     AnyaSprite::Frame frame;

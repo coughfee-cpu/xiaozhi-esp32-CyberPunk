@@ -53,7 +53,7 @@ bool SdVoice::Mount() {
 
     esp_vfs_fat_mount_config_t mount_cfg = {};
     mount_cfg.format_if_mount_failed = false;
-    mount_cfg.max_files = 4;
+    mount_cfg.max_files = 8;  // voice clip + MP3 player + cover/lyrics I/O
     mount_cfg.allocation_unit_size = 16 * 1024;
 
     sdmmc_card_t* card = nullptr;

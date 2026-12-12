@@ -32,6 +32,7 @@
 #include "esp_io_expander_tca9554.h"
 #include "esp_lcd_axs15231b.h"
 #include "mcp_server.h"
+#include "music_player.h"
 #include "sd_voice.h"
 #include "wifi_board.h"
 
@@ -361,6 +362,21 @@ private:
                 cJSON_AddNumberToObject(root, "anya_boredom", behavior.boredom());
                 cJSON_AddStringToObject(root, "anya_mood",
                                         AnyaBehaviorManager::MoodName(behavior.mood()));
+                {
+                    auto& player = MusicPlayer::GetInstance();
+                    auto info = player.GetInfo();
+                    static const char* const states[] = {"no_sd_card", "scanning", "no_music",
+                                                         "stopped",    "playing",  "paused"};
+                    int st = static_cast<int>(player.state());
+                    cJSON* mp3 = cJSON_AddObjectToObject(root, "mp3");
+                    cJSON_AddStringToObject(mp3, "state", states[(st >= 0 && st < 6) ? st : 0]);
+                    cJSON_AddNumberToObject(mp3, "tracks", info.count);
+                    if (info.index >= 0) {
+                        cJSON_AddStringToObject(mp3, "title", info.title.c_str());
+                        cJSON_AddStringToObject(mp3, "artist", info.artist.c_str());
+                        cJSON_AddNumberToObject(mp3, "elapsed_s", player.elapsed_ms() / 1000);
+                    }
+                }
                 cJSON_AddNumberToObject(root, "daily_steps", 0);
                 cJSON_AddStringToObject(root, "rpg", "not installed (Phase 4)");
                 cJSON_AddStringToObject(root, "tama_mood", "not installed (Phase 3)");
@@ -429,6 +445,7 @@ private:
         InitializeSensors();
         Application::GetInstance().GetAudioService().SetEchoTailGuardMs(AUDIO_ECHO_TAIL_GUARD_MS);
         SdVoice::GetInstance().Mount();
+        MusicPlayer::GetInstance().Start();  // scans the card; shows "NO SD" without one
         AnyaBehaviorManager::GetInstance().Start(display_, imu_, battery_);
     }
 

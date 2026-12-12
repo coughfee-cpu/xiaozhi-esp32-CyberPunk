@@ -13,6 +13,8 @@ struct CyberdeckConfig {
     bool wifi_enabled = true;
     bool bt_enabled = false;
     bool dnd = false;
+    int32_t mp3_repeat = 0;  // 0 = OFF, 1 = ALL, 2 = ONE
+    int32_t mp3_viz = 0;     // Visualizer::Mode
 };
 
 class CyberdeckSettings {
@@ -34,6 +36,8 @@ public:
     void SetWifiEnabled(bool enabled);
     void SetBtEnabled(bool enabled);
     void SetDnd(bool enabled);
+    void SetMp3Repeat(int32_t mode);
+    void SetMp3Viz(int32_t mode);
 
 private:
     CyberdeckSettings() = default;
