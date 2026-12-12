@@ -1205,10 +1205,10 @@ if(CONFIG_BOARD_TYPE_ESP32_P4_FUNCTION_EV_BOARD)
         sdmmc
     )
 endif()
-# Cyberdeck Anya: MicroSD over SPI for /sdcard/voice clips.
+# Cyberdeck Anya: MicroSD in SDMMC 1-bit mode for /sdcard/voice clips.
 if(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_3_49_V2_CYBERDECK)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA
-        esp_driver_sdspi
+        esp_driver_sdmmc
         sdmmc
     )
 endif()

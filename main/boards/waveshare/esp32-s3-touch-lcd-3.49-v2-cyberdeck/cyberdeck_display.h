@@ -66,6 +66,7 @@ private:
     void BuildPlaceholderPage(lv_obj_t* page, const char* title, const char* subtitle);
     void RefreshSettingsWidgets();
     void UpdateBatteryWidgets();
+    void ApplyThemeFonts();
     void OnUiTick();       // 100 ms, LVGL task
     void OnSleepCheck();   // 500 ms, LVGL task
     void EnterSleep();

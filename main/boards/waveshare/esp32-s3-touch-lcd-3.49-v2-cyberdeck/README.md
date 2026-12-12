@@ -24,7 +24,7 @@ python3 scripts/build.py waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck \
 | Sensor bus (I2C_NUM_0) | SDA 47, SCL 48: PCF85063 0x51, QMI8658 0x6B, TCA9554, ES8311, ES7210 |
 | I2S | MCLK 7, BCLK 15, WS 46, DOUT 45, DIN 6 |
 | Battery sense | GPIO4 (ADC1_CH3), divider ×3 |
-| MicroSD (SPI2) | CS 38, MOSI 39, MISO 40, SCK 41 |
+| MicroSD (SDMMC 1-bit) | CLK 41, CMD 39, D0 40 (D3/CS 38 left unconfigured) |
 | Buttons | BOOT 0, PWR 16 (power hold = TCA9554 EXIO6) |
 
 The backlight uses its own LEDC timer and channel so the shared `PwmBacklight`

@@ -320,6 +320,10 @@ void CyberdeckDisplay::SetupUI() {
 
     BuildStatusBar(screen);
 
+    if (theme != nullptr && theme->text_font() != nullptr) {
+        lv_obj_set_style_text_font(lv_layer_top(), theme->text_font()->font(), 0);
+    }
+
     // Sleep wake-catcher: swallows the first touch after the screen dims.
     wake_catcher_ = lv_obj_create(lv_layer_top());
     StylePlain(wake_catcher_, 0x000000, LV_OPA_TRANSP);
@@ -729,8 +733,42 @@ void CyberdeckDisplay::ClearChatMessages() {
 }
 
 void CyberdeckDisplay::SetTheme(Theme* theme) {
-    // The Cyberdeck palette is fixed; keep the theme only for its fonts.
+    // The Cyberdeck palette is fixed; the theme only supplies fonts.
     Display::SetTheme(theme);
+    ApplyThemeFonts();
+}
+
+// LVGL styles hold raw lv_font_t pointers. When the assets partition installs
+// a new text font, LvglDisplay::SetTextFont() calls SetTheme() and then frees
+// the previous font object, so every style that named the old font must be
+// re-pointed here. Missing this left the screen drawing with a freed font and
+// crashed in lv_draw_label (PC 0x00000000) on the first redraw after assets
+// loaded, e.g. the Wi-Fi setup prompt.
+void CyberdeckDisplay::ApplyThemeFonts() {
+    auto theme = static_cast<LvglTheme*>(current_theme_);
+    if (theme == nullptr || display_ == nullptr || !setup_ui_called_) {
+        return;
+    }
+    DisplayLockGuard lock(this);
+    auto text = theme->text_font();
+    auto icon = theme->icon_font();
+    const lv_font_t* text_font = text != nullptr ? text->font() : nullptr;
+    const lv_font_t* icon_font = icon != nullptr ? icon->font() : nullptr;
+    lv_obj_t* screen = lv_screen_active();
+    if (screen != nullptr && text_font != nullptr) {
+        lv_obj_set_style_text_font(screen, text_font, 0);
+    }
+    lv_obj_t* top = lv_layer_top();
+    if (top != nullptr && text_font != nullptr) {
+        lv_obj_set_style_text_font(top, text_font, 0);
+    }
+    if (icon_font != nullptr) {
+        for (lv_obj_t* label : {network_label_, mute_label_, battery_label_}) {
+            if (label != nullptr) {
+                lv_obj_set_style_text_font(label, icon_font, 0);
+            }
+        }
+    }
 }
 
 void CyberdeckDisplay::SetHideSubtitle(bool hide) { hide_subtitle_ = hide; }
