@@ -145,6 +145,10 @@ public:
     // since that sample, so the speaker's own tail is not heard as speech.
     // 0 (the default) disables it.
     void SetEchoTailGuardMs(int ms) { echo_tail_guard_ms_ = ms > 0 ? ms : 0; }
+    // For board code that writes PCM straight to the codec (e.g. an SD music
+    // player): powers the speaker path on if needed and resets the idle
+    // power-down timer, as if this service had just played a sample.
+    void NotifyExternalOutput();
 
     void SetCallbacks(AudioServiceCallbacks& callbacks);
 

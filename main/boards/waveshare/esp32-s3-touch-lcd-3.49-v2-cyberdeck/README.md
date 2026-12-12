@@ -86,7 +86,40 @@ ES7210 reference channel. The Cyberdeck differences are:
 - `[ SET ]`: brightness (10–100 %), volume (0–100 %), screen timeout
   (15 s / 30 s / 60 s / never), Wi-Fi, BLE and Work/DND toggles. These are saved in the
   NVS namespace `cyberdeck_cfg`.
-- `[ TAMA ]`, `[ RPG ]`, `[ MP3 ]`: placeholders for later phases.
+- `[ TAMA ]`, `[ RPG ]`: placeholders for later phases.
+
+## MP3 player (`[ MP3 ]`)
+
+- **Music files:** put `.mp3` / `.wav` (16-bit PCM) files in `/sdcard/music/`
+  (one level of sub-folders is scanned) or the card root. Up to 256 tracks are
+  sorted by path. With no card, or no files, the tab shows
+  `NO SD / ADD .MP3 TO /MUSIC`; insert a card and tap **RESCAN**.
+- **Playback:** MP3 is decoded with `esp_audio_codec` and resampled to the
+  ES8311 output rate (stereo is mixed to mono for the single speaker). The
+  master volume applies.
+- **Voice chat comes first:** music holds while XiaoZhi is connecting,
+  listening or speaking, while an offline voice clip plays, or while TTS is
+  queued, then resumes by itself.
+- **Layout:** 96 × 96 cover, title, artist / album, current and next lyric line,
+  seek bar (`mm:ss / mm:ss`, drag to seek), **PREV / PLAY / NEXT**,
+  **RPT** (`OFF` → `ALL` → `ONE`, saved in NVS) and **VIZ** (also tap the
+  visualizer).
+- **Metadata:** ID3v2.2–2.4 (`TIT2`, `TPE1`, `TALB`, `APIC`) and ID3v1; without
+  tags, `Artist - Title.mp3` is parsed from the file name.
+- **Cover art:** the embedded JPEG `APIC` picture, else `cover.jpg` /
+  `folder.jpg` in the track's folder, decoded in PSRAM and centre-cropped. PNG
+  or progressive JPEG covers show the cassette icon instead.
+- **Visualizers:** `DRIVE` (synthwave road, sports car, tail-light trails,
+  horizon EQ), `MATRIX` (hex / katakana rain) and `CITY` (parallax skyline,
+  neon signs, flying traffic, rooftop EQ towers). All follow the music's level
+  and 8 spectrum bands.
+- **Lyrics:**
+  - A `<track>.lrc` file next to the track is used first, so lyrics work offline.
+  - Otherwise, with Wi-Fi connected, the deck asks [LRCLIB](https://lrclib.net)
+    (`/api/get`, then `/api/search`) with `User-Agent: XiaoZhi-Cyberdeck/1.0`.
+  - Synced lyrics highlight the current line; plain lyrics scroll evenly over
+    the track.
+  - Downloaded lyrics are saved as `<track>.lrc` beside the track.
 
 ## Offline voice clips
 

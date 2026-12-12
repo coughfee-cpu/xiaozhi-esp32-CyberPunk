@@ -11,6 +11,8 @@ constexpr const char* kKeyVolume = "volume";
 constexpr const char* kKeyWifi = "wifi_on";
 constexpr const char* kKeyBt = "bt_on";
 constexpr const char* kKeyDnd = "dnd";
+constexpr const char* kKeyMp3Repeat = "mp3_repeat";
+constexpr const char* kKeyMp3Viz = "mp3_viz";
 
 int32_t NormalizeTimeout(int32_t seconds) {
     for (int32_t choice : CyberdeckSettings::kTimeoutChoices) {
@@ -31,6 +33,8 @@ void CyberdeckSettings::Load() {
     cfg_.wifi_enabled = settings.GetBool(kKeyWifi, true);
     cfg_.bt_enabled = settings.GetBool(kKeyBt, false);
     cfg_.dnd = settings.GetBool(kKeyDnd, false);
+    cfg_.mp3_repeat = std::clamp<int32_t>(settings.GetInt(kKeyMp3Repeat, 0), 0, 2);
+    cfg_.mp3_viz = std::clamp<int32_t>(settings.GetInt(kKeyMp3Viz, 0), 0, 2);
 }
 
 CyberdeckConfig CyberdeckSettings::Get() {
@@ -72,4 +76,16 @@ void CyberdeckSettings::SetDnd(bool enabled) {
     std::lock_guard<std::mutex> lock(mutex_);
     cfg_.dnd = enabled;
     Settings(kNamespace, true).SetBool(kKeyDnd, enabled);
+}
+
+void CyberdeckSettings::SetMp3Repeat(int32_t mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cfg_.mp3_repeat = std::clamp<int32_t>(mode, 0, 2);
+    Settings(kNamespace, true).SetInt(kKeyMp3Repeat, cfg_.mp3_repeat);
+}
+
+void CyberdeckSettings::SetMp3Viz(int32_t mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cfg_.mp3_viz = std::clamp<int32_t>(mode, 0, 2);
+    Settings(kNamespace, true).SetInt(kKeyMp3Viz, cfg_.mp3_viz);
 }

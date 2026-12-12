@@ -8,6 +8,7 @@
 
 #include "anya_sprite.h"
 #include "lcd_display.h"
+#include "mp3_page.h"
 
 class CyberdeckBacklight;
 class BatteryMonitor;
@@ -97,6 +98,8 @@ private:
     BatteryMonitor* battery_;
     CyberdeckHooks hooks_;
     AnyaSprite sprite_;
+    Mp3Page mp3_page_;
+    int64_t last_mp3_tick_us_ = 0;
 
     Tab active_tab_ = kTabAnya;
     lv_obj_t* tab_buttons_[kTabCount] = {};
