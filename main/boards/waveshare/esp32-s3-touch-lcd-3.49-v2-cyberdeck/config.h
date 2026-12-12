@@ -1,0 +1,112 @@
+#ifndef _BOARD_CONFIG_H_
+#define _BOARD_CONFIG_H_
+
+// Waveshare ESP32-S3-Touch-LCD-3.49B V2 (Rev1.1 PCB) - "Cyberdeck Anya" build.
+//
+// Rev1.1 is electrically identical to ESP32-S3-Touch-LCD-3.49 V2. These pins are
+// the V2 wiring (see ../esp32-s3-touch-lcd-3.49-v2): do NOT use the V1 pinout.
+//   V1 -> V2: LCD_BL GPIO8 -> GPIO42, GPIO8 becomes TCA9554 EXIO_INT,
+//             LCD_RESET moves to TCA9554 EXIO5, backlight enable is TCA9554 EXIO1.
+
+#include <driver/gpio.h>
+#include <driver/ledc.h>
+#include <driver/spi_master.h>
+#include <esp_adc/adc_oneshot.h>
+#include "lvgl.h"
+
+// ---------------------------------------------------------------- Audio (ES8311 + ES7210)
+#define AUDIO_INPUT_SAMPLE_RATE  24000
+#define AUDIO_OUTPUT_SAMPLE_RATE 24000
+#define AUDIO_INPUT_REFERENCE    true
+
+#define AUDIO_I2S_GPIO_MCLK GPIO_NUM_7
+#define AUDIO_I2S_GPIO_WS   GPIO_NUM_46
+#define AUDIO_I2S_GPIO_BCLK GPIO_NUM_15
+#define AUDIO_I2S_GPIO_DIN  GPIO_NUM_6
+#define AUDIO_I2S_GPIO_DOUT GPIO_NUM_45
+
+#define AUDIO_CODEC_PA_PIN      GPIO_NUM_NC
+#define AUDIO_CODEC_ES8311_ADDR ES8311_CODEC_DEFAULT_ADDR
+#define AUDIO_CODEC_ES7210_ADDR ES7210_CODEC_DEFAULT_ADDR
+
+// ---------------------------------------------------------------- Sensor I2C bus (I2C_NUM_0)
+// PCF85063 RTC, QMI8658 IMU, TCA9554PWR IO expander, ES8311 DAC, ES7210 ADC.
+#define SENSOR_I2C_SDA_PIN GPIO_NUM_47
+#define SENSOR_I2C_SCL_PIN GPIO_NUM_48
+#define PCF85063_I2C_ADDR  0x51
+#define QMI8658_I2C_ADDR   0x6B
+
+// TCA9554 pins (V2)
+#define EXIO_LCD_BL_EN  IO_EXPANDER_PIN_NUM_1
+#define EXIO_LCD_RESET  IO_EXPANDER_PIN_NUM_5
+#define EXIO_PWR_HOLD   IO_EXPANDER_PIN_NUM_6
+#define EXIO_AUX        IO_EXPANDER_PIN_NUM_7
+#define EXIO_INT_GPIO   GPIO_NUM_8
+
+// ---------------------------------------------------------------- Touch I2C bus (I2C_NUM_1)
+#define TOUCH_I2C_ADDR    0x3B
+#define TOUCH_I2C_SDA_PIN GPIO_NUM_17
+#define TOUCH_I2C_SCL_PIN GPIO_NUM_18
+
+// ---------------------------------------------------------------- Buttons
+#define BOOT_BUTTON_GPIO GPIO_NUM_0
+#define PWR_BUTTON_GPIO  GPIO_NUM_16
+
+// ---------------------------------------------------------------- AXS15231B QSPI panel
+#define LCD_CS   GPIO_NUM_9
+#define LCD_PCLK GPIO_NUM_10
+#define LCD_D0   GPIO_NUM_11
+#define LCD_D1   GPIO_NUM_12
+#define LCD_D2   GPIO_NUM_13
+#define LCD_D3   GPIO_NUM_14
+#define LCD_RST  GPIO_NUM_NC  // reset is TCA9554 EXIO5 on V2
+#define LCD_SPI_HOST SPI3_HOST
+
+// Native panel orientation is portrait 172 x 640. LVGL renders the
+// 640 x 172 landscape Cyberdeck UI and rotates it in software.
+#define DISPLAY_WIDTH  172
+#define DISPLAY_HEIGHT 640
+#define DISPLAY_LANDSCAPE_ROTATION LV_DISPLAY_ROTATION_90
+#define LVGL_DMA_BUFF_LEN    (DISPLAY_WIDTH * 64 * 2)
+#define LVGL_SPIRAM_BUFF_LEN (DISPLAY_WIDTH * DISPLAY_HEIGHT * 2)
+
+// Landscape logical resolution seen by the UI.
+#define CYBERDECK_UI_WIDTH      640
+#define CYBERDECK_UI_HEIGHT     172
+#define CYBERDECK_STATUS_HEIGHT 22
+#define CYBERDECK_VIEW_HEIGHT   (CYBERDECK_UI_HEIGHT - CYBERDECK_STATUS_HEIGHT)  // 150
+
+// ---------------------------------------------------------------- Backlight (V2: GPIO42)
+// A dedicated LEDC timer/channel. LEDC_TIMER_0 / LEDC_CHANNEL_0 are what the
+// shared PwmBacklight helper claims; the ES8311 MCLK on GPIO7 is produced by
+// the I2S peripheral. Keeping the backlight on TIMER_1 / CHANNEL_1 means no
+// other helper can retune the backlight frequency underneath us.
+#define DISPLAY_BACKLIGHT_PIN           GPIO_NUM_42
+#define DISPLAY_BACKLIGHT_OUTPUT_INVERT true
+#define DISPLAY_BACKLIGHT_LEDC_MODE     LEDC_LOW_SPEED_MODE
+#define DISPLAY_BACKLIGHT_LEDC_TIMER    LEDC_TIMER_1
+#define DISPLAY_BACKLIGHT_LEDC_CHANNEL  LEDC_CHANNEL_1
+#define DISPLAY_BACKLIGHT_PWM_HZ        25000
+
+// ---------------------------------------------------------------- Battery sense (GPIO4 = ADC1_CH3)
+#define BATTERY_ADC_GPIO    GPIO_NUM_4
+#define BATTERY_ADC_UNIT    ADC_UNIT_1
+#define BATTERY_ADC_CHANNEL ADC_CHANNEL_3
+// Board divider: VBAT -> 200k -> GPIO4 -> 100k -> GND (x3). Confirm against a
+// multimeter on your unit and adjust if the reading is off.
+#define BATTERY_DIVIDER_RATIO 3.0f
+#define BATTERY_EMPTY_MV      3300
+#define BATTERY_FULL_MV       4200
+#define BATTERY_SAMPLE_COUNT  16
+#define BATTERY_POLL_MS       5000
+#define BATTERY_LOW_PERCENT   15
+
+// ---------------------------------------------------------------- MicroSD (SPI mode)
+#define SD_SPI_HOST   SPI2_HOST
+#define SD_PIN_CS     GPIO_NUM_38
+#define SD_PIN_MOSI   GPIO_NUM_39
+#define SD_PIN_MISO   GPIO_NUM_40
+#define SD_PIN_SCK    GPIO_NUM_41
+#define SD_MOUNT_POINT "/sdcard"
+
+#endif  // _BOARD_CONFIG_H_

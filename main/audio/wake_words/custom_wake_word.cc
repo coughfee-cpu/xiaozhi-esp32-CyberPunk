@@ -9,6 +9,8 @@
 #include <esp_mn_speech_commands.h>
 #include <cJSON.h>
 
+#include <algorithm>
+
 #define TAG "CustomWakeWord"
 
 CustomWakeWord::CustomWakeWord()
@@ -82,6 +84,30 @@ void CustomWakeWord::ParseWakenetModelConfig() {
 }
 
 
+// A configured phrase may list several aliases separated by commas, for example
+// "hi xiao wen,xiao wen,hi a ni ya,a ni ya". MultiNet takes one phrase per
+// command, so register each alias as its own command sharing text and action.
+void CustomWakeWord::ExpandCommandAliases() {
+    std::deque<Command> expanded;
+    for (const auto& command : commands_) {
+        size_t start = 0;
+        while (start <= command.command.size()) {
+            size_t end = command.command.find(',', start);
+            if (end == std::string::npos) {
+                end = command.command.size();
+            }
+            std::string alias = command.command.substr(start, end - start);
+            size_t first = alias.find_first_not_of(" \t");
+            size_t last = alias.find_last_not_of(" \t");
+            if (first != std::string::npos) {
+                expanded.push_back({alias.substr(first, last - first + 1), command.text, command.action});
+            }
+            start = end + 1;
+        }
+    }
+    commands_.swap(expanded);
+}
+
 bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) {
     codec_ = codec;
     commands_.clear();
@@ -98,6 +124,8 @@ bool CustomWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* models_list) 
         models_ = models_list;
         ParseWakenetModelConfig();
     }
+
+    ExpandCommandAliases();
 
     if (models_ == nullptr || models_->num == -1) {
         ESP_LOGE(TAG, "Failed to initialize wakenet model");
@@ -145,7 +173,8 @@ std::vector<std::string> CustomWakeWord::GetWakeWords() const {
         return words;
     }
     for (const auto& command : commands_) {
-        if (command.action == "wake" && !command.text.empty()) {
+        if (command.action == "wake" && !command.text.empty() &&
+            std::find(words.begin(), words.end(), command.text) == words.end()) {
             words.push_back(command.text);
         }
     }

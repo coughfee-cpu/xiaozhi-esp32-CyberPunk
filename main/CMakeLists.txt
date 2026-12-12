@@ -527,6 +527,12 @@ elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_3_49_V2)
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_30_4)
     set(BUILTIN_ICON_FONT font_material_symbols_30_4)
     set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_64)
+elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_3_49_V2_CYBERDECK)
+    # 640 x 172 landscape shell: 16 px text keeps the 22 px status bar readable.
+    set(BOARD_DIR "waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck")
+    set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
+    set(BUILTIN_ICON_FONT font_material_symbols_16_4)
+    set(DEFAULT_EMOJI_COLLECTION noto-color-emoji_32)
 elseif(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_1_54)
     set(BOARD_DIR "waveshare/esp32-s3-touch-lcd-1.54")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_20_4)
@@ -1196,6 +1202,13 @@ endif()
 if(CONFIG_BOARD_TYPE_ESP32_P4_FUNCTION_EV_BOARD)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA
         esp_driver_sdmmc
+        sdmmc
+    )
+endif()
+# Cyberdeck Anya: MicroSD over SPI for /sdcard/voice clips.
+if(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_3_49_V2_CYBERDECK)
+    list(APPEND MAIN_PRIV_REQUIRES_EXTRA
+        esp_driver_sdspi
         sdmmc
     )
 endif()

@@ -1,0 +1,35 @@
+#include "cyberdeck_backlight.h"
+
+#include <esp_err.h>
+
+CyberdeckBacklight::CyberdeckBacklight(gpio_num_t pin, bool output_invert, ledc_mode_t mode,
+                                       ledc_timer_t timer, ledc_channel_t channel,
+                                       uint32_t freq_hz)
+    : Backlight(), mode_(mode), channel_(channel) {
+    ledc_timer_config_t timer_cfg = {};
+    timer_cfg.speed_mode = mode;
+    timer_cfg.duty_resolution = LEDC_TIMER_10_BIT;
+    timer_cfg.timer_num = timer;
+    timer_cfg.freq_hz = freq_hz;  // high enough to avoid audible inductor whine
+    timer_cfg.clk_cfg = LEDC_AUTO_CLK;
+    ESP_ERROR_CHECK(ledc_timer_config(&timer_cfg));
+
+    ledc_channel_config_t channel_cfg = {};
+    channel_cfg.gpio_num = pin;
+    channel_cfg.speed_mode = mode;
+    channel_cfg.channel = channel;
+    channel_cfg.intr_type = LEDC_INTR_DISABLE;
+    channel_cfg.timer_sel = timer;
+    channel_cfg.duty = 0;
+    channel_cfg.hpoint = 0;
+    channel_cfg.flags.output_invert = output_invert ? 1 : 0;
+    ESP_ERROR_CHECK(ledc_channel_config(&channel_cfg));
+}
+
+CyberdeckBacklight::~CyberdeckBacklight() { ledc_stop(mode_, channel_, 0); }
+
+void CyberdeckBacklight::SetBrightnessImpl(uint8_t brightness) {
+    uint32_t duty = (1023u * brightness) / 100u;
+    ledc_set_duty(mode_, channel_, duty);
+    ledc_update_duty(mode_, channel_);
+}

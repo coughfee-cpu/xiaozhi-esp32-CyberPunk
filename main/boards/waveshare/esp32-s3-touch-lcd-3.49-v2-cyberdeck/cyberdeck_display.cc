@@ -1,0 +1,1078 @@
+#include "cyberdeck_display.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_lvgl_port.h>
+#include <esp_random.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+
+#include "anya_behavior.h"
+#include "application.h"
+#include "assets/lang_config.h"
+#include "audio_codec.h"
+#include "backlight.h"
+#include "battery_monitor.h"
+#include "board.h"
+#include "config.h"
+#include "cyberdeck_settings.h"
+#include "lvgl_theme.h"
+#include "sd_voice.h"
+
+#define TAG "CyberdeckDisplay"
+
+namespace {
+// Neon palette
+constexpr uint32_t kColorBg = 0x05060F;
+constexpr uint32_t kColorPanel = 0x0B0F1E;
+constexpr uint32_t kColorCyan = 0x00F0FF;
+constexpr uint32_t kColorMagenta = 0xFF2E97;
+constexpr uint32_t kColorYellow = 0xFFD23F;
+constexpr uint32_t kColorText = 0xE8F7FF;
+constexpr uint32_t kColorDim = 0x5A6A8A;
+constexpr uint32_t kColorRed = 0xFF3B3B;
+constexpr uint32_t kColorGreen = 0x39FF14;
+
+constexpr int kTabWidth = 52;
+constexpr int kTouchMin = 44;  // minimum touch hitbox
+
+const char* const kTabNames[CyberdeckDisplay::kTabCount] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
+const char* const kTimeoutNames[4] = {"15s", "30s", "60s", "NEVER"};
+
+// Panel flush state (one panel per board)
+SemaphoreHandle_t g_trans_done_sem = nullptr;
+uint16_t* g_trans_buf = nullptr;
+uint16_t* g_rotate_buf = nullptr;
+
+// 9 x 8 heart particle (ARGB8888)
+constexpr int kHeartW = 9;
+constexpr int kHeartH = 8;
+uint32_t g_heart_pixels[kHeartW * kHeartH];
+lv_image_dsc_t g_heart_dsc = {};
+
+void InitHeartImage() {
+    static const char* rows[kHeartH] = {
+        ".XX...XX.", "XXXX.XXXX", "XXXXXXXXX", "XXXXXXXXX",
+        ".XXXXXXX.", "..XXXXX..", "...XXX...", "....X....",
+    };
+    for (int y = 0; y < kHeartH; y++) {
+        for (int x = 0; x < kHeartW; x++) {
+            g_heart_pixels[y * kHeartW + x] = rows[y][x] == 'X' ? (0xFF000000 | kColorMagenta) : 0;
+        }
+    }
+    g_heart_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    g_heart_dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    g_heart_dsc.header.w = kHeartW;
+    g_heart_dsc.header.h = kHeartH;
+    g_heart_dsc.header.stride = kHeartW * 4;
+    g_heart_dsc.data_size = sizeof(g_heart_pixels);
+    g_heart_dsc.data = reinterpret_cast<const uint8_t*>(g_heart_pixels);
+}
+
+void StylePlain(lv_obj_t* obj, uint32_t bg, lv_opa_t opa = LV_OPA_COVER) {
+    lv_obj_set_style_radius(obj, 0, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+    lv_obj_set_style_pad_all(obj, 0, 0);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_opa(obj, opa, 0);
+    lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+lv_obj_t* MakeLabel(lv_obj_t* parent, const char* text, uint32_t color) {
+    lv_obj_t* label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+    return label;
+}
+
+lv_obj_t* MakeNeonButton(lv_obj_t* parent, const char* text, int w, int h, uint32_t color) {
+    lv_obj_t* btn = lv_button_create(parent);
+    lv_obj_set_size(btn, w, h);
+    lv_obj_set_style_radius(btn, 4, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(kColorPanel), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(btn, lv_color_hex(color), 0);
+    lv_obj_set_style_border_width(btn, 2, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(color), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(color), LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(btn, lv_color_hex(color), 0);
+    lv_obj_set_style_text_color(btn, lv_color_hex(kColorBg), LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(btn, lv_color_hex(kColorBg), LV_STATE_CHECKED);
+    lv_obj_set_style_pad_all(btn, 0, 0);
+    if (h < kTouchMin) {
+        lv_obj_set_ext_click_area(btn, (kTouchMin - h + 1) / 2);
+    }
+    lv_obj_t* label = lv_label_create(btn);
+    lv_label_set_text(label, text);
+    lv_obj_center(label);
+    return btn;
+}
+
+void StyleBar(lv_obj_t* bar, uint32_t color) {
+    lv_obj_set_style_radius(bar, 2, 0);
+    lv_obj_set_style_radius(bar, 2, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(0x1C2340), 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(color), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_INDICATOR);
+}
+
+void StyleSlider(lv_obj_t* slider, uint32_t color) {
+    StyleBar(slider, color);
+    lv_obj_set_style_bg_color(slider, lv_color_hex(kColorText), LV_PART_KNOB);
+    lv_obj_set_style_pad_all(slider, 6, LV_PART_KNOB);
+    lv_obj_set_ext_click_area(slider, 16);
+}
+
+void StyleSwitch(lv_obj_t* sw) {
+    lv_obj_set_size(sw, 64, 30);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(0x1C2340), 0);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(kColorMagenta), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(sw, lv_color_hex(kColorText), LV_PART_KNOB);
+    lv_obj_set_ext_click_area(sw, 8);
+}
+
+AnyaSprite::Eyes EyesForEmotion(const char* emotion) {
+    if (emotion == nullptr) {
+        return AnyaSprite::Eyes::kOpen;
+    }
+    static const char* happy[] = {"happy", "laughing", "funny", "loving", "winking", "cool",
+                                  "delicious", "kissy", "confident", "relaxed", "silly"};
+    static const char* sad[] = {"sad", "crying", "embarrassed", "angry", "shocked", "surprised"};
+    for (auto e : happy) {
+        if (strcmp(emotion, e) == 0) return AnyaSprite::Eyes::kHappy;
+    }
+    for (auto e : sad) {
+        if (strcmp(emotion, e) == 0) return AnyaSprite::Eyes::kSad;
+    }
+    if (strcmp(emotion, "sleepy") == 0) {
+        return AnyaSprite::Eyes::kClosed;
+    }
+    return AnyaSprite::Eyes::kOpen;
+}
+}  // namespace
+
+// ============================================================== panel flush
+
+bool CyberdeckDisplay::FlushReadyCallback(esp_lcd_panel_io_handle_t panel_io,
+                                          esp_lcd_panel_io_event_data_t* edata, void* user_ctx) {
+    BaseType_t woken = pdFALSE;
+    if (g_trans_done_sem != nullptr) {
+        xSemaphoreGiveFromISR(g_trans_done_sem, &woken);
+    }
+    return woken == pdTRUE;
+}
+
+void CyberdeckDisplay::FlushCallback(lv_display_t* drv, const lv_area_t* area, uint8_t* color_map) {
+    auto panel = static_cast<esp_lcd_panel_handle_t>(lv_display_get_user_data(drv));
+    lv_draw_sw_rgb565_swap(color_map, lv_area_get_width(area) * lv_area_get_height(area));
+
+    // Full-frame render mode: rotate the 640 x 172 frame into the 172 x 640 panel.
+    uint16_t* map = reinterpret_cast<uint16_t*>(color_map);
+    lv_display_rotation_t rotation = lv_display_get_rotation(drv);
+    if (rotation != LV_DISPLAY_ROTATION_0 && g_rotate_buf != nullptr) {
+        lv_color_format_t cf = lv_display_get_color_format(drv);
+        lv_area_t rotated = *area;
+        lv_display_rotate_area(drv, &rotated);
+        uint32_t src_stride = lv_draw_buf_width_to_stride(lv_area_get_width(area), cf);
+        uint32_t dst_stride = lv_draw_buf_width_to_stride(lv_area_get_width(&rotated), cf);
+        lv_draw_sw_rotate(color_map, g_rotate_buf, lv_area_get_width(area),
+                          lv_area_get_height(area), src_stride, dst_stride, rotation, cf);
+        map = g_rotate_buf;
+    }
+
+    constexpr int kChunks = LVGL_SPIRAM_BUFF_LEN / LVGL_DMA_BUFF_LEN;
+    constexpr int kRowsPerChunk = DISPLAY_HEIGHT / kChunks;
+    constexpr int kPixelsPerChunk = LVGL_DMA_BUFF_LEN / 2;
+    int y1 = 0;
+    xSemaphoreGive(g_trans_done_sem);
+    for (int i = 0; i < kChunks; i++) {
+        xSemaphoreTake(g_trans_done_sem, portMAX_DELAY);
+        memcpy(g_trans_buf, map, LVGL_DMA_BUFF_LEN);
+        esp_lcd_panel_draw_bitmap(panel, 0, y1, DISPLAY_WIDTH, y1 + kRowsPerChunk, g_trans_buf);
+        y1 += kRowsPerChunk;
+        map += kPixelsPerChunk;
+    }
+    xSemaphoreTake(g_trans_done_sem, portMAX_DELAY);
+    lv_display_flush_ready(drv);
+}
+
+// ============================================================== construction
+
+CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
+                                   esp_lcd_panel_handle_t panel, Backlight* backlight,
+                                   BatteryMonitor* battery, CyberdeckHooks hooks)
+    : LcdDisplay(panel_io, panel, DISPLAY_WIDTH, DISPLAY_HEIGHT),
+      backlight_(backlight),
+      battery_(battery),
+      hooks_(std::move(hooks)) {
+    lv_init();
+    lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
+    port_cfg.task_priority = 2;
+    port_cfg.timer_period_ms = 50;
+    lvgl_port_init(&port_cfg);
+
+    g_trans_done_sem = xSemaphoreCreateBinary();
+    g_trans_buf = static_cast<uint16_t*>(heap_caps_malloc(LVGL_DMA_BUFF_LEN, MALLOC_CAP_DMA));
+    const size_t frame_bytes = DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t);
+    g_rotate_buf = static_cast<uint16_t*>(heap_caps_malloc(frame_bytes, MALLOC_CAP_SPIRAM));
+    auto* frame = heap_caps_aligned_alloc(64, frame_bytes, MALLOC_CAP_SPIRAM);
+    if (g_trans_done_sem == nullptr || g_trans_buf == nullptr || g_rotate_buf == nullptr ||
+        frame == nullptr) {
+        ESP_LOGE(TAG, "Failed to allocate display buffers");
+        return;
+    }
+
+    lvgl_port_lock(0);
+    display_ = lv_display_create(DISPLAY_WIDTH, DISPLAY_HEIGHT);
+    lv_display_set_flush_cb(display_, FlushCallback);
+    lv_display_set_buffers(display_, frame, nullptr, frame_bytes, LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_user_data(display_, panel_);
+    lv_display_set_rotation(display_, DISPLAY_LANDSCAPE_ROTATION);
+    lvgl_port_unlock();
+
+    esp_lcd_panel_io_callbacks_t cbs = {};
+    cbs.on_color_trans_done = FlushReadyCallback;
+    esp_lcd_panel_io_register_event_callbacks(panel_io_, &cbs, display_);
+
+    // The UI sees the rotated, landscape resolution.
+    width_ = CYBERDECK_UI_WIDTH;
+    height_ = CYBERDECK_UI_HEIGHT;
+    InitHeartImage();
+}
+
+CyberdeckDisplay::~CyberdeckDisplay() {
+    if (ui_timer_ != nullptr) {
+        lv_timer_delete(ui_timer_);
+    }
+    if (sleep_timer_ != nullptr) {
+        lv_timer_delete(sleep_timer_);
+    }
+}
+
+// ============================================================== layout
+
+void CyberdeckDisplay::SetupUI() {
+    if (setup_ui_called_) {
+        return;
+    }
+    Display::SetupUI();
+    DisplayLockGuard lock(this);
+
+    auto theme = static_cast<LvglTheme*>(current_theme_);
+    auto screen = lv_screen_active();
+    if (theme != nullptr && theme->text_font() != nullptr) {
+        lv_obj_set_style_text_font(screen, theme->text_font()->font(), 0);
+    }
+    lv_obj_set_style_bg_color(screen, lv_color_hex(kColorBg), 0);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(screen, lv_color_hex(kColorText), 0);
+    lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+
+    // Viewport pages first so the status bar's enlarged tab hitboxes win.
+    container_ = lv_obj_create(screen);
+    StylePlain(container_, kColorBg);
+    lv_obj_set_size(container_, CYBERDECK_UI_WIDTH, CYBERDECK_VIEW_HEIGHT);
+    lv_obj_set_pos(container_, 0, CYBERDECK_STATUS_HEIGHT);
+    for (int i = 0; i < kTabCount; i++) {
+        pages_[i] = lv_obj_create(container_);
+        StylePlain(pages_[i], kColorBg);
+        lv_obj_set_size(pages_[i], CYBERDECK_UI_WIDTH, CYBERDECK_VIEW_HEIGHT);
+        lv_obj_set_pos(pages_[i], 0, 0);
+        lv_obj_add_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    BuildAnyaPage(pages_[kTabAnya]);
+    BuildPlaceholderPage(pages_[kTabTama], "[ TAMA ]", "Synth-pet incubator boots in Phase 3");
+    BuildPlaceholderPage(pages_[kTabRpg], "[ RPG ]", "Neon Slums map loads in Phase 4");
+    BuildPlaceholderPage(pages_[kTabMp3], "[ MP3 ]", "Cyberdeck player arrives in Phase 2");
+    BuildSetPage(pages_[kTabSet]);
+
+    BuildStatusBar(screen);
+
+    // Sleep wake-catcher: swallows the first touch after the screen dims.
+    wake_catcher_ = lv_obj_create(lv_layer_top());
+    StylePlain(wake_catcher_, 0x000000, LV_OPA_TRANSP);
+    lv_obj_set_size(wake_catcher_, CYBERDECK_UI_WIDTH, CYBERDECK_UI_HEIGHT);
+    lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(wake_catcher_, OnWakeCatcherPressed, LV_EVENT_ALL, this);
+
+    ShowTab(kTabAnya);
+    RefreshSettingsWidgets();
+
+    ui_timer_ = lv_timer_create([](lv_timer_t* t) {
+        static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnUiTick();
+    }, 100, this);
+    sleep_timer_ = lv_timer_create([](lv_timer_t* t) {
+        static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnSleepCheck();
+    }, 500, this);
+}
+
+void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
+    auto theme = static_cast<LvglTheme*>(current_theme_);
+    const lv_font_t* icon_font =
+        (theme != nullptr && theme->icon_font() != nullptr) ? theme->icon_font()->font() : nullptr;
+
+    top_bar_ = lv_obj_create(screen);
+    StylePlain(top_bar_, 0x0A0D1C);
+    lv_obj_set_size(top_bar_, CYBERDECK_UI_WIDTH, CYBERDECK_STATUS_HEIGHT);
+    lv_obj_set_pos(top_bar_, 0, 0);
+    lv_obj_set_style_border_side(top_bar_, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_color(top_bar_, lv_color_hex(kColorCyan), 0);
+    lv_obj_set_style_border_width(top_bar_, 1, 0);
+    lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+
+    for (int i = 0; i < kTabCount; i++) {
+        lv_obj_t* btn = lv_button_create(top_bar_);
+        lv_obj_set_size(btn, kTabWidth, CYBERDECK_STATUS_HEIGHT - 2);
+        lv_obj_set_pos(btn, 2 + i * (kTabWidth + 2), 0);
+        lv_obj_set_style_radius(btn, 0, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
+        lv_obj_set_style_pad_all(btn, 0, 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(kColorMagenta), LV_STATE_CHECKED);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_STATE_CHECKED);
+        lv_obj_set_style_text_color(btn, lv_color_hex(kColorCyan), 0);
+        lv_obj_set_style_text_color(btn, lv_color_hex(kColorBg), LV_STATE_CHECKED);
+        // 20 px tall visually, 44 px tall to the finger.
+        lv_obj_set_ext_click_area(btn, (kTouchMin - (CYBERDECK_STATUS_HEIGHT - 2)) / 2);
+        lv_obj_t* label = lv_label_create(btn);
+        lv_label_set_text(label, kTabNames[i]);
+        lv_obj_center(label);
+        lv_obj_set_user_data(btn, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+        lv_obj_add_event_cb(btn, OnTabClicked, LV_EVENT_CLICKED, this);
+        tab_buttons_[i] = btn;
+    }
+
+    lv_obj_t* right = lv_obj_create(top_bar_);
+    StylePlain(right, 0, LV_OPA_TRANSP);
+    lv_obj_set_size(right, LV_SIZE_CONTENT, CYBERDECK_STATUS_HEIGHT - 1);
+    lv_obj_set_flex_flow(right, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(right, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(right, 5, 0);
+    lv_obj_set_style_pad_right(right, 4, 0);
+    lv_obj_align(right, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    dnd_badge_ = MakeLabel(right, "DND", kColorBg);
+    lv_obj_set_style_bg_color(dnd_badge_, lv_color_hex(kColorMagenta), 0);
+    lv_obj_set_style_bg_opa(dnd_badge_, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(dnd_badge_, 3, 0);
+    lv_obj_add_flag(dnd_badge_, LV_OBJ_FLAG_HIDDEN);
+
+    network_label_ = MakeLabel(right, "", kColorCyan);
+    bt_label_ = MakeLabel(right, "BT", kColorCyan);
+    lv_obj_add_flag(bt_label_, LV_OBJ_FLAG_HIDDEN);
+    mute_label_ = MakeLabel(right, "", kColorDim);
+    battery_label_ = MakeLabel(right, "", kColorGreen);
+    if (icon_font != nullptr) {
+        lv_obj_set_style_text_font(network_label_, icon_font, 0);
+        lv_obj_set_style_text_font(mute_label_, icon_font, 0);
+        lv_obj_set_style_text_font(battery_label_, icon_font, 0);
+    }
+    battery_pct_label_ = MakeLabel(right, "--%", kColorText);
+
+    // Clock / device status share one fixed slot so the bar never reflows.
+    lv_obj_t* status_slot = lv_obj_create(right);
+    StylePlain(status_slot, 0, LV_OPA_TRANSP);
+    lv_obj_set_size(status_slot, 104, CYBERDECK_STATUS_HEIGHT - 2);
+    status_label_ = MakeLabel(status_slot, Lang::Strings::INITIALIZING, kColorYellow);
+    lv_obj_set_width(status_label_, 104);
+    lv_label_set_long_mode(status_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_align(status_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(status_label_);
+    notification_label_ = MakeLabel(status_slot, "", kColorMagenta);
+    lv_obj_set_width(notification_label_, 104);
+    lv_label_set_long_mode(notification_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_align(notification_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(notification_label_);
+    lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+
+    // Steps: the QMI8658 pedometer task lands in Phase 2.
+    steps_label_ = MakeLabel(right, "0 stp", kColorDim);
+}
+
+void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
+    // Left 140 x 150: portrait
+    portrait_panel_ = lv_obj_create(page);
+    StylePlain(portrait_panel_, kColorPanel);
+    lv_obj_set_size(portrait_panel_, 140, CYBERDECK_VIEW_HEIGHT);
+    lv_obj_set_pos(portrait_panel_, 0, 0);
+    lv_obj_add_flag(portrait_panel_, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_t* sprite = sprite_.Create(portrait_panel_);
+    lv_obj_align(sprite, LV_ALIGN_TOP_MID, 0, 2);
+    lv_obj_add_flag(sprite, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(sprite, OnPortraitEvent, LV_EVENT_ALL, this);
+
+    focus_badge_ = MakeLabel(portrait_panel_, "Shh... Master is focusing", kColorBg);
+    lv_obj_set_width(focus_badge_, 136);
+    lv_label_set_long_mode(focus_badge_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_bg_color(focus_badge_, lv_color_hex(kColorYellow), 0);
+    lv_obj_set_style_bg_opa(focus_badge_, LV_OPA_COVER, 0);
+    lv_obj_align(focus_badge_, LV_ALIGN_BOTTOM_MID, 0, -1);
+    lv_obj_add_flag(focus_badge_, LV_OBJ_FLAG_HIDDEN);
+
+    // Right 500 x 150: neon HUD
+    lv_obj_t* hud = lv_obj_create(page);
+    StylePlain(hud, kColorPanel);
+    lv_obj_set_size(hud, 496, CYBERDECK_VIEW_HEIGHT - 4);
+    lv_obj_set_pos(hud, 142, 2);
+    lv_obj_set_style_border_color(hud, lv_color_hex(kColorCyan), 0);
+    lv_obj_set_style_border_width(hud, 1, 0);
+    lv_obj_set_style_radius(hud, 4, 0);
+
+    affection_label_ = MakeLabel(hud, "AFF 50", kColorMagenta);
+    lv_obj_set_pos(affection_label_, 6, 2);
+    affection_bar_ = lv_bar_create(hud);
+    lv_obj_set_size(affection_bar_, 100, 8);
+    lv_obj_set_pos(affection_bar_, 66, 8);
+    lv_bar_set_range(affection_bar_, 0, 100);
+    StyleBar(affection_bar_, kColorMagenta);
+
+    lv_obj_t* bored_label = MakeLabel(hud, "BORED", kColorYellow);
+    lv_obj_set_pos(bored_label, 176, 2);
+    boredom_bar_ = lv_bar_create(hud);
+    lv_obj_set_size(boredom_bar_, 80, 8);
+    lv_obj_set_pos(boredom_bar_, 230, 8);
+    lv_bar_set_range(boredom_bar_, 0, 100);
+    StyleBar(boredom_bar_, kColorYellow);
+
+    anya_status_label_ = MakeLabel(hud, "", kColorCyan);
+    lv_obj_set_width(anya_status_label_, 170);
+    lv_label_set_long_mode(anya_status_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_align(anya_status_label_, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(anya_status_label_, 318, 2);
+
+    // Streaming subtitles
+    chat_message_label_ = MakeLabel(hud, "Hi~ I'm Anya / 小雯. Say \"Hi 小雯\" or \"Anya\"!", kColorText);
+    lv_obj_set_size(chat_message_label_, 482, 74);
+    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(chat_message_label_, 6, 24);
+    lv_obj_set_style_text_line_space(chat_message_label_, 1, 0);
+
+    lv_obj_t* talk = MakeNeonButton(hud, "TALK", 96, kTouchMin, kColorCyan);
+    lv_obj_set_pos(talk, 6, 98);
+    lv_obj_add_event_cb(talk, OnTalkClicked, LV_EVENT_CLICKED, this);
+
+    lv_obj_t* henshin = MakeNeonButton(hud, "HENSHIN!", 120, kTouchMin, kColorMagenta);
+    lv_obj_set_pos(henshin, 110, 98);
+    lv_obj_add_event_cb(henshin, OnHenshinClicked, LV_EVENT_CLICKED, this);
+
+    lv_obj_t* chip = MakeNeonButton(hud, "", 250, kTouchMin, kColorGreen);
+    lv_obj_set_pos(chip, 238, 98);
+    battery_chip_label_ = lv_obj_get_child(chip, 0);
+    lv_obj_add_event_cb(chip, OnBatteryChipClicked, LV_EVENT_CLICKED, this);
+}
+
+void CyberdeckDisplay::BuildPlaceholderPage(lv_obj_t* page, const char* title,
+                                            const char* subtitle) {
+    lv_obj_t* frame = lv_obj_create(page);
+    StylePlain(frame, kColorPanel);
+    lv_obj_set_size(frame, 628, CYBERDECK_VIEW_HEIGHT - 12);
+    lv_obj_center(frame);
+    lv_obj_set_style_border_color(frame, lv_color_hex(kColorMagenta), 0);
+    lv_obj_set_style_border_width(frame, 1, 0);
+    lv_obj_set_style_radius(frame, 4, 0);
+    lv_obj_t* t = MakeLabel(frame, title, kColorMagenta);
+    lv_obj_align(t, LV_ALIGN_CENTER, 0, -14);
+    lv_obj_t* s = MakeLabel(frame, subtitle, kColorDim);
+    lv_obj_align(s, LV_ALIGN_CENTER, 0, 14);
+}
+
+void CyberdeckDisplay::BuildSetPage(lv_obj_t* page) {
+    // Row 1: brightness + volume sliders
+    brightness_label_ = MakeLabel(page, "BRIGHT", kColorCyan);
+    lv_obj_set_pos(brightness_label_, 8, 8);
+    brightness_slider_ = lv_slider_create(page);
+    lv_obj_set_size(brightness_slider_, 190, 10);
+    lv_obj_set_pos(brightness_slider_, 104, 14);
+    lv_slider_set_range(brightness_slider_, 10, 100);
+    StyleSlider(brightness_slider_, kColorCyan);
+    lv_obj_add_event_cb(brightness_slider_, OnBrightnessEvent, LV_EVENT_ALL, this);
+
+    volume_label_ = MakeLabel(page, "VOL", kColorMagenta);
+    lv_obj_set_pos(volume_label_, 326, 8);
+    volume_slider_ = lv_slider_create(page);
+    lv_obj_set_size(volume_slider_, 190, 10);
+    lv_obj_set_pos(volume_slider_, 422, 14);
+    lv_slider_set_range(volume_slider_, 0, 100);
+    StyleSlider(volume_slider_, kColorMagenta);
+    lv_obj_add_event_cb(volume_slider_, OnVolumeEvent, LV_EVENT_ALL, this);
+
+    // Row 2: screen timeout + battery readout
+    lv_obj_t* sleep_label = MakeLabel(page, "SLEEP", kColorYellow);
+    lv_obj_set_pos(sleep_label, 8, 54);
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t* btn = MakeNeonButton(page, kTimeoutNames[i], 66, 40, kColorYellow);
+        lv_obj_set_pos(btn, 70 + i * 72, 44);
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_CHECKABLE);
+        lv_obj_set_user_data(btn, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+        lv_obj_add_event_cb(btn, OnTimeoutClicked, LV_EVENT_CLICKED, this);
+        timeout_buttons_[i] = btn;
+    }
+    set_battery_label_ = MakeLabel(page, "", kColorGreen);
+    lv_obj_set_pos(set_battery_label_, 370, 54);
+
+    // Row 3: radios + work mode
+    struct SwitchDef {
+        const char* label;
+        int x;
+        lv_obj_t** target;
+    } defs[] = {
+        {"WI-FI", 8, &wifi_switch_},
+        {"BLE", 200, &bt_switch_},
+        {"WORK / DND", 380, &dnd_switch_},
+    };
+    for (auto& d : defs) {
+        lv_obj_t* l = MakeLabel(page, d.label, kColorText);
+        lv_obj_set_pos(l, d.x, 106);
+        lv_obj_t* sw = lv_switch_create(page);
+        StyleSwitch(sw);
+        lv_obj_set_pos(sw, d.x + (d.target == &dnd_switch_ ? 120 : 70), 100);
+        lv_obj_add_event_cb(sw, OnSwitchChanged, LV_EVENT_VALUE_CHANGED, this);
+        *d.target = sw;
+    }
+}
+
+void CyberdeckDisplay::RefreshSettingsWidgets() {
+    auto cfg = CyberdeckSettings::GetInstance().Get();
+    char buf[24];
+    lv_slider_set_value(brightness_slider_, cfg.brightness, LV_ANIM_OFF);
+    snprintf(buf, sizeof(buf), "BRIGHT %ld%%", static_cast<long>(cfg.brightness));
+    lv_label_set_text(brightness_label_, buf);
+    // The codec owns the live volume (MCP tools may change it too).
+    auto codec = Board::GetInstance().GetAudioCodec();
+    int volume = codec != nullptr ? codec->output_volume() : static_cast<int>(cfg.volume);
+    lv_slider_set_value(volume_slider_, volume, LV_ANIM_OFF);
+    snprintf(buf, sizeof(buf), "VOL %d%%", volume);
+    lv_label_set_text(volume_label_, buf);
+    for (int i = 0; i < 4; i++) {
+        if (CyberdeckSettings::kTimeoutChoices[i] == cfg.screen_timeout_s) {
+            lv_obj_add_state(timeout_buttons_[i], LV_STATE_CHECKED);
+        } else {
+            lv_obj_remove_state(timeout_buttons_[i], LV_STATE_CHECKED);
+        }
+    }
+    auto set_switch = [](lv_obj_t* sw, bool on) {
+        if (on) {
+            lv_obj_add_state(sw, LV_STATE_CHECKED);
+        } else {
+            lv_obj_remove_state(sw, LV_STATE_CHECKED);
+        }
+    };
+    set_switch(wifi_switch_, cfg.wifi_enabled);
+    set_switch(bt_switch_, cfg.bt_enabled);
+    set_switch(dnd_switch_, cfg.dnd);
+    if (cfg.dnd) {
+        lv_obj_remove_flag(dnd_badge_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(focus_badge_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(dnd_badge_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(focus_badge_, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (cfg.bt_enabled) {
+        lv_obj_remove_flag(bt_label_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(bt_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void CyberdeckDisplay::ShowTab(Tab tab) {
+    DisplayLockGuard lock(this);
+    if (tab >= kTabCount || pages_[0] == nullptr) {
+        return;
+    }
+    active_tab_ = tab;
+    for (int i = 0; i < kTabCount; i++) {
+        if (i == tab) {
+            lv_obj_remove_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_state(tab_buttons_[i], LV_STATE_CHECKED);
+        } else {
+            lv_obj_add_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_state(tab_buttons_[i], LV_STATE_CHECKED);
+        }
+    }
+}
+
+// ============================================================== status bar
+
+void CyberdeckDisplay::UpdateBatteryWidgets() {
+    if (battery_ == nullptr || battery_pct_label_ == nullptr) {
+        return;
+    }
+    auto r = battery_->Get();
+    char buf[48];
+    if (r.percent < 0) {
+        lv_label_set_text(battery_pct_label_, "--%");
+        return;
+    }
+    // The icon font draws the bolt (charging) glyph; the % sits beside it.
+    snprintf(buf, sizeof(buf), "%d%%", r.percent);
+    lv_label_set_text(battery_pct_label_, buf);
+    bool low = r.percent < BATTERY_LOW_PERCENT && !r.charging;
+    uint32_t color = low ? kColorRed : (r.charging ? kColorYellow : kColorGreen);
+    lv_obj_set_style_text_color(battery_label_, lv_color_hex(color), 0);
+    lv_obj_set_style_text_color(battery_pct_label_, lv_color_hex(low ? kColorRed : kColorText), 0);
+    last_low_battery_ = low;
+
+    if (battery_chip_label_ != nullptr) {
+        if (battery_chip_detailed_) {
+            snprintf(buf, sizeof(buf), "%d.%02d V  %d%%%s", r.millivolts / 1000,
+                     (r.millivolts % 1000) / 10, r.percent, r.charging ? "  CHG" : "");
+        } else {
+            snprintf(buf, sizeof(buf), "BATTERY %d%%%s", r.percent, r.charging ? " CHG" : "");
+        }
+        lv_label_set_text(battery_chip_label_, buf);
+    }
+    if (set_battery_label_ != nullptr) {
+        snprintf(buf, sizeof(buf), "Li-Po %d.%02d V / %d%%%s", r.millivolts / 1000,
+                 (r.millivolts % 1000) / 10, r.percent, r.charging ? " CHG" : "");
+        lv_label_set_text(set_battery_label_, buf);
+    }
+}
+
+void CyberdeckDisplay::UpdateStatusBar(bool update_all) {
+    LvglDisplay::UpdateStatusBar(update_all);
+    DisplayLockGuard lock(this);
+    UpdateBatteryWidgets();
+}
+
+// ============================================================== Display overrides
+
+bool CyberdeckDisplay::SetEmotion(const char* emotion) {
+    emotion_eyes_ = EyesForEmotion(emotion);
+    emotion_until_us_ = esp_timer_get_time() + 4 * 1000000LL;
+    return true;
+}
+
+void CyberdeckDisplay::SetChatMessage(const char* role, const char* content) {
+    DisplayLockGuard lock(this);
+    if (chat_message_label_ == nullptr || content == nullptr) {
+        return;
+    }
+    if (content[0] == '\0') {
+        return;  // keep the last line on screen instead of blanking the HUD
+    }
+    if (role != nullptr && strcmp(role, "user") == 0) {
+        std::string text = std::string("> ") + content;
+        lv_label_set_text(chat_message_label_, text.c_str());
+        lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(kColorCyan), 0);
+    } else {
+        lv_label_set_text(chat_message_label_, content);
+        lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(kColorText), 0);
+        if (role != nullptr && strcmp(role, "assistant") == 0) {
+            // Lip-sync fallback window, in case the state flips before audio ends.
+            int64_t ms = std::min<int64_t>(8000, 400 + 70 * static_cast<int64_t>(strlen(content)));
+            speech_until_us_ = esp_timer_get_time() + ms * 1000;
+        }
+    }
+}
+
+void CyberdeckDisplay::RemoveChatMessage(const char* role, const char* content) {
+    (void)role;
+    DisplayLockGuard lock(this);
+    if (chat_message_label_ != nullptr && content != nullptr &&
+        strcmp(lv_label_get_text(chat_message_label_), content) == 0) {
+        lv_label_set_text(chat_message_label_, "");
+    }
+}
+
+void CyberdeckDisplay::ClearChatMessages() {
+    DisplayLockGuard lock(this);
+    if (chat_message_label_ != nullptr) {
+        lv_label_set_text(chat_message_label_, "");
+    }
+}
+
+void CyberdeckDisplay::SetTheme(Theme* theme) {
+    // The Cyberdeck palette is fixed; keep the theme only for its fonts.
+    Display::SetTheme(theme);
+}
+
+void CyberdeckDisplay::SetHideSubtitle(bool hide) { hide_subtitle_ = hide; }
+
+void CyberdeckDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) { (void)image; }
+
+void CyberdeckDisplay::SetPowerSaveMode(bool on) { (void)on; }
+
+// ============================================================== helpers (thread-safe)
+
+void CyberdeckDisplay::ShowAnyaLine(const char* text) {
+    SetChatMessage("assistant", text);
+}
+
+void CyberdeckDisplay::WakeScreen() {
+    DisplayLockGuard lock(this);
+    if (display_ == nullptr) {
+        return;
+    }
+    lv_display_trigger_activity(display_);
+    if (asleep_) {
+        ExitSleepLocked();
+        if (wake_catcher_ != nullptr) {
+            lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+void CyberdeckDisplay::ShowHearts() {
+    DisplayLockGuard lock(this);
+    if (portrait_panel_ == nullptr) {
+        return;
+    }
+    for (int i = 0; i < 5; i++) {
+        lv_obj_t* heart = lv_image_create(portrait_panel_);
+        lv_image_set_src(heart, &g_heart_dsc);
+        lv_image_set_scale(heart, 512);  // 2x
+        int x = 20 + static_cast<int>(esp_random() % 100);
+        lv_obj_set_pos(heart, x, 100);
+
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, heart);
+        lv_anim_set_values(&a, 100, 10);
+        lv_anim_set_duration(&a, 900);
+        lv_anim_set_delay(&a, i * 120);
+        lv_anim_set_exec_cb(&a, [](void* obj, int32_t v) { lv_obj_set_y(static_cast<lv_obj_t*>(obj), v); });
+        lv_anim_start(&a);
+
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+        lv_anim_set_exec_cb(&a, [](void* obj, int32_t v) {
+            lv_obj_set_style_opa(static_cast<lv_obj_t*>(obj), static_cast<lv_opa_t>(v), 0);
+        });
+        lv_anim_start(&a);
+        lv_obj_delete_delayed(heart, 900 + i * 120 + 50);
+    }
+}
+
+void CyberdeckDisplay::PlayHenshinAnimation() {
+    ShowTab(kTabAnya);
+    DisplayLockGuard lock(this);
+
+    lv_obj_t* overlay = lv_obj_create(lv_layer_top());
+    StylePlain(overlay, 0x000000, LV_OPA_80);
+    lv_obj_set_size(overlay, CYBERDECK_UI_WIDTH, CYBERDECK_UI_HEIGHT);
+    lv_obj_add_flag(overlay, LV_OBJ_FLAG_CLICKABLE);  // swallow touches meanwhile
+
+    // Energy rings
+    const uint32_t ring_colors[3] = {kColorCyan, kColorMagenta, kColorYellow};
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t* ring = lv_obj_create(overlay);
+        StylePlain(ring, 0, LV_OPA_TRANSP);
+        lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(ring, 4, 0);
+        lv_obj_set_style_border_color(ring, lv_color_hex(ring_colors[i]), 0);
+        lv_obj_set_size(ring, 10, 10);
+        lv_obj_align(ring, LV_ALIGN_CENTER, 0, 0);
+
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, ring);
+        lv_anim_set_values(&a, 10, 720);
+        lv_anim_set_duration(&a, 1100);
+        lv_anim_set_delay(&a, 150 + i * 220);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_set_exec_cb(&a, [](void* obj, int32_t v) { lv_obj_set_size(static_cast<lv_obj_t*>(obj), v, v); });
+        lv_anim_start(&a);
+
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+        lv_anim_set_exec_cb(&a, [](void* obj, int32_t v) {
+            lv_obj_set_style_opa(static_cast<lv_obj_t*>(obj), static_cast<lv_opa_t>(v), 0);
+        });
+        lv_anim_start(&a);
+    }
+
+    // Bold neon "HENSHIN!" typography
+    lv_obj_t* title = MakeLabel(overlay, "HENSHIN!", kColorYellow);
+    lv_obj_set_style_text_letter_space(title, 3, 0);
+    lv_obj_set_style_bg_color(title, lv_color_hex(kColorMagenta), 0);
+    lv_obj_set_style_bg_opa(title, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(title, 6, 0);
+    lv_obj_center(title);
+    lv_obj_update_layout(title);
+    lv_obj_set_style_transform_pivot_x(title, lv_obj_get_width(title) / 2, 0);
+    lv_obj_set_style_transform_pivot_y(title, lv_obj_get_height(title) / 2, 0);
+    {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, title);
+        lv_anim_set_values(&a, 64, 768);  // 0.25x -> 3x
+        lv_anim_set_duration(&a, 450);
+        lv_anim_set_path_cb(&a, lv_anim_path_overshoot);
+        lv_anim_set_exec_cb(&a, [](void* obj, int32_t v) {
+            lv_obj_set_style_transform_scale(static_cast<lv_obj_t*>(obj), v, 0);
+        });
+        lv_anim_start(&a);
+    }
+
+    // White flash on top
+    lv_obj_t* flash = lv_obj_create(overlay);
+    StylePlain(flash, 0xFFFFFF, LV_OPA_COVER);
+    lv_obj_set_size(flash, CYBERDECK_UI_WIDTH, CYBERDECK_UI_HEIGHT);
+    {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, flash);
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+        lv_anim_set_duration(&a, 350);
+        lv_anim_set_exec_cb(&a, [](void* obj, int32_t v) {
+            lv_obj_set_style_bg_opa(static_cast<lv_obj_t*>(obj), static_cast<lv_opa_t>(v), 0);
+        });
+        lv_anim_start(&a);
+    }
+
+    lv_obj_delete_delayed(overlay, 2400);
+}
+
+// ============================================================== timers (LVGL task)
+
+void CyberdeckDisplay::OnUiTick() {
+    auto& behavior = AnyaBehaviorManager::GetInstance();
+    auto& app = Application::GetInstance();
+    auto cfg = CyberdeckSettings::GetInstance().Get();
+    int64_t now = esp_timer_get_time();
+    ui_ticks_++;
+
+    if (asleep_) {
+        return;  // nothing visible to animate
+    }
+
+    AnyaSprite::Frame frame;
+    frame.pose = behavior.henshin_active() ? AnyaSprite::Pose::kHenshin
+                 : cfg.dnd                 ? AnyaSprite::Pose::kWorking
+                                           : AnyaSprite::Pose::kNormal;
+
+    // Blinking
+    if (now >= next_blink_us_) {
+        blink_until_us_ = now + 150000;
+        next_blink_us_ = now + (2500 + esp_random() % 3500) * 1000LL;
+    }
+    if (now < emotion_until_us_) {
+        frame.eyes = emotion_eyes_;
+    }
+    if (now < blink_until_us_) {
+        frame.eyes = AnyaSprite::Eyes::kClosed;
+    }
+
+    // Idle fidgets / restless sway
+    auto stage = behavior.idle_stage();
+    if (stage == AnyaBehaviorManager::IdleStage::kRestless) {
+        frame.offset_x = ((ui_ticks_ / 3) % 4 == 0) ? 1 : ((ui_ticks_ / 3) % 4 == 2 ? -1 : 0);
+        if ((ui_ticks_ % 80) < 10) {
+            frame.eyes = AnyaSprite::Eyes::kSad;  // sigh
+        }
+    } else if (stage == AnyaBehaviorManager::IdleStage::kHappy && !cfg.dnd) {
+        frame.offset_y = ((ui_ticks_ / 8) % 2) ? -1 : 0;  // humming bob
+    }
+
+    // Lip-sync with XiaoZhi TTS (speaking state) and offline clips.
+    auto state = app.GetDeviceState();
+    bool speaking = state == kDeviceStateSpeaking || SdVoice::GetInstance().IsPlaying() ||
+                    now < speech_until_us_;
+    if (speaking && state != kDeviceStateListening) {
+        static const uint8_t kPattern[] = {0, 1, 2, 1, 2, 2, 1, 0, 1, 2};
+        frame.mouth = kPattern[(ui_ticks_ + (esp_random() & 1)) % sizeof(kPattern)];
+    } else if (frame.eyes == AnyaSprite::Eyes::kHappy) {
+        frame.mouth = 1;
+    }
+    sprite_.Render(frame);
+
+    if (ui_ticks_ % 10 != 0) {
+        return;
+    }
+
+    // 1 Hz HUD refresh
+    char buf[48];
+    int affection = behavior.affection();
+    lv_bar_set_value(affection_bar_, affection, LV_ANIM_ON);
+    snprintf(buf, sizeof(buf), "AFF %d", affection);
+    lv_label_set_text(affection_label_, buf);
+    lv_bar_set_value(boredom_bar_, behavior.boredom(), LV_ANIM_ON);
+
+    const char* mood = "~ humming happily ~";
+    if (cfg.dnd) {
+        mood = "WORK MODE - shh";
+    } else if (state == kDeviceStateListening) {
+        mood = "Listening...";
+    } else if (state == kDeviceStateSpeaking) {
+        mood = "Talking~";
+    } else if (stage == AnyaBehaviorManager::IdleStage::kRestless) {
+        mood = "*taps the glass* so bored...";
+    } else if (!behavior.IsOnline()) {
+        mood = "OFFLINE MODE";
+    }
+    if (strcmp(lv_label_get_text(anya_status_label_), mood) != 0) {
+        lv_label_set_text(anya_status_label_, mood);
+    }
+    UpdateBatteryWidgets();
+}
+
+void CyberdeckDisplay::OnSleepCheck() {
+    auto& app = Application::GetInstance();
+    auto cfg = CyberdeckSettings::GetInstance().Get();
+
+    // Keep the screen awake while XiaoZhi or an offline clip is active.
+    if (app.GetDeviceState() != kDeviceStateIdle || SdVoice::GetInstance().IsPlaying()) {
+        if (!asleep_) {
+            lv_display_trigger_activity(display_);
+        }
+    }
+
+    uint32_t inactive_ms = lv_display_get_inactive_time(display_);
+    if (!asleep_ && inactive_ms < 600) {
+        AnyaBehaviorManager::GetInstance().NotifyInteraction();
+    }
+    if (!asleep_ && cfg.screen_timeout_s > 0 &&
+        inactive_ms >= static_cast<uint32_t>(cfg.screen_timeout_s) * 1000u) {
+        EnterSleep();
+    }
+}
+
+void CyberdeckDisplay::EnterSleep() {
+    ESP_LOGI(TAG, "Screen auto-timeout: backlight off");
+    asleep_ = true;
+    lv_obj_remove_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(wake_catcher_);
+    if (backlight_ != nullptr) {
+        backlight_->SetBrightness(0);
+    }
+}
+
+void CyberdeckDisplay::ExitSleepLocked() {
+    asleep_ = false;
+    if (backlight_ != nullptr) {
+        backlight_->SetBrightness(CyberdeckSettings::GetInstance().Get().brightness);
+    }
+    AnyaBehaviorManager::GetInstance().NotifyInteraction();
+}
+
+// ============================================================== event callbacks (LVGL task)
+
+void CyberdeckDisplay::OnWakeCatcherPressed(lv_event_t* e) {
+    auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED && self->asleep_) {
+        self->ExitSleepLocked();
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        // Hide only after release so this first touch never reaches the UI.
+        lv_obj_add_flag(self->wake_catcher_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void CyberdeckDisplay::OnTabClicked(lv_event_t* e) {
+    auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    auto btn = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    auto tab = static_cast<Tab>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
+    self->ShowTab(tab);
+}
+
+void CyberdeckDisplay::OnPortraitEvent(lv_event_t* e) {
+    auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    auto& behavior = AnyaBehaviorManager::GetInstance();
+    switch (lv_event_get_code(e)) {
+        case LV_EVENT_CLICKED:
+        case LV_EVENT_PRESSING:  // rubbing counts as a headpat too
+            if (behavior.OnHeadpat()) {
+                self->ShowHearts();
+                self->SetEmotion("happy");
+            }
+            break;
+        case LV_EVENT_LONG_PRESSED:
+            behavior.PlayHenshin();
+            break;
+        default:
+            break;
+    }
+}
+
+void CyberdeckDisplay::OnTalkClicked(lv_event_t* e) {
+    (void)e;
+    auto& behavior = AnyaBehaviorManager::GetInstance();
+    behavior.NotifyInteraction();
+    if (behavior.IsOnline()) {
+        Application::GetInstance().ToggleChatState();
+    } else {
+        behavior.HandleOfflineCommand("hello");
+    }
+}
+
+void CyberdeckDisplay::OnHenshinClicked(lv_event_t* e) {
+    (void)e;
+    AnyaBehaviorManager::GetInstance().PlayHenshin();
+}
+
+void CyberdeckDisplay::OnBatteryChipClicked(lv_event_t* e) {
+    auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    self->battery_chip_detailed_ = !self->battery_chip_detailed_;
+    self->UpdateBatteryWidgets();
+}
+
+void CyberdeckDisplay::OnBrightnessEvent(lv_event_t* e) {
+    auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    lv_event_code_t code = lv_event_get_code(e);
+    int32_t value = lv_slider_get_value(self->brightness_slider_);
+    if (code == LV_EVENT_VALUE_CHANGED) {
+        if (self->backlight_ != nullptr) {
+            self->backlight_->SetBrightness(static_cast<uint8_t>(value));
+        }
+        char buf[24];
+        snprintf(buf, sizeof(buf), "BRIGHT %ld%%", static_cast<long>(value));
+        lv_label_set_text(self->brightness_label_, buf);
+    } else if (code == LV_EVENT_RELEASED) {
+        CyberdeckSettings::GetInstance().SetBrightness(value);
+    }
+}
+
+void CyberdeckDisplay::OnVolumeEvent(lv_event_t* e) {
+    auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    lv_event_code_t code = lv_event_get_code(e);
+    int32_t value = lv_slider_get_value(self->volume_slider_);
+    if (code == LV_EVENT_VALUE_CHANGED) {
+        char buf[24];
+        snprintf(buf, sizeof(buf), "VOL %ld%%", static_cast<long>(value));
+        lv_label_set_text(self->volume_label_, buf);
+    } else if (code == LV_EVENT_RELEASED) {
+        // ES8311 master volume: TTS, offline clips, RPG SFX and MP3 all share it.
+        auto codec = Board::GetInstance().GetAudioCodec();
+        if (codec != nullptr) {
+            codec->SetOutputVolume(value);
+        }
+        CyberdeckSettings::GetInstance().SetVolume(value);
+    }
+}
+
+void CyberdeckDisplay::OnTimeoutClicked(lv_event_t* e) {
+    auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    auto btn = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
+    CyberdeckSettings::GetInstance().SetScreenTimeout(CyberdeckSettings::kTimeoutChoices[index]);
+    self->RefreshSettingsWidgets();
+}
+
+void CyberdeckDisplay::OnSwitchChanged(lv_event_t* e) {
+    auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    auto sw = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    bool on = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    auto& settings = CyberdeckSettings::GetInstance();
+    if (sw == self->wifi_switch_) {
+        settings.SetWifiEnabled(on);
+        if (self->hooks_.on_wifi_toggle) {
+            self->hooks_.on_wifi_toggle(on);
+        }
+    } else if (sw == self->bt_switch_) {
+        settings.SetBtEnabled(on);
+        if (self->hooks_.on_bt_toggle) {
+            self->hooks_.on_bt_toggle(on);
+        }
+    } else if (sw == self->dnd_switch_) {
+        settings.SetDnd(on);
+        AnyaBehaviorManager::GetInstance().OnDndChanged(on);
+    }
+    self->RefreshSettingsWidgets();
+}
