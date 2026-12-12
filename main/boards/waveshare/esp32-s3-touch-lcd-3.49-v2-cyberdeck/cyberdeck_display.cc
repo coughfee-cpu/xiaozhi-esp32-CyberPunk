@@ -134,7 +134,10 @@ void StyleSlider(lv_obj_t* slider, uint32_t color) {
 void StyleSwitch(lv_obj_t* sw) {
     lv_obj_set_size(sw, 64, 30);
     lv_obj_set_style_bg_color(sw, lv_color_hex(0x1C2340), 0);
-    lv_obj_set_style_bg_color(sw, lv_color_hex(kColorMagenta), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    // C++20+ deprecates mixing enum types in '|': combine as lv_style_selector_t.
+    lv_obj_set_style_bg_color(sw, lv_color_hex(kColorMagenta),
+                              static_cast<lv_style_selector_t>(LV_PART_INDICATOR) |
+                                  static_cast<lv_style_selector_t>(LV_STATE_CHECKED));
     lv_obj_set_style_bg_color(sw, lv_color_hex(kColorText), LV_PART_KNOB);
     lv_obj_set_ext_click_area(sw, 8);
 }
