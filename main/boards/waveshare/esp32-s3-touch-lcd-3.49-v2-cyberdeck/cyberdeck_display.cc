@@ -16,7 +16,7 @@
 #include "application.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
-#include "backlight.h"
+#include "cyberdeck_backlight.h"
 #include "battery_monitor.h"
 #include "board.h"
 #include "config.h"
@@ -214,7 +214,7 @@ void CyberdeckDisplay::FlushCallback(lv_display_t* drv, const lv_area_t* area, u
 // ============================================================== construction
 
 CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
-                                   esp_lcd_panel_handle_t panel, Backlight* backlight,
+                                   esp_lcd_panel_handle_t panel, CyberdeckBacklight* backlight,
                                    BatteryMonitor* battery, CyberdeckHooks hooks)
     : LcdDisplay(panel_io, panel, DISPLAY_WIDTH, DISPLAY_HEIGHT),
       backlight_(backlight),
@@ -779,6 +779,17 @@ void CyberdeckDisplay::SetPowerSaveMode(bool on) { (void)on; }
 
 // ============================================================== helpers (thread-safe)
 
+void CyberdeckDisplay::SetUserBrightness(int percent) {
+    CyberdeckSettings::GetInstance().SetBrightness(percent);  // clamps 10..100, NVS
+    DisplayLockGuard lock(this);
+    if (backlight_ != nullptr && !asleep_) {
+        backlight_->SetLevel(static_cast<uint8_t>(CyberdeckSettings::GetInstance().Get().brightness));
+    }
+    if (setup_ui_called_) {
+        RefreshSettingsWidgets();
+    }
+}
+
 void CyberdeckDisplay::ShowReaction(const char* text) {
     snprintf(reaction_text_, sizeof(reaction_text_), "%s", text != nullptr ? text : "");
     reaction_until_us_ = esp_timer_get_time() + 3 * 1000000LL;
@@ -1050,8 +1061,17 @@ void CyberdeckDisplay::OnSleepCheck() {
     auto& app = Application::GetInstance();
     auto cfg = CyberdeckSettings::GetInstance().Get();
 
+    // Wake word / listening / speaking wakes a sleeping screen (no tap needed).
+    auto state = app.GetDeviceState();
+    if (asleep_ && (state == kDeviceStateListening || state == kDeviceStateSpeaking)) {
+        ExitSleepLocked();
+        if (wake_catcher_ != nullptr) {
+            lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_display_trigger_activity(display_);
+    }
     // Keep the screen awake while XiaoZhi or an offline clip is active.
-    if (app.GetDeviceState() != kDeviceStateIdle || SdVoice::GetInstance().IsPlaying()) {
+    if (state != kDeviceStateIdle || SdVoice::GetInstance().IsPlaying()) {
         if (!asleep_) {
             lv_display_trigger_activity(display_);
         }
@@ -1075,14 +1095,15 @@ void CyberdeckDisplay::EnterSleep() {
         lv_obj_move_foreground(wake_catcher_);
     }
     if (backlight_ != nullptr) {
-        backlight_->SetBrightness(0);
+        backlight_->SetLevel(0);  // screen off; the saved user brightness is untouched
     }
 }
 
 void CyberdeckDisplay::ExitSleepLocked() {
     asleep_ = false;
     if (backlight_ != nullptr) {
-        backlight_->SetBrightness(CyberdeckSettings::GetInstance().Get().brightness);
+        // Always the saved user brightness, never a fixed level.
+        backlight_->SetLevel(static_cast<uint8_t>(CyberdeckSettings::GetInstance().Get().brightness));
     }
     AnyaBehaviorManager::GetInstance().NotifyInteraction();
 }
@@ -1164,14 +1185,14 @@ void CyberdeckDisplay::OnBrightnessEvent(lv_event_t* e) {
     lv_event_code_t code = lv_event_get_code(e);
     int32_t value = lv_slider_get_value(self->brightness_slider_);
     if (code == LV_EVENT_VALUE_CHANGED) {
-        if (self->backlight_ != nullptr) {
-            self->backlight_->SetBrightness(static_cast<uint8_t>(value));
+        if (self->backlight_ != nullptr && !self->asleep_) {
+            self->backlight_->SetLevel(static_cast<uint8_t>(value));  // live preview
         }
         char buf[24];
         snprintf(buf, sizeof(buf), "BRIGHT %ld%%", static_cast<long>(value));
         lv_label_set_text(self->brightness_label_, buf);
-    } else if (code == LV_EVENT_RELEASED) {
-        CyberdeckSettings::GetInstance().SetBrightness(value);
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        CyberdeckSettings::GetInstance().SetBrightness(value);  // NVS
     }
 }
 

@@ -87,6 +87,8 @@
 #define DISPLAY_BACKLIGHT_LEDC_TIMER    LEDC_TIMER_1
 #define DISPLAY_BACKLIGHT_LEDC_CHANNEL  LEDC_CHANNEL_1
 #define DISPLAY_BACKLIGHT_PWM_HZ        25000
+#define BACKLIGHT_MIN_DUTY_PERCENT      40     // UI 10 % -> 40 % duty; 0 % only for screen-off
+#define BACKLIGHT_DEFAULT_PERCENT       75
 
 // ---------------------------------------------------------------- Battery sense (GPIO4 = ADC1_CH3)
 #define BATTERY_ADC_GPIO    GPIO_NUM_4

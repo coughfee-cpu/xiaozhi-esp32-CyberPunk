@@ -9,7 +9,7 @@
 #include "anya_sprite.h"
 #include "lcd_display.h"
 
-class Backlight;
+class CyberdeckBacklight;
 class BatteryMonitor;
 
 // Board hooks the [ SET ] tab needs but which live outside the UI.
@@ -29,7 +29,8 @@ public:
     enum Tab : uint8_t { kTabAnya = 0, kTabTama, kTabRpg, kTabMp3, kTabSet, kTabCount };
 
     CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel,
-                     Backlight* backlight, BatteryMonitor* battery, CyberdeckHooks hooks);
+                     CyberdeckBacklight* backlight, BatteryMonitor* battery,
+                     CyberdeckHooks hooks);
     ~CyberdeckDisplay();
 
     // Display overrides
@@ -46,6 +47,9 @@ public:
 
     // Thread-safe helpers (take the LVGL lock).
     void WakeScreen();
+    // Set and persist the user brightness (10..100 %) from [ SET ] or MCP, apply it
+    // unless the screen is asleep, and refresh the slider.
+    void SetUserBrightness(int percent);
     void ShowAnyaLine(const char* text);
     void ShowHearts();
     // Short status-line reaction (3 s) next to the AFF / mood readout.
@@ -85,7 +89,7 @@ private:
     static void OnSwitchChanged(lv_event_t* e);
     static void OnWakeCatcherPressed(lv_event_t* e);
 
-    Backlight* backlight_;
+    CyberdeckBacklight* backlight_;
     BatteryMonitor* battery_;
     CyberdeckHooks hooks_;
     AnyaSprite sprite_;
