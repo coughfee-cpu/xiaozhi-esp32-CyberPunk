@@ -14,12 +14,25 @@ BatteryMonitor::BatteryMonitor() {
     adc_oneshot_unit_init_cfg_t unit_cfg = {};
     unit_cfg.unit_id = BATTERY_ADC_UNIT;
     unit_cfg.ulp_mode = ADC_ULP_MODE_DISABLE;
-    ESP_ERROR_CHECK(adc_oneshot_new_unit(&unit_cfg, &adc_));
+    // Failures are logged, never fatal: a missing battery reading must not
+    // stop the deck from booting.
+    esp_err_t err = adc_oneshot_new_unit(&unit_cfg, &adc_);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "ADC unit init failed: %s", esp_err_to_name(err));
+        adc_ = nullptr;
+        return;
+    }
 
     adc_oneshot_chan_cfg_t chan_cfg = {};
     chan_cfg.atten = ADC_ATTEN_DB_12;
     chan_cfg.bitwidth = ADC_BITWIDTH_DEFAULT;
-    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc_, BATTERY_ADC_CHANNEL, &chan_cfg));
+    err = adc_oneshot_config_channel(adc_, BATTERY_ADC_CHANNEL, &chan_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "ADC channel config failed: %s", esp_err_to_name(err));
+        adc_oneshot_del_unit(adc_);
+        adc_ = nullptr;
+        return;
+    }
 
 #if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
     adc_cali_curve_fitting_config_t cali_cfg = {};
@@ -35,9 +48,8 @@ BatteryMonitor::BatteryMonitor() {
 }
 
 BatteryMonitor::~BatteryMonitor() {
-    if (timer_ != nullptr) {
-        esp_timer_stop(timer_);
-        esp_timer_delete(timer_);
+    if (task_ != nullptr) {
+        vTaskDelete(task_);
     }
 #if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
     if (cali_ != nullptr) {
@@ -50,18 +62,27 @@ BatteryMonitor::~BatteryMonitor() {
 }
 
 void BatteryMonitor::Start() {
+    if (adc_ == nullptr || task_ != nullptr) {
+        return;
+    }
     // Prime the moving average so the status bar shows a value immediately.
     for (int i = 0; i < BATTERY_SAMPLE_COUNT; i++) {
         Poll();
     }
-    esp_timer_create_args_t args = {};
-    args.callback = [](void* arg) { static_cast<BatteryMonitor*>(arg)->Poll(); };
-    args.arg = this;
-    args.dispatch_method = ESP_TIMER_TASK;
-    args.name = "battery_poll";
-    args.skip_unhandled_events = true;
-    ESP_ERROR_CHECK(esp_timer_create(&args, &timer_));
-    ESP_ERROR_CHECK(esp_timer_start_periodic(timer_, BATTERY_POLL_MS * 1000ULL));
+    // Own task (not the shared esp_timer task, whose stack is small).
+    BaseType_t ok = xTaskCreate(
+        [](void* arg) {
+            auto self = static_cast<BatteryMonitor*>(arg);
+            while (true) {
+                vTaskDelay(pdMS_TO_TICKS(BATTERY_POLL_MS));
+                self->Poll();
+            }
+        },
+        "battery_poll", BATTERY_TASK_STACK, this, 1, &task_);
+    if (ok != pdPASS) {
+        ESP_LOGE(TAG, "Failed to start battery task");
+        task_ = nullptr;
+    }
 }
 
 BatteryMonitor::Reading BatteryMonitor::Get() const {
@@ -73,6 +94,9 @@ BatteryMonitor::Reading BatteryMonitor::Get() const {
 }
 
 int BatteryMonitor::ReadRawMillivolts() {
+    if (adc_ == nullptr) {
+        return -1;
+    }
     int raw = 0;
     if (adc_oneshot_read(adc_, BATTERY_ADC_CHANNEL, &raw) != ESP_OK) {
         return -1;

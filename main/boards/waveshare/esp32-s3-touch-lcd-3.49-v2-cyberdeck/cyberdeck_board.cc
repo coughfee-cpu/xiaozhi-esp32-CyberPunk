@@ -13,6 +13,7 @@
 #include <esp_lcd_panel_vendor.h>
 #include <esp_lvgl_port.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <wifi_manager.h>
 
 #include "anya_behavior.h"
@@ -69,15 +70,37 @@ private:
     void InitializeTca9554() {
         esp_err_t ret = esp_io_expander_new_i2c_tca9554(
             i2c_bus_, ESP_IO_EXPANDER_I2C_TCA9554_ADDRESS_000, &io_expander_);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "TCA9554 create returned error");
+        if (ret != ESP_OK || io_expander_ == nullptr) {
+            ESP_LOGE(TAG, "TCA9554 create returned error: %s", esp_err_to_name(ret));
+            io_expander_ = nullptr;
+            return;
         }
-        ESP_ERROR_CHECK(esp_io_expander_set_dir(
-            io_expander_, EXIO_LCD_BL_EN | EXIO_LCD_RESET | EXIO_PWR_HOLD | EXIO_AUX,
-            IO_EXPANDER_OUTPUT));
-        ESP_ERROR_CHECK(esp_io_expander_set_level(io_expander_, EXIO_LCD_BL_EN, 0));
-        ESP_ERROR_CHECK(esp_io_expander_set_level(
-            io_expander_, EXIO_LCD_RESET | EXIO_PWR_HOLD | EXIO_AUX, 1));
+        // Same sequence as the stock V2 board: EXIO1 (backlight enable) low,
+        // EXIO5 (LCD reset), EXIO6 (power hold latch) and EXIO7 high. EXIO6 must
+        // go high as early as possible or the board drops power on battery when
+        // PWR is released. Logged instead of aborting so a bus glitch cannot
+        // turn into a reboot loop.
+        ret = esp_io_expander_set_dir(io_expander_,
+                                      EXIO_LCD_BL_EN | EXIO_LCD_RESET | EXIO_PWR_HOLD | EXIO_AUX,
+                                      IO_EXPANDER_OUTPUT);
+        LogIfError(ret, "TCA9554 set_dir");
+        LogIfError(esp_io_expander_set_level(io_expander_, EXIO_LCD_BL_EN, 0), "EXIO1 low");
+        LogIfError(esp_io_expander_set_level(io_expander_, EXIO_LCD_RESET | EXIO_PWR_HOLD | EXIO_AUX,
+                                             1),
+                   "EXIO5/6/7 high");
+    }
+
+    static void LogIfError(esp_err_t err, const char* what) {
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "%s failed: %s", what, esp_err_to_name(err));
+        }
+    }
+
+    void SetExio(uint32_t pins, uint32_t level, const char* what) {
+        if (io_expander_ == nullptr) {
+            return;
+        }
+        LogIfError(esp_io_expander_set_level(io_expander_, pins, level), what);
     }
 
     void InitializeSpi() {
@@ -116,16 +139,19 @@ private:
         panel_config.bits_per_pixel = 16;
         panel_config.reset_gpio_num = LCD_RST;
         panel_config.vendor_config = (void*)&vendor_config;
-        ESP_ERROR_CHECK(esp_lcd_new_panel_axs15231b(panel_io, &panel_config, &panel));
+        // Like the stock V2 board, a driver error is logged, not fatal.
+        LogIfError(esp_lcd_new_panel_axs15231b(panel_io, &panel_config, &panel), "AXS15231B panel");
 
-        // V2: LCD reset is driven by TCA9554 EXIO5.
-        ESP_ERROR_CHECK(esp_io_expander_set_level(io_expander_, EXIO_LCD_RESET, 1));
+        // V2: LCD reset is driven by TCA9554 EXIO5 (stock timing).
+        SetExio(EXIO_LCD_RESET, 1, "EXIO5 high");
         vTaskDelay(pdMS_TO_TICKS(30));
-        ESP_ERROR_CHECK(esp_io_expander_set_level(io_expander_, EXIO_LCD_RESET, 0));
+        SetExio(EXIO_LCD_RESET, 0, "EXIO5 low");
         vTaskDelay(pdMS_TO_TICKS(250));
-        ESP_ERROR_CHECK(esp_io_expander_set_level(io_expander_, EXIO_LCD_RESET, 1));
+        SetExio(EXIO_LCD_RESET, 1, "EXIO5 high");
         vTaskDelay(pdMS_TO_TICKS(30));
-        esp_lcd_panel_init(panel);
+        if (panel != nullptr) {
+            esp_lcd_panel_init(panel);
+        }
 
         CyberdeckHooks hooks;
         hooks.on_wifi_toggle = [this](bool on) {
@@ -138,7 +164,7 @@ private:
         };
         display_ = new CyberdeckDisplay(panel_io, panel, GetBacklight(), battery_, hooks);
         // V2: backlight enable is TCA9554 EXIO1.
-        ESP_ERROR_CHECK(esp_io_expander_set_level(io_expander_, EXIO_LCD_BL_EN, 1));
+        SetExio(EXIO_LCD_BL_EN, 1, "EXIO1 high");
     }
 
     void InitializeButtons() {
@@ -161,13 +187,21 @@ private:
         });
 
         pwr_button_.OnClick([this]() { OnUserInput(); });
+        // Stock V2 power handling: long-press PWR releases the EXIO6 latch. It is
+        // armed only after PWR has been released once, so the long press used
+        // to switch the board on does not switch it straight back off.
         pwr_button_.OnLongPress([this]() {
             if (pwr_control_enabled_) {
                 pwr_control_enabled_ = false;
-                esp_io_expander_set_level(io_expander_, EXIO_PWR_HOLD, 0);  // power off
+                ESP_LOGI(TAG, "PWR long press: releasing power latch (EXIO6)");
+                SetExio(EXIO_PWR_HOLD, 0, "EXIO6 low");  // power off (battery only)
             }
         });
-        pwr_button_.OnPressUp([this]() { pwr_control_enabled_ = true; });
+        pwr_button_.OnPressUp([this]() {
+            if (!pwr_control_enabled_) {
+                pwr_control_enabled_ = true;
+            }
+        });
     }
 
     void OnUserInput() {
@@ -186,13 +220,22 @@ private:
         cfg.clk_source = I2C_CLK_SRC_DEFAULT;
         cfg.glitch_ignore_cnt = 7;
         cfg.flags.enable_internal_pullup = 1;
-        ESP_ERROR_CHECK(i2c_new_master_bus(&cfg, &touch_bus));
+        esp_err_t err = i2c_new_master_bus(&cfg, &touch_bus);
+        if (err != ESP_OK) {
+            LogIfError(err, "touch I2C bus");
+            return;
+        }
 
         i2c_device_config_t dev_cfg = {};
         dev_cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
         dev_cfg.device_address = TOUCH_I2C_ADDR;
         dev_cfg.scl_speed_hz = 300000;
-        ESP_ERROR_CHECK(i2c_master_bus_add_device(touch_bus, &dev_cfg, &touch_dev_));
+        err = i2c_master_bus_add_device(touch_bus, &dev_cfg, &touch_dev_);
+        if (err != ESP_OK || touch_dev_ == nullptr) {
+            LogIfError(err, "touch I2C device");
+            touch_dev_ = nullptr;
+            return;
+        }
 
         lvgl_port_lock(0);
         touch_indev_ = lv_indev_create();
@@ -206,6 +249,9 @@ private:
     // rotation to pointer input, so the landscape UI receives rotated points.
     static void TouchReadCallback(lv_indev_t* indev, lv_indev_data_t* data) {
         auto dev = static_cast<i2c_master_dev_handle_t>(lv_indev_get_user_data(indev));
+        if (dev == nullptr || data == nullptr) {
+            return;
+        }
         uint8_t cmd[11] = {0xb5, 0xab, 0xa5, 0x5a, 0x0, 0x0, 0x0, 0x0e, 0x0, 0x0, 0x0};
         uint8_t buf[32] = {0};
         if (i2c_master_transmit_receive(dev, cmd, sizeof(cmd), buf, sizeof(buf), 50) != ESP_OK) {
@@ -225,11 +271,11 @@ private:
 
     void InitializeSensors() {
         rtc_ = new Pcf85063(i2c_bus_, PCF85063_I2C_ADDR);
-        if (rtc_->present()) {
+        if (rtc_ != nullptr && rtc_->present()) {
             rtc_->RestoreSystemTime();
         }
         imu_ = new Qmi8658(i2c_bus_, QMI8658_I2C_ADDR);
-        if (!imu_->present() || !imu_->Initialize()) {
+        if (imu_ != nullptr && (!imu_->present() || !imu_->Initialize())) {
             delete imu_;
             imu_ = nullptr;
         }
@@ -237,7 +283,7 @@ private:
         esp_timer_create_args_t args = {};
         args.callback = [](void* arg) {
             auto rtc = static_cast<Pcf85063*>(arg);
-            if (rtc->present()) {
+            if (rtc != nullptr && rtc->present()) {
                 rtc->SaveSystemTime();
             }
         };
@@ -259,7 +305,9 @@ private:
                 TryWifiConnect();
             }
         } else if (network_started_) {
-            esp_timer_stop(connect_timer_);
+            if (connect_timer_ != nullptr) {
+                esp_timer_stop(connect_timer_);
+            }
             WifiManager::GetInstance().StopStation();  // stops esp_wifi
             ESP_LOGI(TAG, "Wi-Fi radio off: offline MultiNet + SD voice mode");
         }
@@ -279,10 +327,14 @@ private:
                 static const char* tabs[] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
                 auto cfg = CyberdeckSettings::GetInstance().Get();
                 auto& behavior = AnyaBehaviorManager::GetInstance();
-                auto battery = battery_->Get();
+                BatteryMonitor::Reading battery;
+                if (battery_ != nullptr) {
+                    battery = battery_->Get();
+                }
                 cJSON* root = cJSON_CreateObject();
+                int tab = display_ != nullptr ? static_cast<int>(display_->active_tab()) : 0;
                 cJSON_AddStringToObject(root, "active_tab",
-                                        display_ ? tabs[display_->active_tab()] : "ANYA");
+                                        tabs[(tab >= 0 && tab < 5) ? tab : 0]);
                 cJSON_AddNumberToObject(root, "battery_percent", battery.percent);
                 cJSON_AddNumberToObject(root, "battery_mv", battery.millivolts);
                 cJSON_AddBoolToObject(root, "charging", battery.charging);
@@ -297,28 +349,56 @@ private:
             });
     }
 
-public:
-    CyberdeckBoard() : boot_button_(BOOT_BUTTON_GPIO), pwr_button_(PWR_BUTTON_GPIO) {
-        CyberdeckSettings::GetInstance().Load();
-        InitializeI2c();
-        InitializeTca9554();
-        InitializeSpi();
-        battery_ = new BatteryMonitor();
-        battery_->Start();
-        InitializeDisplay();
-        InitializeButtons();
-        InitializeTouch();
-        InitializeSensors();
+private:
+    void GetPwrCurrentState() {
         if (gpio_get_level(PWR_BUTTON_GPIO)) {
             pwr_control_enabled_ = true;
         }
-        GetBacklight()->SetBrightness(CyberdeckSettings::GetInstance().Get().brightness);
+    }
+
+    // Everything that is not needed to draw the first frame starts here, after
+    // Application::Initialize() has built the UI and the audio service. Starting
+    // background tasks inside the board constructor let them call into the
+    // display, codec and Application before those existed.
+    void LateInitialize() {
+        if (late_init_done_) {
+            return;
+        }
+        late_init_done_ = true;
+        InitializeSensors();
         SdVoice::GetInstance().Mount();
         AnyaBehaviorManager::GetInstance().Start(display_, imu_, battery_);
+    }
+
+    bool late_init_done_ = false;
+
+public:
+    // Same order as the stock V2 board (I2C -> TCA9554 -> QSPI -> panel ->
+    // buttons -> touch -> PWR state -> backlight); the Cyberdeck extras are
+    // non-fatal and the background tasks start later in LateInitialize().
+    CyberdeckBoard() : boot_button_(BOOT_BUTTON_GPIO), pwr_button_(PWR_BUTTON_GPIO) {
+        InitializeI2c();
+        InitializeTca9554();
+        CyberdeckSettings::GetInstance().Load();
+        InitializeSpi();
+        battery_ = new BatteryMonitor();
+        if (!battery_->ok()) {
+            delete battery_;
+            battery_ = nullptr;
+        }
+        InitializeDisplay();
+        InitializeButtons();
+        InitializeTouch();
+        GetPwrCurrentState();
+        GetBacklight()->SetBrightness(CyberdeckSettings::GetInstance().Get().brightness);
         RegisterMcpTools();
     }
 
     void StartNetwork() override {
+        LateInitialize();
+        if (battery_ != nullptr) {
+            battery_->Start();
+        }
         if (!CyberdeckSettings::GetInstance().Get().wifi_enabled) {
             ESP_LOGI(TAG, "Wi-Fi disabled in [ SET ]: staying offline");
             return;
