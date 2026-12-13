@@ -44,7 +44,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
    - The wake-word threshold is 30, set by `build.py --custom-wake-word-threshold`. Wake-word
      options must not go in board `config.json`; a unit test enforces this.
 5. **`HENSHIN!` button stays removed** from the ANYA tab. The animation remains, triggered by a
-   long press on the portrait or the BOOT button.
+   long press on the portrait or on the BOOT button.
 6. **Battery estimate:**
    - each poll reads a 32-sample burst and takes a trimmed mean, then an EMA (α 0.15)
    - multi-point Li-Po curve: 4200 = 100 %, 4060 = 90, 3950 = 75, 3820 = 50, 3700 = 25,
