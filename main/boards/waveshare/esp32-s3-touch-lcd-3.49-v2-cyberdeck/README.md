@@ -83,6 +83,11 @@ ES7210 reference channel. The Cyberdeck differences are:
     - `self.cyberdeck.set_mood` (HAPPY, SHY, SURPRISED, BORED, SLEEPY, ANGRY, SAD,
       DISAPPOINTED, CURIOUS, DIZZY)
     - `self.cyberdeck.get_status`
+    - `self.music.list_tracks`: up to 30 tracks with their number, title and artist
+    - `self.music.play`: `query` (title / artist text) or `index` (1-based). It opens the
+      MP3 tab and starts playback.
+    - `self.music.control`: `pause`, `resume`, `stop`, `next`, `prev`, `repeat_off`,
+      `repeat_all`, `repeat_one`, `viz_drive`, `viz_matrix`, `viz_city`
 - `[ SET ]`: brightness (10–100 %), volume (0–100 %), screen timeout
   (15 s / 30 s / 60 s / never), Wi-Fi, BLE and Work/DND toggles. These are saved in the
   NVS namespace `cyberdeck_cfg`.

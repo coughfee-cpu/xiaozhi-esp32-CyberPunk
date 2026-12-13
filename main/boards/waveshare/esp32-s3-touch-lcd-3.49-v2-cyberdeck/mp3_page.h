@@ -1,6 +1,7 @@
 #ifndef CYBERDECK_MP3_PAGE_H
 #define CYBERDECK_MP3_PAGE_H
 
+#include <atomic>
 #include <cstdint>
 
 #include <lvgl.h>
@@ -14,6 +15,10 @@
 // Build() and Tick() run in the LVGL task with the display lock held.
 class Mp3Page {
 public:
+    // Any task (e.g. the self.music.control MCP tool): saves the visualizer
+    // mode now and applies it on the page's next tick, so callers never
+    // touch LVGL.
+    static void RequestViz(int mode);
     void Build(lv_obj_t* page);
     void Tick(uint32_t dt_ms);
 
@@ -23,6 +28,7 @@ private:
     void RefreshLyrics(uint32_t elapsed_ms, uint32_t duration_ms);
     void RefreshButtons();
     void CycleViz();
+    static std::atomic<int> pending_viz_;
 
     static void OnButton(lv_event_t* e);
     static void OnSeek(lv_event_t* e);

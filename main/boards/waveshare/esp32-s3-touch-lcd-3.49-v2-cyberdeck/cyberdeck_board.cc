@@ -7,7 +7,9 @@
 //   - MicroSD offline voice clips and AnyaBehaviorManager
 
 #include <algorithm>
+#include <cctype>
 #include <string>
+#include <vector>
 
 #include <cJSON.h>
 #include <driver/i2c_master.h>
@@ -32,6 +34,7 @@
 #include "esp_io_expander_tca9554.h"
 #include "esp_lcd_axs15231b.h"
 #include "mcp_server.h"
+#include "mp3_page.h"
 #include "music_player.h"
 #include "sd_voice.h"
 #include "wifi_board.h"
@@ -365,11 +368,8 @@ private:
                 {
                     auto& player = MusicPlayer::GetInstance();
                     auto info = player.GetInfo();
-                    static const char* const states[] = {"no_sd_card", "scanning", "no_music",
-                                                         "stopped",    "playing",  "paused"};
-                    int st = static_cast<int>(player.state());
                     cJSON* mp3 = cJSON_AddObjectToObject(root, "mp3");
-                    cJSON_AddStringToObject(mp3, "state", states[(st >= 0 && st < 6) ? st : 0]);
+                    cJSON_AddStringToObject(mp3, "state", MusicStateName(player.state()));
                     cJSON_AddNumberToObject(mp3, "tracks", info.count);
                     if (info.index >= 0) {
                         cJSON_AddStringToObject(mp3, "title", info.title.c_str());
@@ -424,6 +424,173 @@ private:
                 }
                 return std::string(AnyaBehaviorManager::MoodName(mood));
             });
+
+        RegisterMusicTools(mcp);
+    }
+
+    // self.music.*: lets the assistant browse and drive the [ MP3 ] player.
+    // Every action is queued to the player task and returns at once; nothing
+    // here waits on audio or takes the LVGL lock except ShowTab().
+    void RegisterMusicTools(McpServer& mcp) {
+        mcp.AddTool(
+            "self.music.list_tracks",
+            "List the songs on the Cyberdeck's microSD card (/sdcard/music and the card root). "
+            "Returns up to 30 tracks with their 1-based track number, title and artist, plus "
+            "the total count and the player state. Use the number with self.music.play.",
+            PropertyList(), [](const PropertyList&) -> ReturnValue {
+                auto& player = MusicPlayer::GetInstance();
+                auto paths = player.GetTrackPaths();
+                cJSON* root = cJSON_CreateObject();
+                cJSON_AddStringToObject(root, "state", MusicStateName(player.state()));
+                cJSON_AddNumberToObject(root, "total", static_cast<double>(paths.size()));
+                cJSON* list = cJSON_AddArrayToObject(root, "tracks");
+                const size_t n = std::min<size_t>(paths.size(), 30);
+                for (size_t i = 0; i < n; i++) {
+                    auto label = MusicPlayer::DescribeTrack(paths[i], true);
+                    cJSON* t = cJSON_CreateObject();
+                    cJSON_AddNumberToObject(t, "index", static_cast<double>(i + 1));
+                    cJSON_AddStringToObject(t, "title", label.title.c_str());
+                    cJSON_AddStringToObject(t, "artist", label.artist.c_str());
+                    cJSON_AddItemToArray(list, t);
+                }
+                if (paths.size() > n) {
+                    cJSON_AddStringToObject(root, "note", "only the first 30 tracks are listed");
+                }
+                return root;
+            });
+
+        mcp.AddTool(
+            "self.music.play",
+            "Play music from the microSD card and show the MP3 tab. Give either `query` (part "
+            "of a song title or artist, case-insensitive) or `index` (1-based number from "
+            "self.music.list_tracks). With neither, resumes or starts the first track. "
+            "Playback pauses by itself while you talk and resumes afterwards. Returns the "
+            "chosen track.",
+            PropertyList({Property("query", kPropertyTypeString, ""),
+                          Property("index", kPropertyTypeInteger, 0, 0, 256)}),
+            [this](const PropertyList& properties) -> ReturnValue {
+                auto& player = MusicPlayer::GetInstance();
+                const auto state = player.state();
+                if (state == MusicPlayer::State::kNoCard) {
+                    return std::string("error: no microSD card");
+                }
+                auto paths = player.GetTrackPaths();
+                if (paths.empty()) {
+                    return std::string("error: no .mp3 / .wav files on the card (add them to /music)");
+                }
+                const std::string query = properties["query"].value<std::string>();
+                const int index = properties["index"].value<int>();
+                int pick = -1;
+                if (index > 0) {
+                    if (index > static_cast<int>(paths.size())) {
+                        return std::string("error: index out of range, there are ") +
+                               std::to_string(paths.size()) + " tracks";
+                    }
+                    pick = index - 1;
+                } else if (!query.empty()) {
+                    pick = FindTrack(paths, query);
+                    if (pick < 0) {
+                        return std::string("error: no track matches \"") + query + "\"";
+                    }
+                }
+                if (display_ != nullptr) {
+                    display_->ShowTab(CyberdeckDisplay::kTabMp3);
+                }
+                if (pick >= 0) {
+                    player.PlayIndex(pick);
+                } else {
+                    player.Resume();
+                    pick = std::max(player.GetInfo().index, 0);
+                }
+                auto label = MusicPlayer::DescribeTrack(paths[pick], true);
+                cJSON* root = cJSON_CreateObject();
+                cJSON_AddStringToObject(root, "status", "playing");
+                cJSON_AddNumberToObject(root, "index", pick + 1);
+                cJSON_AddStringToObject(root, "title", label.title.c_str());
+                cJSON_AddStringToObject(root, "artist", label.artist.c_str());
+                if (label.duration_ms > 0) {
+                    cJSON_AddNumberToObject(root, "duration_s", label.duration_ms / 1000);
+                }
+                return root;
+            });
+
+        mcp.AddTool(
+            "self.music.control",
+            "Control the MP3 player. action: pause, resume, stop, next, prev, repeat_off, "
+            "repeat_all, repeat_one, viz_drive, viz_matrix or viz_city (the visualizer shown "
+            "beside the player).",
+            PropertyList({Property("action", kPropertyTypeString)}),
+            [](const PropertyList& properties) -> ReturnValue {
+                auto& player = MusicPlayer::GetInstance();
+                std::string action = properties["action"].value<std::string>();
+                std::transform(action.begin(), action.end(), action.begin(),
+                               [](unsigned char c) { return static_cast<char>(tolower(c)); });
+                if (action == "pause") {
+                    player.Pause();
+                } else if (action == "resume" || action == "play") {
+                    player.Resume();
+                } else if (action == "stop") {
+                    player.Stop();
+                } else if (action == "next") {
+                    player.Next();
+                } else if (action == "prev" || action == "previous") {
+                    player.Prev();
+                } else if (action == "repeat_off") {
+                    player.SetRepeat(MusicPlayer::Repeat::kOff);
+                } else if (action == "repeat_all") {
+                    player.SetRepeat(MusicPlayer::Repeat::kAll);
+                } else if (action == "repeat_one") {
+                    player.SetRepeat(MusicPlayer::Repeat::kOne);
+                } else if (action == "viz_drive") {
+                    Mp3Page::RequestViz(static_cast<int>(Visualizer::Mode::kDrive));
+                } else if (action == "viz_matrix") {
+                    Mp3Page::RequestViz(static_cast<int>(Visualizer::Mode::kMatrix));
+                } else if (action == "viz_city") {
+                    Mp3Page::RequestViz(static_cast<int>(Visualizer::Mode::kCity));
+                } else {
+                    return std::string(
+                        "error: action must be pause, resume, stop, next, prev, repeat_off, "
+                        "repeat_all, repeat_one, viz_drive, viz_matrix or viz_city");
+                }
+                return std::string("ok: ") + action;
+            });
+    }
+
+    static const char* MusicStateName(MusicPlayer::State state) {
+        static const char* const names[] = {"no_sd_card", "scanning", "no_music",
+                                            "stopped",    "playing",  "paused"};
+        int st = static_cast<int>(state);
+        return names[(st >= 0 && st < 6) ? st : 0];
+    }
+
+    static std::string Lower(std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(),
+                       [](unsigned char c) { return static_cast<char>(tolower(c)); });
+        return s;
+    }
+
+    // Case-insensitive match: file names first (cheap), then tags of the first
+    // 64 tracks. Returns a 0-based index or -1.
+    static int FindTrack(const std::vector<std::string>& paths, const std::string& query) {
+        const std::string q = Lower(query);
+        for (size_t i = 0; i < paths.size(); i++) {
+            const size_t slash = paths[i].rfind('/');
+            const std::string name =
+                Lower(slash == std::string::npos ? paths[i] : paths[i].substr(slash + 1));
+            if (name.find(q) != std::string::npos) {
+                return static_cast<int>(i);
+            }
+        }
+        const size_t n = std::min<size_t>(paths.size(), 64);
+        for (size_t i = 0; i < n; i++) {
+            auto label = MusicPlayer::DescribeTrack(paths[i], true);
+            if (Lower(label.title).find(q) != std::string::npos ||
+                Lower(label.artist).find(q) != std::string::npos ||
+                Lower(label.artist + " " + label.title).find(q) != std::string::npos) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
     }
 
 private:

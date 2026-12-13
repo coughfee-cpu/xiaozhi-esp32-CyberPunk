@@ -205,9 +205,23 @@ void Mp3Page::Build(lv_obj_t* page) {
 
 // ============================================================== refresh
 
+std::atomic<int> Mp3Page::pending_viz_{-1};
+
+void Mp3Page::RequestViz(int mode) {
+    if (mode < 0 || mode >= static_cast<int>(Visualizer::Mode::kCount)) {
+        return;
+    }
+    CyberdeckSettings::GetInstance().SetMp3Viz(mode);
+    pending_viz_ = mode;
+}
+
 void Mp3Page::Tick(uint32_t dt_ms) {
     if (page_ == nullptr) {
         return;
+    }
+    if (int viz = pending_viz_.exchange(-1); viz >= 0) {
+        viz_mode_ = static_cast<Visualizer::Mode>(viz);
+        RefreshButtons();
     }
     auto& player = MusicPlayer::GetInstance();
     if (player.info_version() != seen_info_) {

@@ -74,6 +74,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Level and bands are atomics computed by the writer. The visualizer runs on its own 50 ms
       (20 FPS) LVGL timer, only while the MP3 tab is visible.
     - Never take the LVGL lock from audio tasks.
+    - `PcmRing` is lock-free (SPSC atomics). The two tasks wake each other with task
+      notifications instead of polling.
+11. **Never sleep for less than one tick.** The tick is 100 Hz, so `pdMS_TO_TICKS(5)` is 0, and
+    `vTaskDelay(0)` only yields to equal or higher priority. The writer's 5 ms underrun wait
+    became a busy loop that starved the lower-priority decoder on the same core, and PLAY froze
+    the device (fixed after `308ea98`). Use `Ticks(ms)` in `music_player.cc` (at least 1 tick).
+    The writer also paces itself to real time if a codec write returns without blocking.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -92,6 +99,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     `lrc.*`, `cover_art.*`.
   - Follow-up: decoder/writer split for stutter-free playback, plus "Artist - Title" fallback
     from the filename or title tag for LRCLIB.
+  - Follow-up: fixed the PLAY freeze (see §0.2 rule 11). Added voice-control MCP tools
+    `self.music.list_tracks`, `self.music.play` (`query` or 1-based `index`) and
+    `self.music.control` (pause / resume / stop / next / prev / repeat_* / viz_*).
   - **Still open from the §8 Phase 2 list:** the `/sdcard/save/cyberdeck.sav` save file and the
     `QMI8658` pedometer task. `daily_steps` still reports 0 and the top-bar step count is a
     placeholder.
