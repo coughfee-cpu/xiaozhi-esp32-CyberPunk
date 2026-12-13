@@ -27,6 +27,8 @@ class AudioCodec;
 //   mixes to mono, resamples (esp_ae_rate_cvt) to the ES8311 rate and fills a
 //   64 KB PSRAM PCM ring (~1.4 s). A separate writer task (core 1, highest)
 //   drains the ring into the codec, so SD or UI latency never starves I2S DMA.
+//   The ring is lock-free; the two tasks wake each other with task
+//   notifications and every wait is at least one tick, so neither can spin.
 // - While music is actually audible, wake-word / AFE inference is paused to
 //   free CPU; it comes back when playback pauses, stops or yields to voice.
 // - Audio arbitration: playback holds (and resumes by itself) while XiaoZhi is
@@ -60,6 +62,19 @@ public:
     void Prev();
     void SeekPermille(int permille);
     void Stop();
+    void Pause();   // no-op unless playing
+    void Resume();  // resumes, or starts the current / first track
+
+    // For the MCP tools (call from a normal task, not LVGL: may read the card).
+    struct TrackLabel {
+        std::string path;
+        std::string title;
+        std::string artist;
+        uint32_t duration_ms = 0;
+    };
+    std::vector<std::string> GetTrackPaths();
+    // Title / artist from tags (read_tags) with the file-name fallback.
+    static TrackLabel DescribeTrack(const std::string& path, bool read_tags);
 
     void SetRepeat(Repeat repeat);
     Repeat repeat() const { return repeat_; }
@@ -91,7 +106,7 @@ public:
 private:
     MusicPlayer() = default;
 
-    enum class Cmd : uint8_t { kPlay, kToggle, kNext, kPrev, kSeek, kRescan, kStop };
+    enum class Cmd : uint8_t { kPlay, kToggle, kNext, kPrev, kSeek, kRescan, kStop, kPause, kResume };
     struct Command {
         Cmd cmd;
         int32_t arg;
@@ -131,6 +146,8 @@ private:
 
     QueueHandle_t queue_ = nullptr;
     TaskHandle_t lyrics_task_ = nullptr;
+    std::atomic<TaskHandle_t> writer_task_{nullptr};   // notified when the ring gains audio
+    std::atomic<TaskHandle_t> decoder_task_{nullptr};  // notified when the ring gains room
     bool started_ = false;
 
     // Playlist (player task writes, UI reads count/index through Info)

@@ -44,6 +44,16 @@ constexpr int kMaxDecodeErrors = 4000;      // consecutive bad bytes/frames befo
 const char* const kUserAgent = "XiaoZhi-Cyberdeck/1.0";
 const float kBandHz[MusicPlayer::kBands] = {60, 150, 400, 1000, 2500, 5000, 8000, 11000};
 
+// pdMS_TO_TICKS() rounds down: at the default 100 Hz tick, anything under
+// 10 ms is 0 ticks, and vTaskDelay(0) only yields to tasks of equal or higher
+// priority. That turned the writer's "wait 5 ms" into a busy loop that starved
+// the (lower priority, same core) decoder and froze playback. Always sleep at
+// least one tick.
+inline TickType_t Ticks(uint32_t ms) {
+    TickType_t t = pdMS_TO_TICKS(ms);
+    return t > 0 ? t : 1;
+}
+
 bool HasAudioExtension(const char* name) {
     const char* dot = strrchr(name, '.');
     return dot != nullptr && (strcasecmp(dot, ".mp3") == 0 || strcasecmp(dot, ".wav") == 0);
@@ -235,12 +245,14 @@ void MusicPlayer::Start() {
         return;
     }
     // Writer first (internal stack: it lives in the I2S path), then the decoder.
+    TaskHandle_t writer = nullptr;
     if (xTaskCreatePinnedToCore([](void* arg) { static_cast<MusicPlayer*>(arg)->WriterTask(); },
                                 "music_out", MUSIC_WRITER_TASK_STACK, this,
-                                MUSIC_WRITER_PRIORITY, nullptr, MUSIC_TASK_CORE) != pdPASS) {
+                                MUSIC_WRITER_PRIORITY, &writer, MUSIC_TASK_CORE) != pdPASS) {
         ESP_LOGE(TAG, "Failed to start music writer task");
         return;
     }
+    writer_task_ = writer;
     if (!CreatePsramTask([](void* arg) { static_cast<MusicPlayer*>(arg)->PlayerTask(); },
                          "music_dec", MUSIC_TASK_STACK, this, MUSIC_DECODE_PRIORITY, nullptr,
                          MUSIC_TASK_CORE)) {
@@ -267,6 +279,43 @@ void MusicPlayer::TogglePlay() { Send(Cmd::kToggle); }
 void MusicPlayer::Next() { Send(Cmd::kNext); }
 void MusicPlayer::Prev() { Send(Cmd::kPrev); }
 void MusicPlayer::Stop() { Send(Cmd::kStop); }
+void MusicPlayer::Pause() { Send(Cmd::kPause); }
+void MusicPlayer::Resume() { Send(Cmd::kResume); }
+
+std::vector<std::string> MusicPlayer::GetTrackPaths() {
+    std::lock_guard<std::mutex> lock(info_mutex_);
+    return tracks_;
+}
+
+MusicPlayer::TrackLabel MusicPlayer::DescribeTrack(const std::string& path, bool read_tags) {
+    TrackLabel label;
+    label.path = path;
+    TrackMeta meta;
+    if (read_tags && id3::ReadTrack(path, meta)) {
+        label.title = meta.title;
+        label.artist = meta.artist;
+        label.duration_ms = meta.duration_ms;
+    }
+    if (label.title.empty() || label.artist.empty()) {
+        std::string f_artist, f_title;
+        id3::ParseFileName(path, f_artist, f_title);
+        if (label.artist.empty() && !label.title.empty()) {
+            // "Artist - Title" in the title tag itself
+            std::string t_artist, t_title;
+            if (id3::SplitArtistTitle(label.title, t_artist, t_title)) {
+                label.artist = t_artist;
+                label.title = t_title;
+            }
+        }
+        if (label.title.empty()) {
+            label.title = f_title;
+        }
+        if (label.artist.empty()) {
+            label.artist = f_artist;
+        }
+    }
+    return label;
+}
 void MusicPlayer::SeekPermille(int permille) { Send(Cmd::kSeek, std::clamp(permille, 0, 1000)); }
 
 void MusicPlayer::SetRepeat(Repeat repeat) {
@@ -303,7 +352,7 @@ Lyrics MusicPlayer::GetLyrics() {
 
 bool MusicPlayer::WaitForCommand(uint32_t ms) {
     Command c = {};
-    if (xQueueReceive(queue_, &c, pdMS_TO_TICKS(ms)) == pdTRUE) {
+    if (xQueueReceive(queue_, &c, Ticks(ms)) == pdTRUE) {
         Handle(c);
         return true;
     }
@@ -312,6 +361,7 @@ bool MusicPlayer::WaitForCommand(uint32_t ms) {
 
 // Decoder: file -> decode -> resample -> ring. Never touches the codec or LVGL.
 void MusicPlayer::PlayerTask() {
+    decoder_task_ = xTaskGetCurrentTaskHandle();
     Scan();
     Command c = {};
     while (true) {
@@ -339,7 +389,11 @@ void MusicPlayer::PlayerTask() {
             continue;
         }
         if (ring_.free_space() < kRingLowWater) {
-            WaitForCommand(10);  // ring full: let the writer catch up
+            // Ring full: sleep until the writer frees space, a command
+            // arrives, or 20 ms pass. Blocks; never spins.
+            if (uxQueueMessagesWaiting(queue_) == 0) {
+                ulTaskNotifyTake(pdTRUE, Ticks(20));
+            }
             continue;
         }
         auto codec = Board::GetInstance().GetAudioCodec();
@@ -359,6 +413,7 @@ void MusicPlayer::WriterTask() {
     std::vector<int16_t> mono(kWriteChunk);
     std::vector<int16_t> out;
     bool was_held = false;
+    int64_t ahead_us = 0;  // how far writes have run ahead of real time
     while (true) {
         const bool playing = state_ == State::kPlaying;
         const bool hold = playing && ShouldHold();
@@ -375,16 +430,25 @@ void MusicPlayer::WriterTask() {
                     b = 0;
                 }
             }
-            vTaskDelay(pdMS_TO_TICKS(20));
+            ahead_us = 0;
+            // Woken early by the decoder when playback (re)starts.
+            ulTaskNotifyTake(pdTRUE, Ticks(20));
             continue;
         }
         auto codec = Board::GetInstance().GetAudioCodec();
         size_t n = codec != nullptr ? ring_.Read(mono.data(), mono.size()) : 0;
         const int rate = std::max(out_rate_.load(), 8000);
         if (n == 0) {
-            level_ = level_ > 16 ? level_ - 16 : 0;  // underrun / track gap
-            vTaskDelay(pdMS_TO_TICKS(5));
+            // Underrun / track start: sleep until the decoder signals new
+            // audio (or 10 ms). Never spin: the decoder shares this core at a
+            // lower priority and must get CPU to fill the ring.
+            level_ = level_ > 16 ? level_ - 16 : 0;
+            ahead_us = 0;
+            ulTaskNotifyTake(pdTRUE, Ticks(10));
             continue;
+        }
+        if (TaskHandle_t dec = decoder_task_.load(); dec != nullptr) {
+            xTaskNotifyGive(dec);  // room in the ring
         }
         Analyze(mono.data(), n, rate);
         Application::GetInstance().GetAudioService().NotifyExternalOutput();
@@ -395,10 +459,21 @@ void MusicPlayer::WriterTask() {
                 out[i * out_ch + ch] = mono[i];
             }
         }
+        const int64_t chunk_us = static_cast<int64_t>(n) * 1000000 / rate;
+        const int64_t t0 = esp_timer_get_time();
         if (codec->output_enabled()) {
-            codec->OutputData(out);  // blocks on I2S DMA: this paces playback
-        } else {
-            vTaskDelay(pdMS_TO_TICKS(std::max<uint32_t>(1, n * 1000 / rate)));
+            codec->OutputData(out);  // normally blocks on I2S DMA: this paces playback
+        }
+        // Pacing guard: if the codec returned without consuming real time
+        // (output off, or a write error), keep to real time ourselves so this
+        // task can never monopolise core 1. The I2S DMA only holds ~60 ms, so
+        // anything well past that means the writes are not blocking.
+        ahead_us += chunk_us - (esp_timer_get_time() - t0);
+        if (ahead_us < 0) {
+            ahead_us = 0;
+        } else if (ahead_us > 150000) {
+            vTaskDelay(Ticks(static_cast<uint32_t>((ahead_us - 80000) / 1000)));
+            ahead_us = 80000;
         }
         // Elapsed = newest decoded position minus what is still queued.
         uint32_t queued_ms = static_cast<uint32_t>(ring_.size() * 1000 / rate);
@@ -512,6 +587,20 @@ void MusicPlayer::Handle(const Command& c) {
         case Cmd::kRescan:
             CloseTrack();
             Scan();
+            break;
+        case Cmd::kPause:
+            if (file_ != nullptr && state_ == State::kPlaying) {
+                state_ = State::kPaused;
+            }
+            break;
+        case Cmd::kResume:
+            if (file_ == nullptr) {
+                if (count > 0) {
+                    open_from(current_ >= 0 ? current_ : 0, 1);
+                }
+            } else if (state_ == State::kPaused) {
+                state_ = State::kPlaying;
+            }
             break;
         case Cmd::kStop:
             CloseTrack();
@@ -925,10 +1014,13 @@ void MusicPlayer::Output(AudioCodec* codec, const int16_t* mono, size_t samples)
             if (uxQueueMessagesWaiting(queue_) > 0) {
                 break;  // seek / skip / pause pending: the rest is stale anyway
             }
-            vTaskDelay(pdMS_TO_TICKS(10));
+            ulTaskNotifyTake(pdTRUE, Ticks(20));  // woken when the writer frees space
         }
     }
     decoded_ms_ = base_ms_ + static_cast<uint32_t>(frames_played_ * 1000 / src_rate_);
+    if (TaskHandle_t writer = writer_task_.load(); writer != nullptr && done > 0) {
+        xTaskNotifyGive(writer);
+    }
 }
 
 void MusicPlayer::Analyze(const int16_t* mono, size_t samples, int rate) {
