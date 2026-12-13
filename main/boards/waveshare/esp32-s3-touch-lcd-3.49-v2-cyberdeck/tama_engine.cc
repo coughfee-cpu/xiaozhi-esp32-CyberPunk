@@ -39,12 +39,50 @@ void Engine::Reset() {
     s_.rng = rng;
 }
 
+namespace {
+
+// v1 -> v2: identical fields, longer inventory arrays. Copy the parts before
+// and after the arrays by offset, then the old counts into the new slots.
+bool MigrateV1(const void* blob, PetState& out) {
+    PetStateV1 v1;
+    memcpy(&v1, blob, sizeof(v1));
+    if (v1.magic != kSaveMagic || v1.version != 1) {
+        return false;
+    }
+    out = {};
+    memcpy(&out, &v1, offsetof(PetStateV1, food_inv));
+    memcpy(out.food_inv, v1.food_inv, sizeof(v1.food_inv));
+    memcpy(out.snack_inv, v1.snack_inv, sizeof(v1.snack_inv));
+    // wear_owned .. rng hold only <= 4-byte fields, so they keep their relative
+    // layout; the 8-byte epoch's padding differs between the versions.
+    memcpy(reinterpret_cast<uint8_t*>(&out) + offsetof(PetState, wear_owned),
+           reinterpret_cast<const uint8_t*>(&v1) + offsetof(PetStateV1, wear_owned),
+           offsetof(PetStateV1, rng) + sizeof(v1.rng) - offsetof(PetStateV1, wear_owned));
+    static_assert(offsetof(PetState, rng) - offsetof(PetState, wear_owned) ==
+                      offsetof(PetStateV1, rng) - offsetof(PetStateV1, wear_owned),
+                  "v1 tail layout");
+    out.last_epoch = v1.last_epoch;
+    out.daycare_actions = v1.daycare_actions;
+    out.version = kSaveVersion;
+    return true;
+}
+
+}  // namespace
+
 bool Engine::Load(const void* blob, uint32_t size) {
-    if (blob == nullptr || size != sizeof(PetState)) {
+    if (blob == nullptr) {
         return false;
     }
     PetState in;
-    memcpy(&in, blob, sizeof(in));
+    if (size == sizeof(PetState)) {
+        memcpy(&in, blob, sizeof(in));
+    } else if (size == sizeof(PetStateV1)) {
+        if (!MigrateV1(blob, in)) {
+            return false;
+        }
+    } else {
+        return false;
+    }
     if (in.magic != kSaveMagic || in.version != kSaveVersion || in.egg >= kEggTypes ||
         in.local >= kLocalSpecies) {
         return false;
@@ -368,9 +406,14 @@ Result Engine::Feed(int food) {
         s_.credits -= f.price;
     }
     s_.hunger = Add(s_.hunger, f.hunger, kMaxStat);
-    s_.happy = Add(s_.happy, f.happy, kMaxStat);
+    bool fav = favorite().meal == food;
+    s_.happy = Add(s_.happy, f.happy + (fav ? 1 : 0), kMaxStat);
     s_.hunger_timer = 0;
-    return Ok(true, "Ate %s! HUN %u/5", f.name, static_cast<unsigned>(s_.hunger));
+    Result ok = fav ? Ok(true, "<3 Favorite %s! HAP +1", f.name)
+                    : Ok(true, "Ate %s! HUN %u/5", f.name, static_cast<unsigned>(s_.hunger));
+    ok.celebrate = fav;
+    ok.food_icon = static_cast<int8_t>(food);
+    return ok;
 }
 
 Result Engine::Snack(int snack) {
@@ -392,9 +435,14 @@ Result Engine::Snack(int snack) {
     } else {
         s_.credits -= f.price;
     }
-    s_.happy = Add(s_.happy, f.happy, kMaxStat);
+    bool fav = favorite().snack == snack;
+    s_.happy = Add(s_.happy, f.happy + (fav ? 1 : 0), kMaxStat);
     s_.happy_timer = 0;
-    return Ok(true, "Yum, %s! HAP %u/5", f.name, static_cast<unsigned>(s_.happy));
+    Result ok = fav ? Ok(true, "<3 Favorite %s! HAP %u/5", f.name, static_cast<unsigned>(s_.happy))
+                    : Ok(true, "Yum, %s! HAP %u/5", f.name, static_cast<unsigned>(s_.happy));
+    ok.celebrate = fav;
+    ok.food_icon = static_cast<int8_t>(kFoods + snack);
+    return ok;
 }
 
 Result Engine::CleanPoop() {
@@ -603,6 +651,21 @@ Result Engine::Mate(int npc) {
     s_.wear_equipped = -1;
     return Ok(true, "%s + %s: GEN %u egg! Pick it", species().name, partner,
               static_cast<unsigned>(s_.gen));
+}
+
+Result Engine::Pet(bool grant) {
+    if (s_.choosing_egg) {
+        return Fail("Choose an egg first");
+    }
+    if (stage() == Stage::kEgg) {
+        return Ok(true, "The egg wiggles happily <3");
+    }
+    if (!grant || s_.happy >= kMaxStat) {
+        return Ok(true, "<3 %s nuzzles you", species().name);  // no stat change
+    }
+    s_.happy = Add(s_.happy, 1, kMaxStat);
+    s_.happy_timer = 0;
+    return Ok(true, "<3 Pet pet! HAP %u/5", static_cast<unsigned>(s_.happy));
 }
 
 Result Engine::SetDaycare(bool on) {

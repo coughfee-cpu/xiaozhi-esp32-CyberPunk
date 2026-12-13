@@ -127,7 +127,17 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       unless the TAMA tab is shown and the screen is awake (`UpdateMp3TimerLocked()`, which
       handles both page timers). Don't rebuild the panel inside a panel button's own click.
     - `tools/tama_assets.py` parses the `kSpecies` table in `tama_data.h`: keep one
-      `{"Name", Shape::kX, features, 0xBODY, 0xACCENT, 0xEYE}` entry per line.
+      `{"Name", Shape::kX, features, 0xBODY, 0xACCENT, 0xEYE}` entry per line. It
+      also parses the food icon op table `kFoodArt` in `tama_art.cc` (one op per
+      line), and its chibi `draw_pet` is a line-by-line port of `DrawPet`: change
+      both together. A unit test checks the SD output is pixel-identical.
+    - Backgrounds (10 rooms) must stay unchanged; wearables keep `kWearAnchor`.
+    - Save v2 (`kSaveVersion 2`): 10 meals + 10 snacks. `PetStateT<foods, snacks>`
+      describes older layouts; `Engine::Load` migrates v1 (copy fields, never
+      memcpy across the 8-byte `last_epoch`, whose padding differs).
+    - Tap-to-pet: `TamaGame::PetTap()` (18 s happiness cooldown); the page always
+      hops + shows a heart, and the chirp callback is set by `CyberdeckDisplay`
+      (idle, no music / clip, DND off).
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -174,6 +184,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - Optional SD art in `/sdcard/tama/` from `tools/tama_assets.py`, else procedural fallbacks.
   - MCP: `self.tama.get_status`, `self.tama.care`; `get_status` has a `tama` object.
   - Files: `tama_data.h`, `tama_engine.*`, `tama_art.*`, `tama_game.*`, `tama_page.*`.
+  - Follow-up: tap-to-pet (+1 HAP, 18 s cooldown), 10 meals + 10 snacks with pixel
+    icons (`/sdcard/tama/food/`), a favourite meal + snack per character (bonus
+    heart + big jump), chibi redesign of all 24 characters + eggs (save v2).
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps

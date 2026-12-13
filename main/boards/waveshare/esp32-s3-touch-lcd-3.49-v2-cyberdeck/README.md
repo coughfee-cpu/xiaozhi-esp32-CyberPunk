@@ -121,6 +121,17 @@ ES7210 reference channel. The Cyberdeck differences are:
   - Chrome: Micro-Bot → Drone-Pup / Servo-Cub / Rust-Cube → Valkyrie-X,
     Chrono-Owl, Rex-Blaster, Aegis-Knight, Neon-Mantis, Orbit-Sphinx,
     Giga-Gorilla, Scrap-Can
+- **Look:** every character is a chibi: a big round head (about 60 % of the
+  figure), small body with stubby paws and feet, glossy 2 × 3 eyes with a white
+  catchlight (LED / visor eyes for the machines), pink cheeks, 2-tone cell
+  shading and a 1 px `#0D0A1A` outline, with neon accents. Eggs are patterned
+  and show glowing cracks while they wobble. Teens: fox kit (Volt-Kit), pug with
+  a headset (Byte-Pug), pixel caterpillar (Static-Grub), floppy-eared robo-pup
+  (Drone-Pup), bear-bot (Servo-Cub) and a retro CRT buddy (Rust-Cube).
+- **Tap to pet:** tap the pet in the habitat. It always hops and a heart floats
+  up (plus a short chirp when the speaker is free: idle, no music or SD clip,
+  DND off). Happiness goes up by 1 at most once every 18 s; taps in between are
+  just affection.
 - **Care rules:** the world advances in one-minute ticks. Hunger drops every
   60 min (babies 30), happiness every 75 min (babies 45, twice as fast when
   sick), and a poop appears every 3 h (babies 1 h, max 4). Hunger or happiness at 0
@@ -131,10 +142,18 @@ ES7210 reference channel. The Cyberdeck differences are:
   while the deck is off. Before the clock is set it ticks from uptime.
 - **Screens:**
   - **STAT:** species and stage, GEN, age, hunger / happiness segments, poop,
-    care mistakes, credits, stage steps, PLAY (+1 happiness and a small tip).
-  - **FEED:** Cyber-Ration (free), Synth-Noodles, Byte-Burger, Nano-Bento
-    (hunger); Neon-Boba, Plasma-Donut, Volt-Candy (happiness). Stocked items are
-    used first, otherwise they're bought on the spot.
+    care mistakes, credits, stage steps, favourite meal + snack, PLAY (+1
+    happiness and a small tip).
+  - **FEED:** 10 meals (hunger): Cyber-Ration (free), Synth-Noodles, Byte-Burger,
+    Nano-Bento, Tempura-Chips, Katsu-Don (chicken), Plasma-Curry, Data-Dumplings,
+    Grid-Wrap, Wagyu-Skewer. 10 snacks (happiness): Neon-Boba, Plasma-Donut,
+    Volt-Candy, Matcha-Gel, Holo-Mochi, Byte-Pudding, Cyber-Taiyaki, Pixel-Ice,
+    Spark-Cookie, Yuzu-Fizz. No pork or alcohol. Each row has its pixel icon;
+    stocked items are used first, otherwise they're bought on the spot. The
+    eaten item appears next to the pet.
+  - **Favourites:** each of the 24 characters has a favourite meal and snack
+    (marked `<3` in yellow). Eating one gives +1 extra happiness, a bigger
+    celebration jump and a burst of hearts.
   - **WC:** CLEAN POOP (free) and DEEP CLEAN (20 credits, also cures sickness).
   - **!:** what's wrong, with a one-tap fix for each.
   - **EXPL (adults only):** Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire,
@@ -150,7 +169,8 @@ ES7210 reference channel. The Cyberdeck differences are:
   - **CARE:** ANYA DAY CARE on / off. Anya feeds, plays, cleans and cures for
     free on every tick, offline too, so no care mistakes happen.
 - **Credits:** 1 per 50 steps (100 to start), plus play tips and exploration finds.
-- **Saving:** NVS namespace `tama`, blob `pet` (versioned). Actions and events
+- **Saving:** NVS namespace `tama`, blob `pet` (versioned; v2 grew the menu, and
+  a v1 save is migrated with its inventory). Actions and events
   are saved within a second; time-only changes every 5 min (lost minutes are
   replayed from the saved time anyway).
 - **Art on the microSD card (optional):** the firmware draws every sprite,
@@ -158,14 +178,19 @@ ES7210 reference channel. The Cyberdeck differences are:
   writes richer versions to `/sdcard/tama/` (`pet/pet_<egg>_<nn>.bin` 64 × 32
   two-frame sheets, `wear/wear_01..30.bin` 32 × 32, `bg/bg_01..10.bin`
   400 × 116), loaded into PSRAM when needed. `--from-png art.png --to file.bin`
-  converts your own art (alpha = transparent). The format is "TMA1", u16 width,
+  converts your own art (alpha = transparent). Food icons:
+  `food/meal_01..10.bin` and `food/snack_01..10.bin`, 20 × 20. The generated
+  pets and food icons are pixel-identical to the built-in art (a unit test
+  checks this); edit the .bin files to customise them. The format is "TMA1", u16 width,
   u16 height, then RGB565 little-endian, with 0xF81F as the transparent colour.
 - **Voice / MCP:**
   - `self.tama.get_status`: species, stage, generation, hunger, happiness, poop,
-    sickness, credits, care mistakes, alert and reasons, day care, wearable and room
-    (also included in `self.cyberdeck.get_status` as `tama`).
+    sickness, credits, care mistakes, alert and reasons, day care, wearable, room,
+    favourite meal and snack (also included in `self.cyberdeck.get_status` as
+    `tama`).
   - `self.tama.care`: `feed_food`, `feed_snack`, `clean_poop`, `clean_room`,
-    `play`, `daycare_on`, `daycare_off`, `explore`.
+    `play`, `daycare_on`, `daycare_off`, `explore`. Feeding prefers a stocked
+    favourite.
 
 ## MP3 player (`[ MP3 ]`)
 

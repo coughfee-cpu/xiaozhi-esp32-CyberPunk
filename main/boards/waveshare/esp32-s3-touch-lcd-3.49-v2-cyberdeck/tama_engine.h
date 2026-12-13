@@ -1,6 +1,7 @@
 #ifndef CYBERDECK_TAMA_ENGINE_H
 #define CYBERDECK_TAMA_ENGINE_H
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -17,12 +18,15 @@
 namespace tama {
 
 constexpr uint32_t kSaveMagic = 0x544D4131;  // "TMA1"
-constexpr uint16_t kSaveVersion = 1;
+constexpr uint16_t kSaveVersion = 2;  // v2: 10 meals + 10 snacks (v1 had 4 + 3)
 constexpr uint32_t kMaxCatchUpMinutes = 7 * 24 * 60;
 constexpr uint16_t kExploreCooldownMinutes = 20;
 constexpr uint16_t kPlayCooldownMinutes = 2;
 
-struct PetState {
+// The save layout, parameterised on the inventory sizes so older blobs can be
+// described exactly (PetStateV1) and migrated by Engine::Load.
+template <int kFoodSlots, int kSnackSlots>
+struct PetStateT {
     uint32_t magic;
     uint16_t version;
     uint8_t egg;           // 0 Neon Bio, 1 Chrome Core
@@ -47,8 +51,8 @@ struct PetState {
     uint16_t dirty_min;    // minutes with poop >= 3 (-> sick)
     uint16_t explore_cd;   // minutes until the next exploration
     uint16_t play_cd;
-    uint8_t food_inv[kFoods];
-    uint8_t snack_inv[kSnacks];
+    uint8_t food_inv[kFoodSlots];
+    uint8_t snack_inv[kSnackSlots];
     uint32_t wear_owned;   // bit per wearable
     int8_t wear_equipped;  // -1: none
     uint8_t bg_equipped;
@@ -64,11 +68,17 @@ struct PetState {
     int64_t last_epoch;    // RTC seconds of the last simulated minute (0: unknown)
     uint32_t daycare_actions;
 };
+using PetState = PetStateT<kFoods, kSnacks>;
+using PetStateV1 = PetStateT<4, 3>;
 static_assert(std::is_trivially_copyable_v<PetState>, "PetState is saved as a raw blob");
+static_assert(std::is_standard_layout_v<PetState> && std::is_standard_layout_v<PetStateV1>,
+              "migration copies around the inventory with offsetof");
 
 struct Result {
     bool ok = false;
-    bool hop = false;      // celebrate in the habitat
+    bool hop = false;        // hop in the habitat
+    bool celebrate = false;  // favourite food: big jump + hearts
+    int8_t food_icon = -1;   // eaten: 0..kFoods-1 meal, kFoods.. snack
     char msg[64] = {};
 };
 
@@ -80,7 +90,8 @@ public:
 
     // ---- lifecycle / persistence
     void Reset();  // fresh save: choose an egg
-    bool Load(const void* blob, uint32_t size);  // false: wrong size / version
+    // false: wrong size / version. A v1 blob is migrated (inventory kept).
+    bool Load(const void* blob, uint32_t size);
     const PetState& state() const { return s_; }
 
     // ---- time
@@ -121,6 +132,10 @@ public:
     Result EquipBackground(int index);
     Result Mate(int npc);
     Result SetDaycare(bool on);
+    // Tap on the pet. `grant`: the caller's petting cooldown has passed, so
+    // happiness goes up by one; otherwise it's just affection (no stat change,
+    // but still ok + hop so the habitat reacts).
+    Result Pet(bool grant);
 
     // ---- queries
     Stage stage() const { return StageOf(s_.local); }
@@ -130,6 +145,7 @@ public:
     bool owns_bg(int i) const { return (s_.bg_owned >> i) & 1u; }
     bool met(int npc) const { return (s_.npc_met >> npc) & 1u; }
     bool can_mate(int npc) const;
+    const Favorite& favorite() const { return FavoriteOf(s_.egg, s_.local); }
 
 private:
     uint32_t Rand(uint32_t n);

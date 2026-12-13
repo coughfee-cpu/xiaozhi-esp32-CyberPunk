@@ -137,9 +137,10 @@ tama::Result TamaGame::Do(const std::function<tama::Result(tama::Engine&)>& acti
         snprintf(busy.msg, sizeof(busy.msg), "TAMA is still booting...");
         return busy;  // the save isn't loaded yet: don't let it be overwritten
     }
+    tama::PetState before = engine_.state();
     tama::Result r = action(engine_);
     PublishLocked(r);
-    if (r.ok) {
+    if (r.ok && memcmp(&before, &engine_.state(), sizeof(before)) != 0) {
         dirty_ = true;
         save_now_ = true;  // saved on the next Tick (within a second)
     }
@@ -168,6 +169,8 @@ void TamaGame::PublishLocked(const tama::Result& r) {
     event_.seq = event_seq_.load() + 1;
     event_.hop = r.ok && r.hop;
     event_.ok = r.ok;
+    event_.celebrate = r.ok && r.celebrate;
+    event_.food_icon = r.ok ? r.food_icon : static_cast<int8_t>(-1);
     strncpy(event_.msg, r.msg, sizeof(event_.msg) - 1);
     event_.msg[sizeof(event_.msg) - 1] = 0;
     event_seq_ = event_.seq;
@@ -200,23 +203,42 @@ tama::Result TamaGame::Care(const std::string& action) {
     using tama::Result;
     if (action == "feed_food") {
         return Do([](Engine& e) {
-            // Best stocked food first, else the free Cyber-Ration.
-            for (int f = tama::kFoods - 1; f >= 1; f--) {
-                if (e.state().food_inv[f] > 0) {
-                    return e.Feed(f);
+            // A stocked favourite, else the most filling stocked meal, else
+            // the free Cyber-Ration.
+            int fav = e.favorite().meal;
+            if (fav >= 0 && (fav == 0 || e.state().food_inv[fav] > 0)) {
+                return e.Feed(fav);
+            }
+            int best = 0;
+            for (int f = 1; f < tama::kFoods; f++) {
+                if (e.state().food_inv[f] > 0 &&
+                    (best == 0 || tama::kFoodTable[f].hunger > tama::kFoodTable[best].hunger)) {
+                    best = f;
                 }
             }
-            return e.Feed(0);
+            return e.Feed(best);
         });
     }
     if (action == "feed_snack") {
         return Do([](Engine& e) {
-            for (int s = tama::kSnacks - 1; s >= 0; s--) {
-                if (e.state().snack_inv[s] > 0) {
-                    return e.Snack(s);
+            // A stocked favourite, else the best stocked snack, else buy the
+            // cheapest one.
+            int fav = e.favorite().snack;
+            if (fav >= 0 && e.state().snack_inv[fav] > 0) {
+                return e.Snack(fav);
+            }
+            int best = -1;
+            int cheapest = 0;
+            for (int s = 0; s < tama::kSnacks; s++) {
+                if (e.state().snack_inv[s] > 0 &&
+                    (best < 0 || tama::kSnackTable[s].happy > tama::kSnackTable[best].happy)) {
+                    best = s;
+                }
+                if (tama::kSnackTable[s].price < tama::kSnackTable[cheapest].price) {
+                    cheapest = s;
                 }
             }
-            return e.Snack(0);  // buys the cheapest
+            return e.Snack(best >= 0 ? best : cheapest);
         });
     }
     if (action == "clean_poop") {
@@ -237,6 +259,27 @@ tama::Result TamaGame::Care(const std::string& action) {
     }
     Result r;
     snprintf(r.msg, sizeof(r.msg), "unknown action");
+    return r;
+}
+
+tama::Result TamaGame::PetTap() {
+    int64_t now = esp_timer_get_time();
+    bool grant;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        grant = last_pet_grant_us_ == 0 || now - last_pet_grant_us_ >= kPetCooldownUs;
+    }
+    bool granted = false;
+    tama::Result r = Do([grant, &granted](tama::Engine& e) {
+        uint8_t happy = e.state().happy;
+        tama::Result res = e.Pet(grant);
+        granted = e.state().happy > happy;
+        return res;
+    });
+    if (granted) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        last_pet_grant_us_ = now;
+    }
     return r;
 }
 
@@ -278,5 +321,9 @@ cJSON* TamaGame::StatusJson() const {
         cJSON_AddStringToObject(root, "wearing", w.c_str());
     }
     cJSON_AddStringToObject(root, "room", tama::kBackgroundNames[s.bg_equipped]);
+    if (!s.choosing_egg && e.favorite().meal >= 0) {
+        cJSON_AddStringToObject(root, "favorite_meal", tama::kFoodTable[e.favorite().meal].name);
+        cJSON_AddStringToObject(root, "favorite_snack", tama::kSnackTable[e.favorite().snack].name);
+    }
     return root;
 }

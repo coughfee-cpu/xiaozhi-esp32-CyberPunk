@@ -99,6 +99,61 @@ ENGINE_TEST = textwrap.dedent(
         bad.version++;
         assert(!l.Load(&bad, sizeof(bad)));
 
+        // A v1 save (4 meals + 3 snacks) migrates with its inventory intact.
+        PetStateV1 v1 = {};
+        v1.magic = kSaveMagic;
+        v1.version = 1;
+        v1.local = 3;
+        v1.gen = 4;
+        v1.credits = 777;
+        v1.food_inv[2] = 5;
+        v1.snack_inv[1] = 6;
+        v1.wear_owned = 0x15;
+        v1.wear_equipped = 2;
+        v1.hearts[11] = 3;
+        v1.last_epoch = 123456789;
+        Engine m;
+        assert(m.Load(&v1, sizeof(v1)));
+        assert(m.state().version == kSaveVersion && m.state().local == 3 && m.state().gen == 4);
+        assert(m.state().credits == 777 && m.state().food_inv[2] == 5 && m.state().snack_inv[1] == 6);
+        assert(m.state().food_inv[9] == 0 && m.state().wear_owned == 0x15 && m.state().wear_equipped == 2);
+        assert(m.state().hearts[11] == 3 && m.state().last_epoch == 123456789);
+
+        // 10 meals + 10 snacks; every hatched character has a favourite of each.
+        static_assert(kFoods == 10 && kSnacks == 10, "menu size");
+        for (int i = 0; i < kSpeciesTotal; i++) {
+            const Favorite& fv = kFavorites[i];
+            bool egg = i % kLocalSpecies == 0;
+            assert(egg ? (fv.meal < 0 && fv.snack < 0)
+                       : (fv.meal >= 0 && fv.meal < kFoods && fv.snack >= 0 && fv.snack < kSnacks));
+        }
+        // Favourite food: extra happiness, a celebration and the food icon.
+        Engine fe;
+        fe.ChooseEgg(0);
+        for (uint32_t i = 0; i < kEggMinutes; i++) fe.TickMinute();
+        while (fe.TakeEvent(ev)) {}
+        int fav = fe.favorite().meal;
+        int other = fav == 1 ? 2 : 1;
+        fe.BuyFood(fav);
+        fe.BuyFood(other);
+        uint8_t h0 = fe.state().happy;
+        Result plain = fe.Feed(other);
+        assert(plain.ok && !plain.celebrate && plain.food_icon == other && fe.state().happy == h0);
+        while (fe.state().hunger >= kMaxStat) fe.TickMinute();  // room to eat again
+        h0 = fe.state().happy;
+        Result yum = fe.Feed(fav);
+        assert(yum.ok && yum.celebrate && yum.food_icon == fav && fe.state().happy == h0 + 1);
+        int fs = fe.favorite().snack;
+        Result sn = fe.Snack(fs);
+        assert(sn.ok && sn.celebrate && sn.food_icon == kFoods + fs);
+
+        // Petting: +1 happiness only when the caller grants it.
+        uint8_t h1 = fe.state().happy;
+        Result pet = fe.Pet(false);
+        assert(pet.ok && pet.hop && fe.state().happy == h1);
+        Result pet2 = fe.Pet(true);
+        assert(pet2.ok && fe.state().happy == (h1 < kMaxStat ? h1 + 1 : kMaxStat));
+
         // Every sprite, wearable and room renders with opaque pixels.
         for (int egg = 0; egg < kEggTypes; egg++)
             for (int local = 0; local < kLocalSpecies; local++)
@@ -110,6 +165,13 @@ ENGINE_TEST = textwrap.dedent(
                     art::DrawWear(sprite, (egg * 13 + local + f) % kWearables, art::PetAnchor(egg, local));
                 }
         for (int b = 0; b < kBackgrounds; b++) art::DrawBackground(room, art::kHabitatW, art::kHabitatH, b);
+        static uint16_t food[art::kFoodSize * art::kFoodSize];
+        for (int i = 0; i < kFoodIcons; i++) {
+            art::DrawFood(food, i);
+            int solid = 0;
+            for (uint16_t p : food) solid += p != art::kKey;
+            assert(solid > 30);
+        }
         std::puts("tama engine ok");
         return 0;
     }
@@ -135,13 +197,39 @@ class TamaEngineTest(unittest.TestCase):
             self.assertIn("tama engine ok", out.stdout)
 
 
+# Dumps the firmware's pets (26 x 2 frames, 32 x 32) and food icons (20 x 20)
+# so the Python generator can be checked against it pixel by pixel.
+DUMP = textwrap.dedent(
+    r"""
+    #include <cstdio>
+    #include "tama_art.h"
+    using namespace tama;
+    int main(int, char** argv) {
+        FILE* f = std::fopen(argv[1], "wb");
+        static uint16_t b[32 * 32];
+        for (int i = 0; i < kSpeciesTotal; i++)
+            for (int fr = 0; fr < 2; fr++) {
+                art::DrawPet(b, i / kLocalSpecies, i % kLocalSpecies, fr, false, false, 0);
+                std::fwrite(b, 2, 32 * 32, f);
+            }
+        for (int i = 0; i < kFoodIcons; i++) {
+            art::DrawFood(b, i);
+            std::fwrite(b, 2, art::kFoodSize * art::kFoodSize, f);
+        }
+        std::fclose(f);
+        return 0;
+    }
+    """
+)
+
+
 class TamaAssetsScriptTest(unittest.TestCase):
     def test_writes_sd_layout(self):
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run([sys.executable, str(ROOT / "tools" / "tama_assets.py"), "--out", tmp], check=True,
                            capture_output=True)
             root = Path(tmp) / "tama"
-            expect = {"pet": (26, 64, 32), "wear": (30, 32, 32), "bg": (10, 400, 116)}
+            expect = {"pet": (26, 64, 32), "wear": (30, 32, 32), "bg": (10, 400, 116), "food": (20, 20, 20)}
             for folder, (count, w, h) in expect.items():
                 files = sorted((root / folder).glob("*.bin"))
                 self.assertEqual(len(files), count, folder)
@@ -153,6 +241,42 @@ class TamaAssetsScriptTest(unittest.TestCase):
             self.assertTrue((root / "pet" / "pet_1_12.bin").exists())
             self.assertTrue((root / "wear" / "wear_30.bin").exists())
             self.assertTrue((root / "bg" / "bg_10.bin").exists())
+            self.assertTrue((root / "food" / "meal_10.bin").exists())
+            self.assertTrue((root / "food" / "snack_10.bin").exists())
+
+    def test_matches_firmware_art(self):
+        """The SD pets and food icons are pixel-identical to the built-in renderer."""
+        compiler = shlex.split(os.environ.get("CXX", "c++"))
+        if not compiler or shutil.which(compiler[0]) is None:
+            raise unittest.SkipTest("requires a host C++17 compiler")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "d.cc").write_text(DUMP)
+            subprocess.run(compiler + ["-std=c++17", "-O1", f"-I{BOARD}", str(tmp / "d.cc"),
+                                       str(BOARD / "tama_art.cc"), "-o", str(tmp / "d")], check=True)
+            subprocess.run([str(tmp / "d"), str(tmp / "fw.bin")], check=True)
+            subprocess.run([sys.executable, str(ROOT / "tools" / "tama_assets.py"), "--out", str(tmp / "sd")],
+                           check=True, capture_output=True)
+            data = (tmp / "fw.bin").read_bytes()
+            fw = struct.unpack("<%dH" % (len(data) // 2), data)
+
+            def load(path):
+                raw = path.read_bytes()
+                w, h = struct.unpack("<HH", raw[4:8])
+                return w, struct.unpack("<%dH" % (w * h), raw[8:])
+
+            off = 0
+            for i in range(26):
+                w, px = load(tmp / "sd" / "tama" / "pet" / ("pet_%d_%02d.bin" % divmod(i, 13)))
+                for fr in range(2):
+                    sd = [px[y * w + fr * 32 + x] for y in range(32) for x in range(32)]
+                    self.assertEqual(list(fw[off:off + 1024]), sd, "pet %d frame %d" % (i, fr))
+                    off += 1024
+            for i in range(20):
+                name = "meal_%02d.bin" % (i + 1) if i < 10 else "snack_%02d.bin" % (i - 9)
+                _, px = load(tmp / "sd" / "tama" / "food" / name)
+                self.assertEqual(list(fw[off:off + 400]), list(px), name)
+                off += 400
 
 
 if __name__ == "__main__":

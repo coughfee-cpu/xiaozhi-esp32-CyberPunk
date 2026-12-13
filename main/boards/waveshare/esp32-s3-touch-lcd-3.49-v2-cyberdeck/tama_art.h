@@ -16,6 +16,8 @@
 //   /sdcard/tama/wear/wear_01.bin .. wear_30.bin   32 x 32 overlay drawn
 //                                                 around kWearAnchor
 //   /sdcard/tama/bg/bg_01.bin .. bg_10.bin         400 x 116
+//   /sdcard/tama/food/meal_01.bin .. meal_10.bin   20 x 20 food icons
+//   /sdcard/tama/food/snack_01.bin .. snack_10.bin
 namespace tama::art {
 
 constexpr int kSprite = 32;             // pet / wearable cell (drawn 2x)
@@ -50,6 +52,9 @@ void DrawPoop(uint16_t* out, int frame);  // 12 x 12, frame 0/1 = stink lines
 constexpr int kIconSize = 10;
 void DrawSickIcon(uint16_t* out);   // 10 x 10 skull bubble
 void DrawHeartIcon(uint16_t* out);  // 10 x 10
+constexpr int kFoodSize = 20;
+// 20 x 20 food icon: 0..kFoods-1 meals, kFoods.. snacks (tama::kFoodIcons).
+void DrawFood(uint16_t* out, int icon);
 
 // Copy `src` (sw x sh, kKey transparent) into `dst` at (x, y), scaled by an
 // integer factor, optionally mirrored horizontally. Clipped to dst.
