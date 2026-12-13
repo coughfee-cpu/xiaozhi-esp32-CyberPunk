@@ -72,8 +72,30 @@
 #define DISPLAY_WIDTH  172
 #define DISPLAY_HEIGHT 640
 #define DISPLAY_LANDSCAPE_ROTATION LV_DISPLAY_ROTATION_90
-#define LVGL_DMA_BUFF_LEN    (DISPLAY_WIDTH * 64 * 2)
-#define LVGL_SPIRAM_BUFF_LEN (DISPLAY_WIDTH * DISPLAY_HEIGHT * 2)
+// The AXS15231B only takes whole frames over QSPI (RAMWR at row 0, then RAMWRC
+// continues), so LVGL renders FULL frames, double-buffered in PSRAM: it draws
+// the next frame while a flush task sends the last one. The flush task rotates +
+// byte-swaps the frame in 32-row chunks straight into two internal DMA buffers
+// (ping-pong), so the QSPI transfer of one chunk overlaps preparing the next.
+#define LVGL_FLUSH_CHUNK_ROWS 32
+#define LVGL_DMA_BUFF_LEN    (DISPLAY_WIDTH * LVGL_FLUSH_CHUNK_ROWS * 2)  // 11 KB each, x2
+#define LVGL_FRAME_BUFF_LEN  (DISPLAY_WIDTH * DISPLAY_HEIGHT * 2)         // 220 KB each, x2 (PSRAM)
+// QSPI pixel clock. 40 MHz is what Waveshare's V2 demo and the stock board run;
+// a full frame takes ~11 ms at this rate.
+#define LCD_QSPI_PCLK_HZ     (40 * 1000 * 1000)
+
+// UI cadence (see CLAUDE.md "UI performance rules"). The LVGL tick must be
+// fine-grained: at the old 50 ms tick every timer (touch read, refresh) was
+// quantized to 50 ms, which was most of the input lag.
+#define LVGL_TICK_PERIOD_MS     5
+#define LVGL_REFRESH_PERIOD_MS  10   // display refresh timer (renders only when dirty)
+#define LVGL_TOUCH_READ_MS      10   // 100 Hz touch polling
+#define LVGL_SCROLL_LIMIT       4    // px of drag before a list starts scrolling
+#define LVGL_SCROLL_THROW       18   // % slow-down per step after a flick
+#define LVGL_TASK_PRIORITY      3    // above anya_behavior (2) / battery (1), below audio_output (4)
+#define LVGL_TASK_CORE          1    // audio_input + AFE live on core 0
+#define LVGL_FLUSH_TASK_PRIORITY 4   // wakes on DMA completion; below the music tasks (6 / 7)
+#define LVGL_FLUSH_TASK_STACK   3072
 
 // Landscape logical resolution seen by the UI.
 #define CYBERDECK_UI_WIDTH      640
@@ -123,7 +145,7 @@
 #define MUSIC_TASK_STACK      12288  // PSRAM (decoder)
 #define MUSIC_WRITER_TASK_STACK 8192 // internal (ring -> I2S, may open the ES8311)
 #define MUSIC_TASK_CORE       1      // AudioInput is pinned to core 0
-#define MUSIC_DECODE_PRIORITY 6      // above LVGL (2) and the AFE task (3)
+#define MUSIC_DECODE_PRIORITY 6      // above LVGL (3), its flush task (4) and the AFE task (3)
 #define MUSIC_WRITER_PRIORITY 7      // below AudioInput (8)
 
 // ---------------------------------------------------------------- MicroSD (SDMMC 1-bit)

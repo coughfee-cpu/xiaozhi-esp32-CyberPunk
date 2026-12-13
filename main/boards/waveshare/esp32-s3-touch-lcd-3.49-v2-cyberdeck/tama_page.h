@@ -14,7 +14,9 @@
 //   [STAT][FEED][ WC ][ ! ][EXPL][ITEM][LOVE][CARE]   (400 x 32 icon bar)
 // The habitat is composited in software into a PSRAM RGB565 buffer at 8 FPS
 // (game logic stays in TamaGame's one-minute ticks; this is only animation).
-// Build() and Tick() run in the LVGL task with the display lock held.
+// Build() and Tick() run in the LVGL task with the display lock held. They never
+// read the SD card: /sdcard/tama/ art comes from TamaCache (PSRAM, loaded by a
+// background task after the card mounts).
 class TamaPage {
 public:
     static constexpr uint32_t kTickMs = 125;  // 8 FPS pixel-art animation
@@ -26,6 +28,13 @@ public:
     void SetChirp(std::function<void()> chirp) { chirp_ = std::move(chirp); }
     // Status-bar hint for the TAMA tab: the pet needs care (cheap, any task).
     static bool AlertActive();
+    // True while a sub-menu list is scrolling (drag or throw): the owner pauses
+    // the habitat timer then. `hook` runs (LVGL task) whenever it changes.
+    bool scrolling() const { return scrolling_; }
+    void SetScrollHook(std::function<void()> hook) { scroll_hook_ = std::move(hook); }
+    // Safety net for a missed LV_EVENT_SCROLL_END (e.g. the list was rebuilt
+    // mid-throw); cheap, called from the owner's UI tick while TAMA is shown.
+    void PollScroll();
 
 private:
     enum class Motion : uint8_t { kIdle, kWalk, kHop };
@@ -50,6 +59,8 @@ private:
     uint32_t PanelSignature() const;
 
     void LoadAssets();
+    void BuildFoodIcons();
+    void SetScrolling(bool scrolling);
     void UpdateRoaming();
     void Render();
     void ShowLog(const char* text, bool ok);
@@ -58,6 +69,7 @@ private:
     static void OnIconClicked(lv_event_t* e);
     static void OnRowClicked(lv_event_t* e);
     static void OnHabitatPressed(lv_event_t* e);
+    static void OnListScroll(lv_event_t* e);
     void SpawnHearts(int count);
 
     lv_obj_t* page_ = nullptr;
@@ -100,6 +112,9 @@ private:
     bool asset_accent_ = false;
     bool asset_sick_ = false;
     bool wear_from_sd_ = false;
+    bool cache_seen_ = false;        // TamaCache (SD art in PSRAM) was ready at the last load
+    bool scrolling_ = false;
+    std::function<void()> scroll_hook_;
 
     // Animation (render-side only)
     uint32_t ticks_ = 0;

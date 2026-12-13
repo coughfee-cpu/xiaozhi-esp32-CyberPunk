@@ -201,6 +201,12 @@ void BoxAudioCodec::SetOutputVolume(int volume) {
     AudioCodec::SetOutputVolume(volume);
 }
 
+void BoxAudioCodec::ApplyOutputVolume(int volume) {
+    if (esp_codec_dev_set_out_vol(output_dev_, volume) == ESP_CODEC_DEV_OK) {
+        output_volume_ = volume;
+    }
+}
+
 void BoxAudioCodec::EnableInput(bool enable) {
     std::lock_guard<std::mutex> lock(data_if_mutex_);
     if (enable == input_enabled_) {

@@ -8,9 +8,10 @@ board (`zh-CN`, custom wake words, threshold 30) and uploads `merged-binary.bin`
 the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 
 ### 0.1 Hardware reference (as implemented)
-- **Display:** `AXS15231B` QSPI panel, driven as `640 × 172` landscape (portrait panel,
-  software-rotated, LVGL FULL render). Touch is the same chip over I2C `0x3B`, read directly
-  (no `esp_lcd_touch`); the coordinate mapping follows Waveshare's V2 demo.
+- **Display:** `AXS15231B` QSPI panel (40 MHz), driven as `640 × 172` landscape (portrait
+  panel, software-rotated, LVGL FULL render, two PSRAM frame buffers + an `lcd_flush` task; see
+  rule 16). Touch is the same chip over I2C `0x3B`, read directly (no `esp_lcd_touch`) at
+  100 Hz; the coordinate mapping follows Waveshare's V2 demo.
 - **Audio:** `ES8311` speaker DAC + `ES7210` mics through `BoxAudioCodec` (duplex, TDM, device
   AEC reference channel on). Output 24 kHz mono. No PA enable pin (`AUDIO_CODEC_PA_PIN` NC).
   `CyberdeckAudioCodec` cold-resets the ES8311 (`REG00 = 0x1F`, ≥ 10 ms, `0x00`) before
@@ -29,8 +30,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   EXIO6 latch and shuts down (battery only; USB-C powers the board directly). Driven from
   press-down / press-up, not `OnClick`, whose window a deliberate press often outlasts.
   `GPIO0` `BOOT`.
-- **Memory:** 8 MB OPI PSRAM. Large buffers (cover art, visualizer, MP3 I/O) and the music /
-  decoder task stacks live in PSRAM.
+- **Memory:** 8 MB OPI PSRAM. Large buffers (the two 220 KB LVGL frames, cover art,
+  visualizer, MP3 I/O, the `TamaCache` SD art) and the music / decoder task stacks live in
+  PSRAM. Internal SRAM holds only the two 11 KB QSPI DMA chunk buffers for the display.
 
 ### 0.2 Solved gotchas — do NOT regress
 1. **No duplicate `self.screen.set_brightness`.** `McpServer::AddCommonTools()` already
@@ -138,6 +140,37 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Tap-to-pet: `TamaGame::PetTap()` (18 s happiness cooldown); the page always
       hops + shows a heart, and the chirp callback is set by `CyberdeckDisplay`
       (idle, no music / clip, DND off).
+16. **UI performance rules** (`config.h` "UI cadence"; host-tested flush, see PR #18):
+    - **LVGL tick 5 ms** (`LVGL_TICK_PERIOD_MS`, esp_lvgl_port `timer_period_ms`). The old
+      50 ms tick quantized every LVGL timer (touch reads, refresh) to 50 ms: that was most of
+      the input lag. Display refresh timer 10 ms, touch read timer 10 ms (100 Hz).
+    - Touch scroll physics: `scroll_limit 4`, `scroll_throw 18` on the touch indev.
+    - LVGL task: priority 3, pinned to core 1 (above `anya_behavior` 2 / `battery_poll` 1,
+      below `audio_output` 4 and the music tasks 6 / 7; `audio_input` + AFE are on core 0).
+    - **Flush pipeline:** FULL render into two 640 × 172 PSRAM frames (`lv_draw_buf_init`
+      with landscape shape: `lv_display_set_buffers()` would size them for the unrotated
+      172 × 640 panel). `FlushCallback` hands the frame to the `lcd_flush` task (core 1,
+      priority 4) and returns; `FlushWaitCallback` blocks on a semaphore (no busy-wait).
+      The task rotates + byte-swaps 32-row chunks straight into two internal DMA buffers
+      (ping-pong, a counting semaphore of 2 fed by `on_color_trans_done`). Never swap or
+      write LVGL's buffer in place.
+    - **Do not use DIRECT render mode:** LVGL 9.5 leaves stale scrollbar pixels there (a
+      host test showed it). The panel needs whole frames anyway (RAMWR at row 0, then RAMWRC).
+    - QSPI stays at 40 MHz (Waveshare's V2 demo / stock board value; ~11 ms per frame).
+    - **No flash or SD I/O in LVGL callbacks:**
+      - `CyberdeckSettings` setters only update memory; NVS is written 500 ms after the last
+        change, in one commit, on the esp_timer task (`FlushNow()` on PWR power-off and from
+        an `esp_register_shutdown_handler` before any `esp_restart()`). ANYA affection goes
+        through `SetAffection()` the same way.
+      - The volume slider updates its label at once, previews at most 15 Hz and applies the
+        ES8311 write on the main loop (`QueueVolume` → `BoxAudioCodec::ApplyOutputVolume`, no
+        NVS); release commits via `SetOutputVolume`.
+      - `TamaCache` loads all optional `/sdcard/tama/` art (pets, wearables, rooms, food)
+        into PSRAM in a background task after the SD mount; `TamaPage` only `memcpy`s from it
+        (procedural art until it is ready, then it swaps). `TamaPage::Build()` runs before
+        the SD card is mounted, so it must never read the card itself.
+    - The TAMA habitat timer is paused while a sub-menu list scrolls (`LV_EVENT_SCROLL_BEGIN`
+      → `SCROLL_END`, with `PollScroll()` as a safety net), via `UpdateTamaTimerLocked()`.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -187,6 +220,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - Follow-up: tap-to-pet (+1 HAP, 18 s cooldown), 10 meals + 10 snacks with pixel
     icons (`/sdcard/tama/food/`), a favourite meal + snack per character (bonus
     heart + big jump), chibi redesign of all 24 characters + eggs (save v2).
+- **UI performance pass (PR #18):** 5 ms LVGL tick, 100 Hz touch, tuned scroll physics,
+  double-buffered async panel flush, debounced NVS, off-thread volume, `TamaCache`, habitat
+  paused while lists scroll (§0.2 rule 16). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps

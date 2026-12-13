@@ -8,6 +8,7 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 
+#include "tama_cache.h"
 #include "tama_game.h"
 
 using namespace tama;
@@ -15,10 +16,6 @@ using namespace tama;
 namespace {
 
 constexpr const char* TAG = "TamaPage";
-
-#ifndef TAMA_SD_ROOT
-#define TAMA_SD_ROOT "/sdcard/tama"  // overridable for host tests
-#endif
 
 constexpr uint32_t kBg = 0x05060F;
 constexpr uint32_t kPanel = 0x0B0F1E;
@@ -90,32 +87,6 @@ intptr_t Pack(uint8_t action, int arg) {
     return static_cast<intptr_t>((static_cast<uint32_t>(action) << 16) | static_cast<uint16_t>(arg + 1));
 }
 
-// "TMA1" w h + RGB565 LE (see tama_art.h). Reads `w` x `h` into `dst`, or
-// splits a 2w x h sheet into dst / dst2 when dst2 is given.
-bool LoadBin(const char* path, uint16_t* dst, uint16_t* dst2, int w, int h) {
-    FILE* f = fopen(path, "rb");
-    if (f == nullptr) {
-        return false;
-    }
-    uint8_t hdr[8];
-    int sheet_w = dst2 != nullptr ? w * 2 : w;
-    bool ok = fread(hdr, 1, 8, f) == 8 && memcmp(hdr, "TMA1", 4) == 0 &&
-              (hdr[4] | (hdr[5] << 8)) == sheet_w && (hdr[6] | (hdr[7] << 8)) == h;
-    if (ok && dst2 == nullptr) {
-        ok = fread(dst, 2, static_cast<size_t>(w) * h, f) == static_cast<size_t>(w) * h;
-    } else if (ok) {
-        for (int y = 0; y < h && ok; y++) {
-            ok = fread(dst + y * w, 2, w, f) == static_cast<size_t>(w) &&
-                 fread(dst2 + y * w, 2, w, f) == static_cast<size_t>(w);
-        }
-    }
-    fclose(f);
-    if (!ok) {
-        ESP_LOGW(TAG, "Ignoring %s (not a %dx%d TMA1 image)", path, sheet_w, h);
-    }
-    return ok;
-}
-
 void Whiten(uint16_t* dst, const uint16_t* src, int n) {
     for (int i = 0; i < n; i++) {
         dst[i] = src[i] == art::kKey ? art::kKey : 0xFFFF;
@@ -160,42 +131,10 @@ void TamaPage::Build(lv_obj_t* page) {
     art::DrawSickIcon(sick_icon_);
     art::DrawHeartIcon(heart_icon_);
 
-    // Food icons: /sdcard/tama/food/ overrides, else the built-in art.
     constexpr size_t kFoodPx = static_cast<size_t>(art::kFoodSize) * art::kFoodSize;
     food_ = static_cast<uint16_t*>(heap_caps_calloc(kFoodPx * kFoodIcons, 2, MALLOC_CAP_SPIRAM));
-    if (food_ != nullptr) {
-        char path[64];
-        for (int i = 0; i < kFoodIcons; i++) {
-            uint16_t* dst = food_ + kFoodPx * i;
-            snprintf(path, sizeof(path), TAMA_SD_ROOT "/food/%s_%02d.bin", i < kFoods ? "meal" : "snack",
-                     (i < kFoods ? i : i - kFoods) + 1);
-            if (!LoadBin(path, dst, nullptr, art::kFoodSize, art::kFoodSize)) {
-                art::DrawFood(dst, i);
-            }
-        }
-        // LVGL has no colour key for RGB565: the menu rows get RGB565 + an A8
-        // plane instead, so the icons sit cleanly on any row colour.
-        constexpr size_t kUiBytes = kFoodPx * 3;
-        food_ui_ = static_cast<uint8_t*>(heap_caps_calloc(kUiBytes * kFoodIcons, 1, MALLOC_CAP_SPIRAM));
-        for (int i = 0; i < kFoodIcons && food_ui_ != nullptr; i++) {
-            const uint16_t* src = food_ + kFoodPx * i;
-            uint8_t* ui = food_ui_ + kUiBytes * i;
-            uint16_t* rgb = reinterpret_cast<uint16_t*>(ui);
-            uint8_t* alpha = ui + kFoodPx * 2;
-            for (size_t p = 0; p < kFoodPx; p++) {
-                rgb[p] = src[p] == art::kKey ? 0 : src[p];
-                alpha[p] = src[p] == art::kKey ? 0 : 0xFF;
-            }
-            lv_image_dsc_t& d = food_dsc_[i];
-            d.header.magic = LV_IMAGE_HEADER_MAGIC;
-            d.header.cf = LV_COLOR_FORMAT_RGB565A8;
-            d.header.w = art::kFoodSize;
-            d.header.h = art::kFoodSize;
-            d.header.stride = art::kFoodSize * 2;
-            d.data_size = kUiBytes;
-            d.data = ui;
-        }
-    }
+    food_ui_ = static_cast<uint8_t*>(heap_caps_calloc(kFoodPx * 3 * kFoodIcons, 1, MALLOC_CAP_SPIRAM));
+    BuildFoodIcons();
 
     const lv_font_t* font = lv_obj_get_style_text_font(page, LV_PART_MAIN);
     lv_font_glyph_dsc_t g;
@@ -265,8 +204,51 @@ void TamaPage::Build(lv_obj_t* page) {
     lv_obj_set_flex_flow(panel_list_, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scroll_dir(panel_list_, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(panel_list_, LV_SCROLLBAR_MODE_AUTO);
+    // Pause the habitat animation while the list scrolls (incl. the throw), so
+    // the frames go to the list. Game state is unaffected: it ticks in TamaGame.
+    lv_obj_add_event_cb(panel_list_, OnListScroll, LV_EVENT_SCROLL_BEGIN, this);
+    lv_obj_add_event_cb(panel_list_, OnListScroll, LV_EVENT_SCROLL_END, this);
 
     ShowScreen(Screen::kStatus);
+}
+
+// Food icons: the cached /sdcard/tama/food/ art, else the built-in drawing.
+// Called at Build() and once more when TamaCache becomes ready.
+void TamaPage::BuildFoodIcons() {
+    if (food_ == nullptr || food_ui_ == nullptr) {
+        return;
+    }
+    constexpr size_t kFoodPx = static_cast<size_t>(art::kFoodSize) * art::kFoodSize;
+    auto& cache = TamaCache::GetInstance();
+    for (int i = 0; i < kFoodIcons; i++) {
+        uint16_t* dst = food_ + kFoodPx * i;
+        if (const uint16_t* sd = cache.food(i); sd != nullptr) {
+            memcpy(dst, sd, kFoodPx * 2);
+        } else {
+            art::DrawFood(dst, i);
+        }
+    }
+    // LVGL has no colour key for RGB565: the menu rows get RGB565 + an A8
+    // plane instead, so the icons sit cleanly on any row colour.
+    constexpr size_t kUiBytes = kFoodPx * 3;
+    for (int i = 0; i < kFoodIcons; i++) {
+        const uint16_t* src = food_ + kFoodPx * i;
+        uint8_t* ui = food_ui_ + kUiBytes * i;
+        uint16_t* rgb = reinterpret_cast<uint16_t*>(ui);
+        uint8_t* alpha = ui + kFoodPx * 2;
+        for (size_t p = 0; p < kFoodPx; p++) {
+            rgb[p] = src[p] == art::kKey ? 0 : src[p];
+            alpha[p] = src[p] == art::kKey ? 0 : 0xFF;
+        }
+        lv_image_dsc_t& d = food_dsc_[i];
+        d.header.magic = LV_IMAGE_HEADER_MAGIC;
+        d.header.cf = LV_COLOR_FORMAT_RGB565A8;
+        d.header.w = art::kFoodSize;
+        d.header.h = art::kFoodSize;
+        d.header.stride = art::kFoodSize * 2;
+        d.data_size = kUiBytes;
+        d.data = ui;
+    }
 }
 
 void TamaPage::BuildIconBar(lv_obj_t* page) {
@@ -835,11 +817,23 @@ void TamaPage::ShowLog(const char* text, bool ok) {
 // ============================================================== animation
 
 void TamaPage::LoadAssets() {
-    char path[64];
+    auto& cache = TamaCache::GetInstance();
+    if (!cache_seen_ && cache.ready()) {
+        // The SD art finished loading: re-pick every asset from the cache.
+        cache_seen_ = true;
+        asset_species_ = -1;
+        asset_wear_ = -2;
+        asset_bg_ = -1;
+        BuildFoodIcons();
+        if (panel_list_ != nullptr) {
+            lv_obj_invalidate(panel_list_);
+        }
+    }
     const bool choosing = st_.choosing_egg != 0;
     int species = choosing ? -2 : st_.egg * kLocalSpecies + st_.local;
     bool sick = st_.sick != 0;
     bool accent = st_.has_accent != 0;
+    constexpr size_t kSprBytes = static_cast<size_t>(art::kSprite) * art::kSprite * 2;
     if (species != asset_species_ || sick != asset_sick_ || accent != asset_accent_) {
         if (choosing) {
             // Both eggs side by side: Neon in pet_[0..1], Chrome in wear_ / scratch_.
@@ -848,8 +842,12 @@ void TamaPage::LoadAssets() {
             art::DrawPet(wear_, 1, 0, 0, false, false, 0);
             art::DrawPet(scratch_, 1, 0, 1, false, false, 0);
         } else {
-            snprintf(path, sizeof(path), TAMA_SD_ROOT "/pet/pet_%d_%02d.bin", st_.egg, st_.local);
-            if (sick || !LoadBin(path, pet_[0], pet_[1], art::kSprite, art::kSprite)) {
+            const uint16_t* f0 = sick ? nullptr : cache.pet(st_.egg, st_.local, 0);
+            const uint16_t* f1 = sick ? nullptr : cache.pet(st_.egg, st_.local, 1);
+            if (f0 != nullptr && f1 != nullptr) {
+                memcpy(pet_[0], f0, kSprBytes);
+                memcpy(pet_[1], f1, kSprBytes);
+            } else {
                 for (int f = 0; f < 2; f++) {
                     art::DrawPet(pet_[f], st_.egg, st_.local, f, sick, accent, st_.accent);
                 }
@@ -866,9 +864,11 @@ void TamaPage::LoadAssets() {
     int wear = choosing ? -1 : st_.wear_equipped;
     if (wear != asset_wear_ && !choosing) {
         if (wear >= 0) {
-            snprintf(path, sizeof(path), TAMA_SD_ROOT "/wear/wear_%02d.bin", wear + 1);
-            wear_from_sd_ = LoadBin(path, wear_, nullptr, art::kSprite, art::kSprite);
-            if (!wear_from_sd_) {
+            const uint16_t* sd = cache.wear(wear);
+            wear_from_sd_ = sd != nullptr;
+            if (wear_from_sd_) {
+                memcpy(wear_, sd, kSprBytes);
+            } else {
                 art::DrawWear(wear_, wear, art::PetAnchor(st_.egg, st_.local));
             }
         }
@@ -876,11 +876,36 @@ void TamaPage::LoadAssets() {
     }
     int bg = st_.bg_equipped;
     if (bg != asset_bg_) {
-        snprintf(path, sizeof(path), TAMA_SD_ROOT "/bg/bg_%02d.bin", bg + 1);
-        if (!LoadBin(path, room_, nullptr, kHabW, kHabH)) {
+        if (const uint16_t* sd = cache.background(bg); sd != nullptr) {
+            memcpy(room_, sd, static_cast<size_t>(kHabW) * kHabH * 2);
+        } else {
             art::DrawBackground(room_, kHabW, kHabH, bg);
         }
         asset_bg_ = bg;
+    }
+}
+
+void TamaPage::OnListScroll(lv_event_t* e) {
+    auto self = static_cast<TamaPage*>(lv_event_get_user_data(e));
+    if (self == nullptr) {
+        return;
+    }
+    self->SetScrolling(lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN);
+}
+
+void TamaPage::PollScroll() {
+    if (scrolling_ && (panel_list_ == nullptr || !lv_obj_is_scrolling(panel_list_))) {
+        SetScrolling(false);
+    }
+}
+
+void TamaPage::SetScrolling(bool scrolling) {
+    if (scrolling_ == scrolling) {
+        return;
+    }
+    scrolling_ = scrolling;
+    if (scroll_hook_) {
+        scroll_hook_();
     }
 }
 

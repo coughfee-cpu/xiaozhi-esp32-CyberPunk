@@ -2,7 +2,12 @@
 
 #include <algorithm>
 
+#include <esp_log.h>
+#include <esp_system.h>
+
 #include "settings.h"
+
+#define TAG "CyberdeckSettings"
 
 namespace {
 constexpr const char* kKeyTimeout = "timeout_s";
@@ -13,6 +18,7 @@ constexpr const char* kKeyBt = "bt_on";
 constexpr const char* kKeyDnd = "dnd";
 constexpr const char* kKeyMp3Repeat = "mp3_repeat";
 constexpr const char* kKeyMp3Viz = "mp3_viz";
+constexpr const char* kKeyAffection = "affection";
 
 int32_t NormalizeTimeout(int32_t seconds) {
     for (int32_t choice : CyberdeckSettings::kTimeoutChoices) {
@@ -45,47 +51,99 @@ CyberdeckConfig CyberdeckSettings::Get() {
 void CyberdeckSettings::SetScreenTimeout(int32_t seconds) {
     std::lock_guard<std::mutex> lock(mutex_);
     cfg_.screen_timeout_s = NormalizeTimeout(seconds);
-    Settings(kNamespace, true).SetInt(kKeyTimeout, cfg_.screen_timeout_s);
+    MarkDirtyLocked(kDirtyTimeout);
 }
 
 void CyberdeckSettings::SetBrightness(int32_t percent) {
     std::lock_guard<std::mutex> lock(mutex_);
     cfg_.brightness = std::clamp<int32_t>(percent, 10, 100);
-    Settings(kNamespace, true).SetInt(kKeyBrightness, cfg_.brightness);
+    MarkDirtyLocked(kDirtyBrightness);
 }
 
 void CyberdeckSettings::SetVolume(int32_t percent) {
     std::lock_guard<std::mutex> lock(mutex_);
     cfg_.volume = std::clamp<int32_t>(percent, 0, 100);
-    Settings(kNamespace, true).SetInt(kKeyVolume, cfg_.volume);
+    MarkDirtyLocked(kDirtyVolume);
 }
 
 void CyberdeckSettings::SetWifiEnabled(bool enabled) {
     std::lock_guard<std::mutex> lock(mutex_);
     cfg_.wifi_enabled = enabled;
-    Settings(kNamespace, true).SetBool(kKeyWifi, enabled);
+    MarkDirtyLocked(kDirtyWifi);
 }
 
 void CyberdeckSettings::SetBtEnabled(bool enabled) {
     std::lock_guard<std::mutex> lock(mutex_);
     cfg_.bt_enabled = enabled;
-    Settings(kNamespace, true).SetBool(kKeyBt, enabled);
+    MarkDirtyLocked(kDirtyBt);
 }
 
 void CyberdeckSettings::SetDnd(bool enabled) {
     std::lock_guard<std::mutex> lock(mutex_);
     cfg_.dnd = enabled;
-    Settings(kNamespace, true).SetBool(kKeyDnd, enabled);
+    MarkDirtyLocked(kDirtyDnd);
 }
 
 void CyberdeckSettings::SetMp3Repeat(int32_t mode) {
     std::lock_guard<std::mutex> lock(mutex_);
     cfg_.mp3_repeat = std::clamp<int32_t>(mode, 0, 2);
-    Settings(kNamespace, true).SetInt(kKeyMp3Repeat, cfg_.mp3_repeat);
+    MarkDirtyLocked(kDirtyMp3Repeat);
 }
 
 void CyberdeckSettings::SetMp3Viz(int32_t mode) {
     std::lock_guard<std::mutex> lock(mutex_);
     cfg_.mp3_viz = std::clamp<int32_t>(mode, 0, 2);
-    Settings(kNamespace, true).SetInt(kKeyMp3Viz, cfg_.mp3_viz);
+    MarkDirtyLocked(kDirtyMp3Viz);
+}
+
+void CyberdeckSettings::SetAffection(int32_t value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    affection_ = std::clamp<int32_t>(value, 0, 100);
+    MarkDirtyLocked(kDirtyAffection);
+}
+
+void CyberdeckSettings::MarkDirtyLocked(uint32_t bits) {
+    dirty_ |= bits;
+    if (save_timer_ == nullptr) {
+        esp_timer_create_args_t args = {};
+        args.callback = OnSaveTimer;
+        args.arg = this;
+        args.dispatch_method = ESP_TIMER_TASK;
+        args.name = "cfg_save";
+        if (esp_timer_create(&args, &save_timer_) != ESP_OK) {
+            save_timer_ = nullptr;
+            ESP_LOGW(TAG, "No save timer: settings are written on the next change");
+            return;
+        }
+        // esp_restart() (OTA, Wi-Fi setup, reboot tool) must not drop a pending write.
+        esp_register_shutdown_handler([]() { CyberdeckSettings::GetInstance().FlushNow(); });
+    }
+    // Restart the debounce: a drag or a run of taps ends in one write.
+    esp_timer_stop(save_timer_);  // ESP_ERR_INVALID_STATE when idle: fine
+    esp_timer_start_once(save_timer_, static_cast<uint64_t>(kSaveDebounceMs) * 1000);
+}
+
+void CyberdeckSettings::OnSaveTimer(void* arg) {
+    static_cast<CyberdeckSettings*>(arg)->FlushNow();
+}
+
+void CyberdeckSettings::FlushNow() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (dirty_ == 0) {
+        return;
+    }
+    if (save_timer_ != nullptr) {
+        esp_timer_stop(save_timer_);
+    }
+    Settings settings(kNamespace, true);  // one nvs_commit for every key below
+    if (dirty_ & kDirtyTimeout) settings.SetInt(kKeyTimeout, cfg_.screen_timeout_s);
+    if (dirty_ & kDirtyBrightness) settings.SetInt(kKeyBrightness, cfg_.brightness);
+    if (dirty_ & kDirtyVolume) settings.SetInt(kKeyVolume, cfg_.volume);
+    if (dirty_ & kDirtyWifi) settings.SetBool(kKeyWifi, cfg_.wifi_enabled);
+    if (dirty_ & kDirtyBt) settings.SetBool(kKeyBt, cfg_.bt_enabled);
+    if (dirty_ & kDirtyDnd) settings.SetBool(kKeyDnd, cfg_.dnd);
+    if (dirty_ & kDirtyMp3Repeat) settings.SetInt(kKeyMp3Repeat, cfg_.mp3_repeat);
+    if (dirty_ & kDirtyMp3Viz) settings.SetInt(kKeyMp3Viz, cfg_.mp3_viz);
+    if (dirty_ & kDirtyAffection) settings.SetInt(kKeyAffection, affection_);
+    dirty_ = 0;
 }

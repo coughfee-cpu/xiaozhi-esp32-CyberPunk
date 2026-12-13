@@ -1,21 +1,25 @@
 #include "cyberdeck_display.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
 #include <esp_heap_caps.h>
+#include <esp_lcd_panel_ops.h>
 #include <esp_log.h>
 #include <esp_lvgl_port.h>
 #include <esp_random.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <freertos/task.h>
 
 #include "anya_behavior.h"
 #include "application.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
+#include "codecs/box_audio_codec.h"
 #include "cyberdeck_backlight.h"
 #include "battery_monitor.h"
 #include "board.h"
@@ -40,6 +44,7 @@ constexpr uint32_t kColorDim = 0x5A6A8A;
 constexpr uint32_t kColorRed = 0xFF3B3B;
 constexpr uint32_t kColorGreen = 0x39FF14;
 constexpr uint32_t kMp3TickMs = 66;  // MP3 page + visualizer: 15 FPS
+constexpr int64_t kVolumePreviewUs = 66 * 1000;  // live volume while dragging: <= 15 Hz
 
 constexpr int kTabWidth = 58;
 constexpr int kTouchMin = 44;  // minimum touch hitbox
@@ -48,9 +53,65 @@ const char* const kTabNames[CyberdeckDisplay::kTabCount] = {"ANYA", "TAMA", "RPG
 const char* const kTimeoutNames[4] = {"15s", "30s", "60s", "NEVER"};
 
 // Panel flush state (one panel per board)
-SemaphoreHandle_t g_trans_done_sem = nullptr;
-uint16_t* g_trans_buf = nullptr;
-uint16_t* g_rotate_buf = nullptr;
+constexpr int kFlushRows = LVGL_FLUSH_CHUNK_ROWS;
+constexpr int kFlushChunks = DISPLAY_HEIGHT / kFlushRows;  // 20
+static_assert(DISPLAY_HEIGHT % kFlushRows == 0, "chunks must tile the panel");
+static_assert(DISPLAY_LANDSCAPE_ROTATION == LV_DISPLAY_ROTATION_90,
+              "RotateChunk() implements the 90 degree landscape mapping only");
+SemaphoreHandle_t g_chunk_free_sem = nullptr;  // counting: free DMA buffers (2)
+SemaphoreHandle_t g_frame_done_sem = nullptr;  // flush task -> LVGL wait callback
+uint16_t* g_dma_buf[2] = {};                   // internal, DMA-capable
+TaskHandle_t g_flush_task = nullptr;
+std::atomic<const uint16_t*> g_flush_frame{nullptr};
+esp_lcd_panel_handle_t g_flush_panel = nullptr;
+
+// Panel rows [y0, y0 + kFlushRows) of the native 172 x 640 portrait panel from
+// the 640 x 172 landscape frame, byte-swapped for the panel. LVGL's 90 degree
+// rotation maps logical (x, y) to panel (y, 639 - x), so these rows are logical
+// columns [640 - y0 - kFlushRows, 640 - y0). The inner loop reads 32
+// consecutive pixels (one 64-byte PSRAM cache line) per logical row.
+void RotateChunk(const uint16_t* frame, uint16_t* dst, int y0) {
+    const int x0 = CYBERDECK_UI_WIDTH - y0 - kFlushRows;
+    for (int y = 0; y < CYBERDECK_UI_HEIGHT; y++) {
+        const uint16_t* src = frame + y * CYBERDECK_UI_WIDTH + x0;
+        uint16_t* out = dst + (kFlushRows - 1) * DISPLAY_WIDTH + y;
+        for (int k = 0; k < kFlushRows; k++) {
+            uint16_t v = src[k];
+            *out = static_cast<uint16_t>((v >> 8) | (v << 8));
+            out -= DISPLAY_WIDTH;
+        }
+    }
+}
+
+// Sends one whole frame. Never writes to `frame`: it is LVGL's draw buffer.
+void SendFrame(const uint16_t* frame) {
+    for (int i = 0; i < kFlushChunks; i++) {
+        xSemaphoreTake(g_chunk_free_sem, portMAX_DELAY);
+        uint16_t* dst = g_dma_buf[i & 1];
+        const int y0 = i * kFlushRows;
+        RotateChunk(frame, dst, y0);
+        if (esp_lcd_panel_draw_bitmap(g_flush_panel, 0, y0, DISPLAY_WIDTH, y0 + kFlushRows, dst) !=
+            ESP_OK) {
+            xSemaphoreGive(g_chunk_free_sem);  // no completion callback will come
+        }
+    }
+    // Both buffers back = both transfers done.
+    xSemaphoreTake(g_chunk_free_sem, portMAX_DELAY);
+    xSemaphoreTake(g_chunk_free_sem, portMAX_DELAY);
+    xSemaphoreGive(g_chunk_free_sem);
+    xSemaphoreGive(g_chunk_free_sem);
+}
+
+void FlushTask(void*) {
+    while (true) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const uint16_t* frame = g_flush_frame.load(std::memory_order_acquire);
+        if (frame != nullptr) {
+            SendFrame(frame);
+        }
+        xSemaphoreGive(g_frame_done_sem);
+    }
+}
 
 // 9 x 8 heart particle (ARGB8888)
 constexpr int kHeartW = 9;
@@ -154,48 +215,37 @@ void StyleSwitch(lv_obj_t* sw) {
 bool CyberdeckDisplay::FlushReadyCallback(esp_lcd_panel_io_handle_t panel_io,
                                           esp_lcd_panel_io_event_data_t* edata, void* user_ctx) {
     BaseType_t woken = pdFALSE;
-    if (g_trans_done_sem != nullptr) {
-        xSemaphoreGiveFromISR(g_trans_done_sem, &woken);
+    if (g_chunk_free_sem != nullptr) {
+        xSemaphoreGiveFromISR(g_chunk_free_sem, &woken);
     }
     return woken == pdTRUE;
 }
 
+// FULL render mode (the panel takes whole frames only). With two frame buffers
+// the flush task sends this frame while LVGL renders the next one into the other
+// buffer; FlushWaitCallback() blocks (instead of LVGL's busy-wait) until it is
+// done. DIRECT mode was tried and rejected: LVGL 9.5 leaves stale scrollbar
+// pixels there (it does not always invalidate them), i.e. trails on lists.
 void CyberdeckDisplay::FlushCallback(lv_display_t* drv, const lv_area_t* area, uint8_t* color_map) {
-    auto panel = static_cast<esp_lcd_panel_handle_t>(lv_display_get_user_data(drv));
-    if (panel == nullptr || g_trans_buf == nullptr || g_trans_done_sem == nullptr) {
+    (void)area;
+    if (g_flush_panel == nullptr || g_dma_buf[0] == nullptr || g_dma_buf[1] == nullptr ||
+        !lv_display_flush_is_last(drv)) {
         lv_display_flush_ready(drv);
         return;
     }
-    lv_draw_sw_rgb565_swap(color_map, lv_area_get_width(area) * lv_area_get_height(area));
-
-    // Full-frame render mode: rotate the 640 x 172 frame into the 172 x 640 panel.
-    uint16_t* map = reinterpret_cast<uint16_t*>(color_map);
-    lv_display_rotation_t rotation = lv_display_get_rotation(drv);
-    if (rotation != LV_DISPLAY_ROTATION_0 && g_rotate_buf != nullptr) {
-        lv_color_format_t cf = lv_display_get_color_format(drv);
-        lv_area_t rotated = *area;
-        lv_display_rotate_area(drv, &rotated);
-        uint32_t src_stride = lv_draw_buf_width_to_stride(lv_area_get_width(area), cf);
-        uint32_t dst_stride = lv_draw_buf_width_to_stride(lv_area_get_width(&rotated), cf);
-        lv_draw_sw_rotate(color_map, g_rotate_buf, lv_area_get_width(area),
-                          lv_area_get_height(area), src_stride, dst_stride, rotation, cf);
-        map = g_rotate_buf;
+    const uint16_t* frame = reinterpret_cast<const uint16_t*>(color_map);
+    if (g_flush_task != nullptr && lv_display_is_double_buffered(drv)) {
+        g_flush_frame.store(frame, std::memory_order_release);
+        xTaskNotifyGive(g_flush_task);  // flush_ready comes via FlushWaitCallback
+        return;
     }
-
-    constexpr int kChunks = LVGL_SPIRAM_BUFF_LEN / LVGL_DMA_BUFF_LEN;
-    constexpr int kRowsPerChunk = DISPLAY_HEIGHT / kChunks;
-    constexpr int kPixelsPerChunk = LVGL_DMA_BUFF_LEN / 2;
-    int y1 = 0;
-    xSemaphoreGive(g_trans_done_sem);
-    for (int i = 0; i < kChunks; i++) {
-        xSemaphoreTake(g_trans_done_sem, portMAX_DELAY);
-        memcpy(g_trans_buf, map, LVGL_DMA_BUFF_LEN);
-        esp_lcd_panel_draw_bitmap(panel, 0, y1, DISPLAY_WIDTH, y1 + kRowsPerChunk, g_trans_buf);
-        y1 += kRowsPerChunk;
-        map += kPixelsPerChunk;
-    }
-    xSemaphoreTake(g_trans_done_sem, portMAX_DELAY);
+    SendFrame(frame);  // single buffer: LVGL must not draw until the frame is out
     lv_display_flush_ready(drv);
+}
+
+void CyberdeckDisplay::FlushWaitCallback(lv_display_t* drv) {
+    (void)drv;
+    xSemaphoreTake(g_frame_done_sem, portMAX_DELAY);
 }
 
 // ============================================================== construction
@@ -209,24 +259,42 @@ CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
       hooks_(std::move(hooks)) {
     lv_init();
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
-    port_cfg.task_priority = 2;
-    port_cfg.timer_period_ms = 50;
+    port_cfg.task_priority = LVGL_TASK_PRIORITY;
+    port_cfg.task_affinity = LVGL_TASK_CORE;
+    port_cfg.timer_period_ms = LVGL_TICK_PERIOD_MS;
     port_cfg.task_stack = LVGL_PORT_TASK_STACK;
     lvgl_port_init(&port_cfg);
 
-    g_trans_done_sem = xSemaphoreCreateBinary();
-    g_trans_buf = static_cast<uint16_t*>(heap_caps_malloc(LVGL_DMA_BUFF_LEN, MALLOC_CAP_DMA));
-    const size_t frame_bytes = DISPLAY_WIDTH * DISPLAY_HEIGHT * sizeof(uint16_t);
-    g_rotate_buf = static_cast<uint16_t*>(heap_caps_malloc(frame_bytes, MALLOC_CAP_SPIRAM));
-    auto* frame = heap_caps_aligned_alloc(64, frame_bytes, MALLOC_CAP_SPIRAM);
-    if (g_trans_done_sem == nullptr || g_trans_buf == nullptr || g_rotate_buf == nullptr ||
-        frame == nullptr) {
+    g_flush_panel = panel_;
+    g_chunk_free_sem = xSemaphoreCreateCounting(2, 2);
+    g_frame_done_sem = xSemaphoreCreateBinary();
+    for (auto& buf : g_dma_buf) {
+        buf = static_cast<uint16_t*>(
+            heap_caps_malloc(LVGL_DMA_BUFF_LEN, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+    }
+    auto* frame1 = heap_caps_aligned_alloc(64, LVGL_FRAME_BUFF_LEN, MALLOC_CAP_SPIRAM);
+    auto* frame2 = heap_caps_aligned_alloc(64, LVGL_FRAME_BUFF_LEN, MALLOC_CAP_SPIRAM);
+    if (g_chunk_free_sem == nullptr || g_frame_done_sem == nullptr || g_dma_buf[0] == nullptr ||
+        g_dma_buf[1] == nullptr || frame1 == nullptr) {
         ESP_LOGE(TAG, "Failed to allocate display buffers");
+        g_flush_panel = nullptr;
         return;
     }
     if (panel_ == nullptr) {
         ESP_LOGE(TAG, "No LCD panel: display disabled");
         return;
+    }
+    if (frame2 != nullptr &&
+        xTaskCreatePinnedToCore(FlushTask, "lcd_flush", LVGL_FLUSH_TASK_STACK, nullptr,
+                                LVGL_FLUSH_TASK_PRIORITY, &g_flush_task, LVGL_TASK_CORE) != pdPASS) {
+        g_flush_task = nullptr;
+    }
+    if (g_flush_task == nullptr && frame2 != nullptr) {
+        heap_caps_free(frame2);  // no async flush: one buffer, synchronous sends
+        frame2 = nullptr;
+    }
+    if (frame2 == nullptr) {
+        ESP_LOGW(TAG, "Single frame buffer: synchronous panel flush");
     }
 
     lvgl_port_lock(0);
@@ -237,9 +305,22 @@ CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
         return;
     }
     lv_display_set_flush_cb(display_, FlushCallback);
-    lv_display_set_buffers(display_, frame, nullptr, frame_bytes, LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_wait_cb(display_, FlushWaitCallback);
     lv_display_set_user_data(display_, panel_);
     lv_display_set_rotation(display_, DISPLAY_LANDSCAPE_ROTATION);
+    // Landscape-shaped draw buffers (lv_display_set_buffers() would size them
+    // for the unrotated 172 x 640 panel).
+    lv_draw_buf_init(&draw_bufs_[0], CYBERDECK_UI_WIDTH, CYBERDECK_UI_HEIGHT, LV_COLOR_FORMAT_RGB565,
+                     CYBERDECK_UI_WIDTH * 2, frame1, LVGL_FRAME_BUFF_LEN);
+    if (frame2 != nullptr) {
+        lv_draw_buf_init(&draw_bufs_[1], CYBERDECK_UI_WIDTH, CYBERDECK_UI_HEIGHT,
+                         LV_COLOR_FORMAT_RGB565, CYBERDECK_UI_WIDTH * 2, frame2, LVGL_FRAME_BUFF_LEN);
+    }
+    lv_display_set_draw_buffers(display_, &draw_bufs_[0], frame2 != nullptr ? &draw_bufs_[1] : nullptr);
+    lv_display_set_render_mode(display_, LV_DISPLAY_RENDER_MODE_FULL);
+    if (lv_timer_t* refr = lv_display_get_refr_timer(display_); refr != nullptr) {
+        lv_timer_set_period(refr, LVGL_REFRESH_PERIOD_MS);
+    }
     lvgl_port_unlock();
 
     esp_lcd_panel_io_callbacks_t cbs = {};
@@ -307,6 +388,7 @@ void CyberdeckDisplay::SetupUI() {
     }
     BuildAnyaPage(pages_[kTabAnya]);
     tama_page_.Build(pages_[kTabTama]);
+    tama_page_.SetScrollHook([this]() { UpdateTamaTimerLocked(); });
     tama_page_.SetChirp([]() {
         // Only when the speaker is free: idle, no music or SD clip, DND off.
         auto& app = Application::GetInstance();
@@ -666,15 +748,26 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
     UpdateMp3TimerLocked();
 }
 
-void CyberdeckDisplay::UpdateMp3TimerLocked() {
-    if (tama_timer_ != nullptr) {
-        if (!asleep_ && active_tab_ == kTabTama) {
-            lv_timer_resume(tama_timer_);
-            lv_timer_ready(tama_timer_);
-        } else {
-            lv_timer_pause(tama_timer_);
-        }
+void CyberdeckDisplay::UpdateTamaTimerLocked() {
+    if (tama_timer_ == nullptr) {
+        return;
     }
+    // Also paused while a TAMA sub-menu list scrolls: the frames go to the list.
+    bool run = !asleep_ && active_tab_ == kTabTama && !tama_page_.scrolling();
+    if (run == tama_timer_running_) {
+        return;
+    }
+    tama_timer_running_ = run;
+    if (run) {
+        lv_timer_resume(tama_timer_);
+        lv_timer_ready(tama_timer_);
+    } else {
+        lv_timer_pause(tama_timer_);
+    }
+}
+
+void CyberdeckDisplay::UpdateMp3TimerLocked() {
+    UpdateTamaTimerLocked();
     if (mp3_timer_ == nullptr) {
         return;
     }
@@ -1065,6 +1158,9 @@ void CyberdeckDisplay::OnUiTick() {
     if (ui_ticks_ % 10 == 0) {
         UpdateTempAndSteps();  // 1 s: the values change every 2 s at most
     }
+    if (active_tab_ == kTabTama) {
+        tama_page_.PollScroll();  // resumes the habitat if a SCROLL_END was missed
+    }
     // The TAMA tab label blinks red while the pet needs care (seen from any tab).
     if (ui_ticks_ % 5 == 0 && tab_buttons_[kTabTama] != nullptr) {
         bool blink = TamaPage::AlertActive() && (ui_ticks_ / 5) % 2 == 0;
@@ -1440,15 +1536,45 @@ void CyberdeckDisplay::OnVolumeEvent(lv_event_t* e) {
     if (code == LV_EVENT_VALUE_CHANGED) {
         char buf[24];
         snprintf(buf, sizeof(buf), "VOL %ld%%", static_cast<long>(value));
-        lv_label_set_text(self->volume_label_, buf);
-    } else if (code == LV_EVENT_RELEASED) {
-        // ES8311 master volume: TTS, offline clips, RPG SFX and MP3 all share it.
-        auto codec = Board::GetInstance().GetAudioCodec();
-        if (codec != nullptr) {
-            codec->SetOutputVolume(value);
+        lv_label_set_text(self->volume_label_, buf);  // the label follows at once
+        // Live preview, at most 15 Hz (the ES8311 is an I2C write).
+        int64_t now = esp_timer_get_time();
+        if (now - self->last_volume_preview_us_ >= kVolumePreviewUs) {
+            self->last_volume_preview_us_ = now;
+            self->QueueVolume(value, false);
         }
-        CyberdeckSettings::GetInstance().SetVolume(value);
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        // ES8311 master volume: TTS, offline clips, RPG SFX and MP3 all share it.
+        self->QueueVolume(value, true);
+        CyberdeckSettings::GetInstance().SetVolume(value);  // debounced NVS write
     }
+}
+
+// The ES8311 write (I2C) and the codec's own NVS save run on the main loop, never
+// in the LVGL task. A burst of requests coalesces into one write of the newest value.
+void CyberdeckDisplay::QueueVolume(int value, bool commit) {
+    pending_volume_.store(value);
+    if (commit) {
+        pending_volume_commit_.store(true);
+    }
+    if (volume_apply_queued_.exchange(true)) {
+        return;  // the queued task will pick the newest value up
+    }
+    Application::GetInstance().Schedule([this]() {
+        volume_apply_queued_.store(false);
+        int v = pending_volume_.load();
+        bool save = pending_volume_commit_.exchange(false);
+        // This board's codec is CyberdeckAudioCodec, a BoxAudioCodec.
+        auto codec = static_cast<BoxAudioCodec*>(Board::GetInstance().GetAudioCodec());
+        if (codec == nullptr) {
+            return;
+        }
+        if (save) {
+            codec->SetOutputVolume(v);  // also saves "audio/output_volume"
+        } else {
+            codec->ApplyOutputVolume(v);
+        }
+    });
 }
 
 void CyberdeckDisplay::OnTimeoutClicked(lv_event_t* e) {

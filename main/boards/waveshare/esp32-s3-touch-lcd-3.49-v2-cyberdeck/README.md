@@ -103,6 +103,19 @@ ES7210 reference channel. The Cyberdeck differences are:
   when the pet needs care.
 - `[ RPG ]`: placeholder for Phase 4.
 
+### Responsiveness
+
+- Touch is read at 100 Hz and LVGL runs on a 5 ms tick, so taps register on the next
+  frame. Lists start scrolling after 4 px of drag and glide after a flick.
+- The screen is drawn into two frame buffers: one frame is sent to the panel by a
+  separate task while the next one is drawn.
+- Settings are written to flash 500 ms after your last change (all at once), never
+  inside a tap or drag. The volume label follows your finger; the speaker volume
+  follows up to 15 times a second.
+- TAMA art from the SD card is loaded into PSRAM in the background after boot, so
+  opening menus or equipping items never waits for the card. The habitat animation
+  pauses while you scroll a list.
+
 ## Virtual pet (`[ TAMA ]`)
 
 - **Layout:** a 400 × 116 habitat (room, roaming pet with its wearable, poop,
