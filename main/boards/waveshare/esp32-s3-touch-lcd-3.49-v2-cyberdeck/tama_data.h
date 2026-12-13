@@ -37,10 +37,12 @@ enum class Shape : uint8_t {
     kSphere,     // floating orb
     kApe,        // big gorilla bot
     kMantis,     // insectoid
+    kWorm,       // segmented caterpillar
+    kCrt,        // retro CRT monitor buddy
 };
 
 // Feature bits layered on the shape.
-enum Feature : uint16_t {
+enum Feature : uint32_t {
     kFeatCatEars = 1 << 0,
     kFeatFoxEars = 1 << 1,
     kFeatHorns = 1 << 2,
@@ -55,12 +57,15 @@ enum Feature : uint16_t {
     kFeatDrip = 1 << 11,     // slime drips
     kFeatRust = 1 << 12,     // rust patches
     kFeatPattern = 1 << 13,  // spots (bio) / bands (chrome) on eggs
+    kFeatFloppyEars = 1 << 14,
+    kFeatBearEars = 1 << 15,
+    kFeatHeadset = 1 << 16,
 };
 
 struct SpeciesInfo {
     const char* name;
     Shape shape;
-    uint16_t features;
+    uint32_t features;
     uint32_t body;    // 0xRRGGBB
     uint32_t accent;
     uint32_t eye;
@@ -70,32 +75,32 @@ struct SpeciesInfo {
 inline constexpr SpeciesInfo kSpecies[kSpeciesTotal] = {
     // ---- Neon Bio-Egg
     {"Neon Bio-Egg", Shape::kEgg, kFeatPattern, 0x39FF88, 0xFF2E97, 0x101020},
-    {"Bit-Slime", Shape::kBlob, kFeatDrip, 0x39FF88, 0x00F0FF, 0x101020},
-    {"Volt-Kit", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatBolt, 0xFFD23F, 0x00F0FF, 0x101020},
-    {"Byte-Pug", Shape::kQuad, kFeatCatEars | kFeatTail, 0xC08850, 0xFF2E97, 0x101020},
-    {"Static-Grub", Shape::kBlob, kFeatAntenna | kFeatDrip, 0x8A7BFF, 0x39FF88, 0xFFFFFF},
-    {"Kitsune-Prime", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatMane, 0xFF7A1C, 0xFFF0C0, 0x00F0FF},
-    {"Neko-Runner", Shape::kQuad, kFeatCatEars | kFeatTail | kFeatVisor, 0x2E3A6E, 0xFF2E97, 0x00F0FF},
-    {"Oni-Striker", Shape::kKnight, kFeatHorns | kFeatSpikes, 0xD0303A, 0xFFD23F, 0xFFFFFF},
-    {"Raijin-Wolf", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatBolt | kFeatMane, 0x5AA8FF, 0xFFD23F, 0xFFFFFF},
-    {"Cyber-Tengu", Shape::kBird, kFeatWings | kFeatBeak | kFeatVisor, 0x2A2A40, 0xFF3B3B, 0xFFD23F},
-    {"Plasma-Lynx", Shape::kQuad, kFeatCatEars | kFeatTail | kFeatSpikes, 0xC040FF, 0x39FF88, 0xFFFFFF},
-    {"Viper-Byte", Shape::kSerpent, kFeatHorns, 0x20C060, 0xFF2E97, 0xFFD23F},
-    {"Sludge-Byte", Shape::kBlob, kFeatDrip | kFeatSpikes, 0x6A7A20, 0xC040FF, 0xFF3B3B},
+    {"Bit-Slime", Shape::kBlob, 0, 0x5CFFA8, 0x00F5FF, 0x0D0A1A},
+    {"Volt-Kit", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatBolt, 0xFFC23F, 0x00F5FF, 0x0D0A1A},
+    {"Byte-Pug", Shape::kQuad, kFeatFloppyEars | kFeatTail | kFeatHeadset, 0xE0A060, 0xFF2E97, 0x0D0A1A},
+    {"Static-Grub", Shape::kWorm, kFeatAntenna, 0x9A8BFF, 0x39FF14, 0x0D0A1A},
+    {"Kitsune-Prime", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatMane, 0xFF7A1C, 0xFFF0C0, 0x00F5FF},
+    {"Neko-Runner", Shape::kQuad, kFeatCatEars | kFeatTail | kFeatVisor, 0x3A4A8E, 0xFF2E97, 0x00F5FF},
+    {"Oni-Striker", Shape::kKnight, kFeatHorns | kFeatSpikes, 0xE0404A, 0xFFD600, 0x0D0A1A},
+    {"Raijin-Wolf", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatBolt | kFeatMane, 0x6AB8FF, 0xFFD600, 0x0D0A1A},
+    {"Cyber-Tengu", Shape::kBird, kFeatWings | kFeatBeak | kFeatVisor, 0x3A3A58, 0xFF2E97, 0xFFD600},
+    {"Plasma-Lynx", Shape::kQuad, kFeatCatEars | kFeatTail | kFeatSpikes, 0xC060FF, 0x39FF14, 0x0D0A1A},
+    {"Viper-Byte", Shape::kSerpent, kFeatHorns, 0x30D070, 0xFF2E97, 0x0D0A1A},
+    {"Sludge-Byte", Shape::kBlob, kFeatDrip | kFeatSpikes, 0x8A9A30, 0xC060FF, 0x0D0A1A},
     // ---- Chrome Core-Egg
-    {"Chrome Core-Egg", Shape::kEgg, kFeatPattern, 0xB8C4D8, 0x00F0FF, 0x101020},
-    {"Micro-Bot", Shape::kBot, kFeatAntenna, 0xB8C4D8, 0x00F0FF, 0x00F0FF},
-    {"Drone-Pup", Shape::kBot, kFeatCatEars | kFeatTail | kFeatVisor, 0x8090A8, 0xFF2E97, 0x00F0FF},
-    {"Servo-Cub", Shape::kQuad, kFeatCatEars | kFeatTail, 0xA0A8B8, 0xFFD23F, 0x00F0FF},
-    {"Rust-Cube", Shape::kCube, kFeatRust | kFeatAntenna, 0xA06030, 0x6A7A20, 0xFFD23F},
-    {"Valkyrie-X", Shape::kKnight, kFeatWings | kFeatVisor, 0xE0E8F8, 0x00F0FF, 0x00F0FF},
-    {"Chrono-Owl", Shape::kBird, kFeatWings | kFeatBeak, 0x8A6A40, 0xFFD23F, 0x00F0FF},
-    {"Rex-Blaster", Shape::kQuad, kFeatSpikes | kFeatTail | kFeatVisor, 0x40A050, 0xFF3B3B, 0xFFD23F},
-    {"Aegis-Knight", Shape::kKnight, kFeatHorns | kFeatVisor, 0x5060A0, 0xFFD23F, 0x00F0FF},
-    {"Neon-Mantis", Shape::kMantis, kFeatAntenna | kFeatWings, 0x39FF88, 0xFF2E97, 0xFF2E97},
-    {"Orbit-Sphinx", Shape::kSphere, kFeatWings | kFeatVisor, 0xD8B040, 0x00F0FF, 0x00F0FF},
-    {"Giga-Gorilla", Shape::kApe, kFeatVisor | kFeatSpikes, 0x404858, 0xFF7A1C, 0xFF3B3B},
-    {"Scrap-Can", Shape::kCube, kFeatRust | kFeatSpikes, 0x787060, 0xA06030, 0xFF3B3B},
+    {"Chrome Core-Egg", Shape::kEgg, kFeatPattern, 0xC8D4E8, 0x00F5FF, 0x101020},
+    {"Micro-Bot", Shape::kBot, kFeatAntenna, 0xC8D4E8, 0x00F5FF, 0x00F5FF},
+    {"Drone-Pup", Shape::kBot, kFeatFloppyEars | kFeatTail | kFeatVisor, 0x90A0B8, 0xFF2E97, 0x00F5FF},
+    {"Servo-Cub", Shape::kBot, kFeatBearEars, 0xB0B8C8, 0xFFD600, 0xFFD600},
+    {"Rust-Cube", Shape::kCrt, kFeatAntenna, 0xC08050, 0x39FF14, 0x39FF14},
+    {"Valkyrie-X", Shape::kKnight, kFeatWings | kFeatVisor, 0xE8F0FF, 0x00F5FF, 0x00F5FF},
+    {"Chrono-Owl", Shape::kBird, kFeatWings | kFeatBeak, 0x9A7A50, 0xFFD600, 0x0D0A1A},
+    {"Rex-Blaster", Shape::kQuad, kFeatSpikes | kFeatTail | kFeatVisor, 0x50B060, 0xFF2E97, 0xFFD600},
+    {"Aegis-Knight", Shape::kKnight, kFeatHorns | kFeatVisor, 0x6070B0, 0xFFD600, 0x00F5FF},
+    {"Neon-Mantis", Shape::kMantis, kFeatAntenna | kFeatWings, 0x50FF90, 0xFF2E97, 0x0D0A1A},
+    {"Orbit-Sphinx", Shape::kSphere, kFeatWings | kFeatVisor, 0xE0C050, 0x00F5FF, 0x00F5FF},
+    {"Giga-Gorilla", Shape::kApe, kFeatVisor | kFeatSpikes, 0x505868, 0xFF7A1C, 0xFF2E97},
+    {"Scrap-Can", Shape::kCube, kFeatRust | kFeatAntenna, 0x8A8270, 0xC08050, 0x0D0A1A},
 };
 
 inline const SpeciesInfo& Species(int egg, int local) {
@@ -132,25 +137,55 @@ constexpr uint32_t kBabyMinutes = 60;
 constexpr uint32_t kTeenMinutes = 24 * 60;
 
 // ---------------------------------------------------------------- food
+// No pork or alcohol anywhere on the menu.
 struct FoodInfo {
     const char* name;
     uint16_t price;   // credits; 0 = free / unlimited
     uint8_t hunger;   // restored
     uint8_t happy;    // restored
 };
-constexpr int kFoods = 4;
+constexpr int kFoods = 10;
 inline constexpr FoodInfo kFoodTable[kFoods] = {
     {"Cyber-Ration", 0, 1, 0},
     {"Synth-Noodles", 10, 2, 0},
     {"Byte-Burger", 20, 3, 0},
     {"Nano-Bento", 35, 5, 1},
+    {"Tempura-Chips", 12, 2, 0},
+    {"Katsu-Don", 28, 4, 0},  // chicken
+    {"Plasma-Curry", 30, 4, 1},
+    {"Data-Dumplings", 18, 3, 0},
+    {"Grid-Wrap", 15, 2, 1},
+    {"Wagyu-Skewer", 45, 5, 2},
 };
-constexpr int kSnacks = 3;
+constexpr int kSnacks = 10;
 inline constexpr FoodInfo kSnackTable[kSnacks] = {
     {"Neon-Boba", 15, 0, 1},
     {"Plasma-Donut", 25, 0, 2},
     {"Volt-Candy", 40, 0, 3},
+    {"Matcha-Gel", 12, 0, 1},
+    {"Holo-Mochi", 22, 0, 2},
+    {"Byte-Pudding", 20, 0, 2},
+    {"Cyber-Taiyaki", 26, 0, 2},
+    {"Pixel-Ice", 18, 0, 1},
+    {"Spark-Cookie", 10, 0, 1},
+    {"Yuzu-Fizz", 30, 0, 2},
 };
+// Food icons: index 0..kFoods-1 = meals, kFoods.. = snacks.
+constexpr int kFoodIcons = kFoods + kSnacks;
+
+// Favourite meal / snack per species (-1 for eggs). Feeding one gives an extra
+// happiness heart and a celebration jump.
+struct Favorite {
+    int8_t meal;
+    int8_t snack;
+};
+inline constexpr Favorite kFavorites[kSpeciesTotal] = {
+    // Neon Bio-Egg line
+    {-1, -1}, {1, 4}, {4, 2}, {2, 5}, {8, 3}, {3, 6}, {5, 7}, {6, 8}, {9, 2}, {7, 9}, {6, 1}, {8, 0}, {0, 3},
+    // Chrome Core-Egg line
+    {-1, -1}, {0, 8}, {2, 7}, {1, 5}, {4, 0}, {9, 9}, {3, 3}, {9, 1}, {5, 6}, {8, 0}, {7, 4}, {6, 5}, {0, 2},
+};
+inline const Favorite& FavoriteOf(int egg, int local) { return kFavorites[egg * kLocalSpecies + local]; }
 
 // ---------------------------------------------------------------- wearables
 enum class WearKind : uint8_t {

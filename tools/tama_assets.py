@@ -6,6 +6,7 @@ Writes the microSD layout the firmware loads (see tama_art.h):
     <out>/tama/pet/pet_<egg>_<local:02>.bin   64 x 32  (walk frame 0 | frame 1)
     <out>/tama/wear/wear_01.bin .. wear_30.bin 32 x 32  wearable overlay
     <out>/tama/bg/bg_01.bin .. bg_10.bin       400 x 116 room backgrounds
+    <out>/tama/food/meal_01..10.bin, snack_01..10.bin  20 x 20 food icons
 
 Each .bin is "TMA1" + u16 width + u16 height (little-endian), then
 width * height RGB565 pixels (little-endian). Magenta 0xF81F is transparent.
@@ -15,12 +16,14 @@ these files are richer versions (dithered skies, parallax, extra detail) and a
 template for your own art: replace any .bin with a same-size image converted
 by `--from-png` (needs Pillow).
 
-Species names, shapes, features and colours are read from tama_data.h, so the
-sheets always match the firmware's 24 characters + 2 eggs.
+Species names, shapes, features and colours are read from tama_data.h, and the
+food icons from the op table in tama_art.cc, so the sheets always match the
+firmware's 24 characters + 2 eggs and its 20-item menu. The chibi pet drawing
+code is a line-by-line port of tama_art.cc.
 
 Usage:
     python3 tools/tama_assets.py --out /path/to/sdcard          # write all assets
-    python3 tools/tama_assets.py --out build/sd --preview p.png  # + contact sheet (Pillow)
+    python3 tools/tama_assets.py --out build/sd --preview tools/tama_preview.png  # + contact sheet
     python3 tools/tama_assets.py --from-png art.png --to bg_03.bin
 """
 
@@ -37,8 +40,11 @@ HAB_W, HAB_H = 400, 116
 FLOOR_Y = 106
 WEAR_ANCHOR = (16, 14, 7)  # must match tama::art::kWearAnchor
 
-DATA_H = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "main", "boards", "waveshare",
-                      "esp32-s3-touch-lcd-3.49-v2-cyberdeck", "tama_data.h")
+BOARD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "main", "boards", "waveshare",
+                         "esp32-s3-touch-lcd-3.49-v2-cyberdeck")
+DATA_H = os.path.join(BOARD_DIR, "tama_data.h")
+ART_CC = os.path.join(BOARD_DIR, "tama_art.cc")  # food icon op table
+FOOD = 20
 
 WEAR_KINDS = ["visor", "cyber_ears", "halo", "scarf", "wings", "holo_badge", "crown", "headphones", "mask",
               "antenna"]
@@ -129,7 +135,7 @@ class Canvas:
                 tt = t + ((BAYER[y % 4][x % 4] - 7.5) / 16.0) * (1.0 / max(1, y1 - y0)) * 6 if dither else t
                 self.px[y][x] = lerp(top, bottom, min(1.0, max(0.0, tt)))
 
-    def outline(self, color=0x0A0A1A):
+    def outline(self, color=0x0D0A1A):
         marks = []
         for y in range(self.h):
             for x in range(self.w):
@@ -172,172 +178,417 @@ def load_species(path):
     return out
 
 
-ANCHORS = {"Egg": (16, 15, 7), "Blob": (16, 20, 8), "Bot": (16, 14, 8), "Quad": (21, 14, 6),
-           "Bird": (16, 12, 7), "Cube": (16, 15, 7), "Knight": (16, 8, 5), "Serpent": (22, 11, 5),
-           "Sphere": (16, 14, 8), "Ape": (16, 9, 6), "Mantis": (18, 9, 4)}
+# ------------------------------------------------------------------ chibi kit
+# Line-by-line port of the chibi code in tama_art.cc (Toon, DrawFace,
+# ChibiBody, DrawPet): keep the two in step. scripts/tests/test_cyberdeck_tama.py
+# compares this output with the firmware's renderer pixel by pixel.
+
+INK = 0x0D0A1A
+CHEEK = 0xFF7AB0
+SHADE_TO = 0x2A1050
+SCREEN = 0x14122A
+
+
+def lerp256(a, b, t):
+    """C++ Lerp(a, b, t/256) with the same integer truncation."""
+    out = 0
+    for sh in (16, 8, 0):
+        x, y = (a >> sh) & 0xFF, (b >> sh) & 0xFF
+        out |= (x + int((y - x) * t / 256)) << sh
+    return out
+
+
+def shadow(c):
+    return lerp256(c, SHADE_TO, 80)
+
+
+def light(c):
+    return lerp256(c, 0xFFFFFF, 120)
+
+
+def lround(v):
+    return int(math.floor(v + 0.5)) if v >= 0 else -int(math.floor(-v + 0.5))
+
+
+def toon(c, cx, cy, rx, ry, col):
+    base, dark, lt = col, shadow(col), light(col)
+    for y in range(int(cy - ry - 1), int(cy + ry + 1) + 1):
+        for x in range(int(cx - rx - 1), int(cx + rx + 1) + 1):
+            dx, dy = (x + 0.5 - cx) / rx, (y + 0.5 - cy) / ry
+            if dx * dx + dy * dy > 1.0:
+                continue
+            p = base
+            hx, hy = dx + 0.42, dy + 0.48
+            if dy + dx * 0.3 > 0.52:
+                p = dark
+            elif hx * hx + hy * hy < 0.06:
+                p = lt
+            c.set(x, y, p)
+
+
+def flat(c, cx, cy, rx, ry, col):
+    for y in range(int(cy - ry - 1), int(cy + ry + 1) + 1):
+        for x in range(int(cx - rx - 1), int(cx + rx + 1) + 1):
+            dx, dy = (x + 0.5 - cx) / rx, (y + 0.5 - cy) / ry
+            if dx * dx + dy * dy <= 1.0:
+                c.set(x, y, col)
+
+
+def bline(c, x0, y0, x1, y1, col):
+    """Bresenham, as Canvas::Line in tama_art.cc."""
+    dx, dy = abs(x1 - x0), -abs(y1 - y0)
+    sx, sy = (1 if x0 < x1 else -1), (1 if y0 < y1 else -1)
+    err = dx + dy
+    while True:
+        c.set(x0, y0, col)
+        if x0 == x1 and y0 == y1:
+            break
+        e2 = 2 * err
+        if e2 >= dy:
+            err += dy
+            x0 += sx
+        if e2 <= dx:
+            err += dx
+            y0 += sy
+
+
+def draw_face(c, hx, hy, eye, acc, body, visor=False, led=False, sick=False, muzzle=False, beak=False,
+              fangs=False, cheeks=True, mouth=True):
+    if muzzle:
+        flat(c, hx, hy + 3.0, 3.5, 2.2, light(body))
+    if sick:
+        for ex in (hx - 4, hx + 2):
+            c.set(ex, hy - 1, INK)
+            c.set(ex + 1, hy, INK)
+            c.set(ex, hy + 1, INK)
+    elif visor:
+        c.rect(hx - 8, hy - 1, hx + 7, hy + 1, SCREEN)
+        for ex in (hx - 4, hx + 2):
+            c.rect(ex, hy - 1, ex + 1, hy, eye)
+            c.set(ex, hy + 1, shadow(eye))
+            c.set(ex + 1, hy + 1, shadow(eye))
+        c.set(hx - 7, hy - 1, 0xFFFFFF)
+    else:
+        for ex in (hx - 4, hx + 2):
+            c.rect(ex, hy - 1, ex + 1, hy + 1, eye)
+            if led:
+                c.set(ex + 1, hy - 1, light(eye))
+            else:
+                c.set(ex + 1, hy + 1, lerp256(eye, acc, 150))
+            c.set(ex, hy - 1, 0xFFFFFF)
+    if cheeks and not sick:
+        c.rect(hx - 7, hy + 2, hx - 6, hy + 2, CHEEK)
+        c.rect(hx + 5, hy + 2, hx + 6, hy + 2, CHEEK)
+    m = eye if led else INK
+    if beak:
+        c.rect(hx - 1, hy + 2, hx, hy + 3, acc)
+        c.set(hx - 1, hy + 4, shadow(acc))
+        c.set(hx, hy + 4, shadow(acc))
+        return
+    if muzzle:
+        c.rect(hx - 1, hy + 2, hx, hy + 2, INK)
+    if not mouth:
+        return
+    if sick:
+        for x, y in ((hx - 2, hy + 4), (hx - 1, hy + 3), (hx, hy + 4), (hx + 1, hy + 3)):
+            c.set(x, y, m)
+        return
+    for x, y in ((hx - 2, hy + 3), (hx - 1, hy + 4), (hx, hy + 4), (hx + 1, hy + 3)):
+        c.set(x, y, m)
+    if fangs:
+        c.set(hx - 2, hy + 4, 0xFFFFFF)
+        c.set(hx + 1, hy + 4, 0xFFFFFF)
+
+
+def chibi_body(c, hx, body, belly, frame, rx=7.0):
+    cx = float(hx)
+    toon(c, cx - 7.0, 29.5 - frame, 2.5, 2.0, shadow(body))
+    toon(c, cx + 7.0 - 1.0, 29.5, 2.5, 2.0, shadow(body))
+    toon(c, cx, 25.0, rx, 4.6, body)
+    flat(c, cx, 26.0, rx - 3.0, 2.6, belly)
+    toon(c, cx - rx - 1.0, 24.5, 2.0, 2.0, body)
+    toon(c, cx + rx, 24.5, 2.0, 2.0, body)
+
+
+def bolt(c, x, y, col):
+    c.set(x + 1, y, col)
+    c.set(x, y + 1, col)
+    c.rect(x, y + 2, x + 2, y + 2, col)
+    c.set(x + 1, y + 3, col)
+    c.set(x, y + 4, col)
+
+
+ANCHORS = {"Egg": (16, 15, 7), "Blob": (16, 21, 9), "Cube": (16, 15, 8), "Serpent": (16, 13, 8),
+           "Worm": (19, 14, 8)}  # everything else: the standard chibi head (16, 14, 8)
+
+
+def anchor(shape):
+    return ANCHORS.get(shape, (16, 14, 8))
 
 
 # ------------------------------------------------------------------ pets
 
-def draw_pet(sp, egg, frame):
+def draw_pet(sp, egg, frame, sick=False):
     c = Canvas(SPRITE, SPRITE)
-    f, body, acc = sp["feats"], sp["body"], sp["accent"]
-    dark = scale(body, 55)
-    bob = frame & 1
-    hx, hy, hr = ANCHORS[sp["shape"]]
-    hy += bob
-    face, face_dx = True, 0
+    f, body, acc, eye = sp["feats"], sp["body"], sp["accent"], sp["eye"]
     shape = sp["shape"]
+    if sick:
+        body = lerp256(body, 0x88A060, 110)
+    bob = frame & 1
+    hx, hy0, _ = anchor(shape)
+    hy = hy0 + bob
+    belly = light(body)
+    face = dict(hx=hx, hy=hy, eye=eye, acc=acc, body=body, visor="Visor" in f, sick=sick)
+    has_face, draw_head = True, True
+    head_rx, head_ry = 10.0, 8.0
 
     if "Wings" in f:
-        wy = 15 if shape == "Knight" else hy + 4
-        c.ellipse(7, wy - bob * 2, 6, 4, acc)
-        c.ellipse(25, wy - bob * 2, 6, 4, scale(acc, 80))
-        for i in range(3):  # feather lines
-            c.set(3 + i * 2, wy - bob * 2 + 1, scale(acc, 140))
+        wc = lerp256(acc, 0xFFFFFF, 90) if shape == "Mantis" else acc
+        wy = (20.0 if shape == "Knight" else 22.0) - bob * 2
+        toon(c, 5.5, wy, 5.0, 3.5, wc)
+        toon(c, 26.5, wy, 5.0, 3.5, wc)
+        for i in range(3):
+            c.set(2 + i * 2, int(wy) + 2, shadow(wc))
+            c.set(29 - i * 2, int(wy) + 2, shadow(wc))
     if "Tail" in f:
-        c.ellipse(4 if shape == "Quad" else 6, 18 - bob, 3, 5, acc if "FoxEars" in f else body)
+        if "FoxEars" in f:
+            toon(c, 5.5, 21.0 - bob, 4.0, 5.5, body)
+            toon(c, 4.5, 16.5 - bob, 2.5, 2.0, acc)
+        elif "CatEars" in f:
+            bline(c, 9, 26, 4, 21 - bob, body)
+            bline(c, 10, 26, 5, 21 - bob, body)
+            c.rect(4, 18 - bob, 5, 20 - bob, acc)
+        else:
+            toon(c, 7.5, 24.0 - bob, 2.5, 2.5, acc if shape == "Bot" else body)
     if "Mane" in f:
-        c.ellipse(hx - 2, hy, hr + 3, hr + 2, acc)
+        toon(c, float(hx), hy + 4.0, 12.0, 6.0, acc)
+    if "CatEars" in f:
+        c.tri(hx - 7, hy - 12, 3, hy - 5, body)
+        c.tri(hx + 6, hy - 12, 3, hy - 5, body)
+        c.tri(hx - 7, hy - 10, 1, hy - 6, acc)
+        c.tri(hx + 6, hy - 10, 1, hy - 6, acc)
+    if "FoxEars" in f:
+        c.tri(hx - 7, hy - 14, 3, hy - 5, body)
+        c.tri(hx + 6, hy - 14, 3, hy - 5, body)
+        c.tri(hx - 7, hy - 14, 1, hy - 12, acc)
+        c.tri(hx + 6, hy - 14, 1, hy - 12, acc)
+        c.tri(hx - 7, hy - 10, 1, hy - 7, belly)
+        c.tri(hx + 6, hy - 10, 1, hy - 7, belly)
+    if "BearEars" in f:
+        toon(c, hx - 7.0, hy - 6.5, 3.0, 3.0, body)
+        toon(c, hx + 7.0, hy - 6.5, 3.0, 3.0, body)
+        flat(c, hx - 7.0, hy - 6.5, 1.5, 1.5, acc)
+        flat(c, hx + 7.0, hy - 6.5, 1.5, 1.5, acc)
+    if "Horns" in f:
+        c.tri(hx - 6, hy - 13, 1, hy - 6, acc)
+        c.tri(hx + 5, hy - 13, 1, hy - 6, acc)
 
     if shape == "Egg":
-        w = frame
-        c.ellipse(16 + w, 18, 10, 12.5, body)
+        wob = 1 if frame else 0
+        toon(c, 16.0 + wob, 18.0, 10.0, 12.5, body)
         if egg == 0:
-            for x, y in ((11, 12), (19, 10), (14, 22), (21, 19), (9, 19)):
-                c.ellipse(x + w, y, 2, 2, acc, False)
+            for x in range(7, 25):
+                y = 17 + ((x // 2) & 1)
+                c.set(x + wob, y, acc)
+                c.set(x + wob, y + 1, acc)
+            for x, y in ((11, 11), (20, 9), (13, 24), (21, 23)):
+                flat(c, float(x + wob), float(y), 1.6, 1.6, 0x39FF14)
         else:
-            c.rect(7 + w, 16, 25 + w, 17, acc)
-            c.rect(8 + w, 22, 24 + w, 22, scale(acc, 65))
-            c.set(12 + w, 16, 0xFFFFFF)
-        c.set(12 + w, 9, 0xFFFFFF)
-        face = False
+            c.rect(7 + wob, 14, 24 + wob, 15, acc)
+            c.rect(7 + wob, 21, 24 + wob, 21, shadow(acc))
+            for x in (9, 13, 18, 22):
+                c.set(x + wob, 18, 0xFFD600)
+        if frame:
+            glow = light(acc)
+            pts = ((8, 11), (11, 8), (14, 12), (17, 7), (20, 11), (23, 9))
+            for i in range(5):
+                bline(c, pts[i][0] + wob, pts[i][1], pts[i + 1][0] + wob, pts[i + 1][1], glow)
+            for x, y in pts:
+                c.set(x + wob, y - 1, acc)
+        has_face = draw_head = False
     elif shape == "Blob":
-        rx, ry = (12.5, 8.0) if bob else (11.0, 9.5)
-        c.ellipse(16, 31.5 - ry, rx, ry, body)
+        rx, ry = (13.0, 9.0) if bob else (12.0, 9.5)
+        toon(c, 16.0, 31.5 - ry, rx, ry, body)
         if "Drip" in f:
-            c.rect(8, 27, 9, 30, acc)
-            c.rect(22, 26, 23, 30, acc)
-        hy = int(31.5 - ry) - 1
-    elif shape == "Bot":
-        c.rect(10, 22 + bob, 22, 28, dark)
-        c.rect(12, 23 + bob, 20, 27, scale(body, 85))
-        c.set(16, 25 + bob, acc)
-        c.rect(11, 29, 13, 31 - bob, dark)
-        c.rect(19, 29, 21, 30 + bob, dark)
-        c.ellipse(16, hy, 9, 8, body)
-    elif shape == "Quad":
-        c.ellipse(13, 21 + bob, 9, 6, body)
-        l0 = bob
-        l1 = 1 - l0
-        for x, l in ((6, l0), (10, l1), (16, l0), (19, l1)):
-            c.rect(x, 25, x + 1, 30 + l, dark)
-        c.ellipse(hx, hy, 7, 6, body)
-        c.ellipse(hx + 5, hy + 3, 3, 2, scale(body, 115), False)
-        c.set(hx + 7, hy + 2, 0x101020)
-        face_dx = 1
-    elif shape == "Bird":
-        c.ellipse(16, 20 + bob, 8, 9, body)
-        c.ellipse(16, 23 + bob, 5, 5, scale(body, 140), False)
-        c.rect(12, 29, 13, 31, acc)
-        c.rect(19, 29, 20, 31, acc)
-        c.ellipse(16, hy, 7, 6, body)
-    elif shape == "Cube":
-        c.rect(7, 9 + bob, 25, 28, scale(body, 80))
-        c.rect(8, 10 + bob, 24, 27, body)
-        c.rect(8, 10 + bob, 24, 11 + bob, scale(body, 130))
-        c.rect(22, 12 + bob, 24, 27, dark)
-        c.rect(10, 29, 13, 31, dark)
-        c.rect(19, 29, 22, 31, dark)
-        c.rect(11, 21 + bob, 21, 22 + bob, 0x101020)
-        for x in range(12, 21, 2):
-            c.set(x, 21 + bob, scale(acc, 70))
-    elif shape == "Knight":
-        c.rect(10, 14 + bob, 22, 24, body)
-        c.rect(19, 14 + bob, 22, 24, dark)
-        c.rect(12, 16 + bob, 20, 18 + bob, acc)
-        c.rect(7, 15 + bob, 9, 23, dark)
-        c.rect(23, 15 + bob, 25, 23, dark)
-        c.rect(11, 25, 14, 31 - bob, dark)
-        c.rect(18, 25, 21, 30 + bob, dark)
-        c.ellipse(16, hy, 6, 6, body)
-    elif shape == "Serpent":
-        for i in range(9):
-            t = i / 8.0
-            c.ellipse(5 + t * 15, 26 - t * 10 + math.sin(t * 7 + bob * 1.2) * 3, 4, 3.5,
-                      body if i % 2 else scale(body, 85))
-        c.ellipse(hx, hy, 6, 5, body)
-        c.set(hx + 6, hy + 2, 0xFF2E97)
-        c.set(hx + 7, hy + 3, 0xFF2E97)
-        face_dx = 1
-    elif shape == "Sphere":
-        hy = 14 - bob
-        c.ellipse(16, hy, 9, 9, body)
-        c.ring(16, hy + 2, 14, 3.5, acc)
-        c.ellipse(16, 30, 5, 1.5, 0x202030, False)
-    elif shape == "Ape":
-        c.ellipse(16, 20 + bob, 12, 9, body)
-        c.rect(3, 17 + bob, 7, 30, dark)
-        c.rect(25, 17 + bob, 29, 30, dark)
-        c.rect(10, 27, 14, 31, dark)
-        c.rect(18, 27, 22, 31, dark)
-        c.ellipse(16, 21 + bob, 6, 5, scale(body, 150), False)
-        c.ellipse(16, hy, 7, 6, body)
-    elif shape == "Mantis":
-        c.ellipse(13, 21 + bob, 8, 4, body)
-        c.ellipse(18, 16 + bob, 3, 5, body)
-        c.line(20, 15 + bob, 26, 12 - bob, acc)
-        c.line(26, 12 - bob, 25, 18, acc)
-        c.line(19, 17 + bob, 24, 16, scale(acc, 65))
-        for lx in (9, 13, 17):
-            c.line(lx, 24 + bob, lx - 2 + bob, 31, dark)
-        c.ellipse(hx, hy, 5, 4, body)
-
-    top = hy - hr
-    if "CatEars" in f:
-        for ex in (hx - hr + 2, hx + hr - 2):
-            c.tri(ex, top - 3, 2, top + 2, body)
-            c.set(ex, top, acc)
-    if "FoxEars" in f:
-        for ex in (hx - hr + 2, hx + hr - 2):
-            c.tri(ex, top - 5, 2, top + 2, body)
-            c.tri(ex, top - 5, 1, top - 3, acc)
-    if "Horns" in f:
-        for ex in (hx - hr + 1, hx + hr - 1):
-            c.tri(ex, top - 4, 1, top + 1, acc)
-    if "Antenna" in f:
-        c.line(hx, top, hx + 2, top - 5, dark)
-        c.rect(hx + 2, top - 7 + bob, hx + 3, top - 6 + bob, acc)
-    if "Spikes" in f:
-        for i in (-1, 0, 1):
-            c.tri(hx + i * 3 - 1, top - 3, 1, top, acc)
-    if "Beak" in f:
-        bx = hx + (0 if shape == "Bird" else 3)
-        c.rect(bx - 1, hy + 2, bx + 1, hy + 3, acc)
-        c.set(bx, hy + 4, scale(acc, 65))
-    if "Bolt" in f:
-        bx, by = (11 if shape == "Quad" else 15), 18 + bob
-        c.line(bx, by, bx + 2, by + 2, acc)
-        c.line(bx + 2, by + 2, bx, by + 3, acc)
-        c.line(bx, by + 3, bx + 2, by + 5, acc)
-    if "Rust" in f:
-        for x, y in ((10, 14), (20, 24), (12, 26), (23, 17)):
-            c.set(x, y + bob, 0x8A4A20)
-            c.set(x + 1, y + bob, 0x8A4A20)
-    if face:
-        ey = hy - 1
-        if "Visor" in f:
-            c.rect(hx - hr + 1 + face_dx, ey, hx + hr - 1 + face_dx, ey + 1, sp["eye"])
-            c.set(hx - hr + 2 + face_dx, ey, 0xFFFFFF)
+            c.rect(7, 26, 8, 30 + bob, body)
+            c.rect(23, 27, 24, 31 - bob, body)
+            c.set(7, 31 - bob, acc)
+            c.set(24, 30 + bob, acc)
         else:
-            for ex in (hx - hr // 2 + face_dx, hx + hr // 2 + face_dx):
-                c.rect(ex - 1, ey - 1, ex, ey + 1, sp["eye"])
-                c.set(ex - 1, ey - 1, 0xFFFFFF)
-        if "Beak" not in f and shape != "Cube":
-            c.set(hx + face_dx, hy + hr // 2 + 1, scale(body, 40))
-            c.set(hx - 3 + face_dx, hy + 1, 0xFF7AB0)  # blush
-            c.set(hx + 3 + face_dx, hy + 1, 0xFF7AB0)
-    c.outline()
+            c.rect(15, 8 - bob, 16, 9 - bob, acc)
+            c.set(15, 8 - bob, 0xFFFFFF)
+        c.rect(9, 16 + bob, 10, 16 + bob, 0xFFFFFF)
+        face["hy"] = 22 + bob
+        draw_head = False
+    elif shape == "Quad":
+        pug = "FloppyEars" in f
+        chibi_body(c, hx, body, belly, bob, 8.0 if pug else 7.0)
+        face["muzzle"] = True
+        if pug:
+            face["body"] = shadow(shadow(body))
+    elif shape == "Bot":
+        toon(c, 10.0, 29.5, 2.5, 2.0, 0x404858)
+        toon(c, 22.0, 29.5, 2.5, 2.0, 0x404858)
+        toon(c, 16.0, 25.0, 6.5, 4.5, shadow(body))
+        c.rect(15, 24, 16, 25, light(acc) if bob else acc)
+        toon(c, 8.5, 24.5, 2.0, 2.0, body)
+        toon(c, 23.5, 24.5, 2.0, 2.0, body)
+        head_ry = 8.5
+    elif shape == "Bird":
+        toon(c, 16.0, 25.0, 7.0, 5.0, body)
+        flat(c, 16.0, 26.0, 4.0, 3.0, belly)
+        c.rect(12, 29, 13, 31, acc)
+        c.rect(18, 29, 19, 31, acc)
+        toon(c, 8.0, 24.0 - bob, 2.5, 4.0, shadow(body))
+        toon(c, 24.0, 24.0 - bob, 2.5, 4.0, shadow(body))
+        if not face["visor"]:
+            c.tri(hx - 7, hy - 11, 2, hy - 5, body)
+            c.tri(hx + 6, hy - 11, 2, hy - 5, body)
+        face["beak"] = "Beak" in f
+    elif shape == "Knight":
+        armor = shadow(body)
+        toon(c, 12.5, 29.5, 2.5, 2.0, 0x404858)
+        toon(c, 19.5, 29.5 - bob, 2.5, 2.0, 0x404858)
+        toon(c, 16.0, 25.0, 7.0, 4.6, body)
+        c.rect(14, 23, 17, 26, armor)
+        c.rect(15, 24, 16, 25, acc)
+        toon(c, 8.0, 24.5, 2.2, 2.2, armor)
+        toon(c, 24.0, 24.5, 2.2, 2.2, armor)
+        if "Horns" in f and face["visor"]:
+            c.rect(23, 21, 27, 27, acc)
+            c.rect(24, 22, 26, 26, shadow(acc))
+            c.rect(25, 23, 25, 25, 0xFFFFFF)
+        if "Wings" in f:
+            c.rect(15, hy - 11, 16, hy - 7, acc)
+        face["fangs"] = "Horns" in f and not face["visor"]
+    elif shape == "Serpent":
+        toon(c, 16.0, 27.5, 10.0, 3.5, body)
+        toon(c, 16.0, 23.0 + bob * 0.5, 7.5, 3.0, shadow(body))
+        for x in range(11, 21, 3):
+            c.set(x, 28, acc)
+        c.tri(27, 24, 1, 27, body)
+        head_rx, head_ry = 10.5, 7.5
+    elif shape == "Sphere":
+        flat(c, 16.0, 30.5, 5.0, 1.3, 0x202030)
+        for i in range(64):
+            a = i * 6.2831853 / 64.0
+            if math.sin(a) < 0:
+                c.set(lround(16 + 14.0 * math.cos(a)), lround(hy + 4.0 + 3.5 * math.sin(a)), shadow(acc))
+        for y in range(hy - 2, hy + 10):
+            s = acc if ((y - hy) & 2) else 0xFFD600
+            c.rect(5, y, 7, y, s)
+            c.rect(24, y, 26, y, s)
+    elif shape == "Ape":
+        chibi_body(c, hx, body, belly, bob, 9.0)
+        toon(c, 5.0, 26.0, 3.2, 3.0, shadow(body))
+        toon(c, 27.0, 26.0, 3.2, 3.0, shadow(body))
+        c.rect(15, 24, 16, 25, acc)
+        face["muzzle"] = not face["visor"]
+        head_rx = 9.5
+    elif shape == "Mantis":
+        toon(c, 16.0, 25.0, 5.0, 4.5, body)
+        for lx in (12, 19):
+            bline(c, lx, 28, lx - 2 + (4 if lx > 16 else 0), 31, shadow(body))
+        bline(c, 11, 24, 6, 18 - bob, acc)
+        bline(c, 6, 18 - bob, 7, 24, acc)
+        bline(c, 20, 24, 25, 18 - bob, acc)
+        bline(c, 25, 18 - bob, 24, 24, acc)
+        head_rx, head_ry = 9.5, 7.5
+    elif shape == "Worm":
+        for i in range(3):
+            sx, sy = 4.5 + i * 4.5, 26.5 - (1.0 if ((i + frame) & 1) else 0.0)
+            toon(c, sx, sy, 3.5, 3.5, acc if i % 2 else body)
+            c.set(int(sx), 30, shadow(body))
+        toon(c, 19.0, 26.5, 5.0, 4.0, body)
+        head_rx = 9.0
+    elif shape == "Crt":
+        toon(c, 12.5, 29.5, 2.5, 2.0, shadow(body))
+        toon(c, 19.5, 29.5 - bob, 2.5, 2.0, shadow(body))
+        c.rect(13, 22, 18, 24, 0x404858)
+        toon(c, 16.0, 26.0, 6.0, 3.2, body)
+        top = hy - 8
+        c.rect(6, top, 25, top + 15, body)
+        c.rect(6, top, 25, top, light(body))
+        c.rect(23, top + 1, 25, top + 15, shadow(body))
+        c.rect(8, top + 2, 21, top + 13, SCREEN)
+        for y in range(top + 3, top + 13, 2):
+            c.rect(8, y, 21, y, 0x1C2A30)
+        c.set(24, top + 4, acc)
+        c.set(24, top + 7, 0xFF2E97)
+        for x, y in ((6, top), (25, top), (6, top + 15), (25, top + 15)):
+            c.set(x, y, None)
+        face["hx"] = 15
+        face["led"] = True
+        draw_head = False
+    elif shape == "Cube":
+        c.rect(10, 30, 12, 31, shadow(body))
+        c.rect(19, 30 - bob, 21, 31 - bob, shadow(body))
+        c.rect(8, 11, 23, 29, body)
+        for x in range(10, 22, 4):
+            c.rect(x, 12, x, 28, shadow(body))
+        c.rect(21, 11, 23, 29, shadow(body))
+        lid = 8 - bob
+        c.rect(6, lid, 25, lid + 2, light(body))
+        c.rect(14, lid - 2, 17, lid - 1, shadow(body))
+        c.rect(8, 13, 20, 19, body)
+        face["hy"] = 16
+        draw_head = False
+
+    if draw_head:
+        toon(c, float(hx), float(hy), head_rx, head_ry, body)
+        if shape == "Bot":
+            c.rect(hx - 8, hy - 3, hx + 7, hy + 5, SCREEN)
+            for x, y in ((hx - 8, hy - 3), (hx + 7, hy - 3), (hx - 8, hy + 5), (hx + 7, hy + 5)):
+                c.set(x, y, body)
+            face["led"] = True
+        if shape == "Ape" and not sick:
+            c.rect(hx - 6, hy - 3, hx + 5, hy - 3, shadow(body))
+        if shape == "Serpent":
+            c.rect(hx - 1, hy + 5, hx, hy + 5, 0xFF2E97)
+            c.set(hx - 2, hy + 6, 0xFF2E97)
+            c.set(hx + 1, hy + 6, 0xFF2E97)
+
+    if "FloppyEars" in f:
+        ec = acc if shape == "Bot" else shadow(shadow(body))
+        toon(c, hx - 10.0, hy + 0.5, 2.6, 5.0, ec)
+        toon(c, hx + 10.0, hy + 0.5, 2.6, 5.0, ec)
+    if "Headset" in f:
+        band = 0x404858
+        for x in range(hx - 9, hx + 9):
+            t = (x + 0.5 - hx) / 10.5
+            y = hy - lround(9.0 * math.sqrt(max(0.0, 1.0 - t * t)))
+            c.set(x, y, band)
+        c.rect(hx - 11, hy - 2, hx - 9, hy + 2, acc)
+        c.rect(hx + 8, hy - 2, hx + 10, hy + 2, acc)
+        bline(c, hx - 10, hy + 3, hx - 6, hy + 6, band)
+        c.set(hx - 5, hy + 6, 0x39FF14)
+    if "Antenna" in f:
+        twin = shape in ("Worm", "Mantis", "Crt")
+        tip = light(acc) if bob else acc
+        base = hy - 8 if shape == "Crt" else hy - 7
+        if twin:
+            bline(c, hx - 3, base, hx - 6, base - 5, 0x404858)
+            bline(c, hx + 2, base, hx + 5, base - 5, 0x404858)
+            c.rect(hx - 7, base - 7, hx - 6, base - 6, tip)
+            c.rect(hx + 5, base - 7, hx + 6, base - 6, tip)
+        else:
+            bline(c, hx, base, hx + 3, base - 5, 0x404858)
+            c.rect(hx + 3, base - 7, hx + 4, base - 6, tip)
+    if "Spikes" in f:
+        top = 13 if shape == "Blob" else (8 - bob if shape == "Cube" else hy - 7)
+        for x in (hx - 5, hx - 1, hx, hx + 4):
+            c.tri(x, top - 5, 1, top, acc)
+    if "Bolt" in f:
+        bolt(c, hx - 1, hy - 7, acc)
+    if has_face:
+        draw_face(c, **face)
+    if "Rust" in f:
+        for x, y in ((9, 22), (20, 25), (12, 27), (22, 14), (7, 9)):
+            if c.get(x, y) is not None:
+                c.set(x, y, 0x8A4A20)
+            if c.get(x + 1, y) is not None:
+                c.set(x + 1, y, 0x8A4A20)
+    c.outline(INK)
     return c
 
 
@@ -396,6 +647,59 @@ def draw_wear(index):
         c.rect(hx - 6, top - 8, hx - 5, top - 7, k)
         c.rect(hx + 5, top - 8, hx + 6, top - 7, k)
     c.outline()
+    return c
+
+
+# ------------------------------------------------------------------ food icons
+
+def load_food_ops(path):
+    """The kFoodArt table in tama_art.cc: one op per line, kOpEnd between icons."""
+    text = open(path, encoding="utf-8").read()
+    block = text[text.index("kFoodArt[] = {"):]
+    block = block[:block.index("};")]
+    pat = re.compile(r"\{kOp(\w+), (0x[0-9A-Fa-f]+|0), (-?\d+), (-?\d+), (-?\d+), (-?\d+)\}")
+    icons, cur = [], []
+    for m in pat.finditer(block):
+        op = m.group(1)
+        if op == "End":
+            icons.append(cur)
+            cur = []
+        else:
+            cur.append((op, int(m.group(2), 16), *(int(m.group(i)) for i in range(3, 7))))
+    if len(icons) != 20:
+        sys.exit("expected 20 food icons in %s, found %d" % (path, len(icons)))
+    return icons
+
+
+def draw_food(ops):
+    c = Canvas(FOOD, FOOD)
+    for op, col, a, b, cc, d in ops:
+        if op == "Toon":
+            toon(c, a / 2.0, b / 2.0, cc / 2.0, d / 2.0, col)
+        elif op == "Flat":
+            flat(c, a / 2.0, b / 2.0, cc / 2.0, d / 2.0, col)
+        elif op == "Hole":
+            cx, cy, rx, ry = a / 2.0, b / 2.0, cc / 2.0, d / 2.0
+            for y in range(FOOD):
+                for x in range(FOOD):
+                    dx, dy = (x + 0.5 - cx) / rx, (y + 0.5 - cy) / ry
+                    if dx * dx + dy * dy <= 1.0:
+                        c.set(x, y, None)
+        elif op == "Rect":
+            c.rect(a, b, cc, d, col)
+        elif op == "Line":
+            bline(c, a, b, cc, d, col)
+        elif op == "Px":
+            c.set(a, b, col)
+        elif op == "Tri":
+            if d >= b:
+                c.tri(a, b, cc, d, col)
+            else:  # pointing down
+                hgt = max(1, b - d)
+                for y in range(d, b + 1):
+                    half = cc * (b - y) // hgt
+                    c.rect(a - half, y, a + half, y, col)
+    c.outline(INK)
     return c
 
 
@@ -601,13 +905,13 @@ def from_png(src, dst):
     print("wrote %s (%dx%d)" % (dst, w, h))
 
 
-def preview(path, pets, wears, bgs):
+def preview(path, pets, wears, bgs, foods, wear_base):
     try:
         from PIL import Image
     except ImportError:
         print("(no Pillow: skipping --preview)")
         return
-    sheet = Image.new("RGB", (820, 1000), (5, 6, 15))
+    sheet = Image.new("RGB", (820, 1040), (5, 6, 15))
 
     def paste(canvas, x0, y0, s):
         for y in range(canvas.h):
@@ -621,10 +925,14 @@ def preview(path, pets, wears, bgs):
     for n, (a, b) in enumerate(pets):
         paste(a, 4 + (n % 12) * 68, 4 + (n // 12) * 36, 1)
         paste(b, 38 + (n % 12) * 68, 4 + (n // 12) * 36, 1)
-    for n, w in enumerate(wears):
-        paste(w, 4 + (n % 15) * 54, 120 + (n // 15) * 54, 1)
+    for n, w in enumerate(wears):  # each wearable on a sample chibi
+        x0, y0 = 4 + (n % 15) * 54, 120 + (n // 15) * 54
+        paste(wear_base, x0, y0, 1)
+        paste(w, x0, y0, 1)
     for n, bg in enumerate(bgs):
         paste(bg, (n % 2) * 410, 240 + (n // 2) * 120, 1)
+    for n, fd in enumerate(foods):
+        paste(fd, 4 + (n % 10) * 50, 850 + (n // 10) * 46, 2)
     sheet.save(path)
     print("preview:", path)
 
@@ -633,6 +941,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", help="SD card root (writes <out>/tama/...)")
     ap.add_argument("--data", default=DATA_H, help="path to tama_data.h")
+    ap.add_argument("--art", default=ART_CC, help="path to tama_art.cc (food icon table)")
     ap.add_argument("--preview", help="also write a PNG contact sheet (needs Pillow)")
     ap.add_argument("--from-png", help="convert one PNG (alpha = transparent) to a .bin")
     ap.add_argument("--to", help="output .bin for --from-png")
@@ -668,9 +977,17 @@ def main():
         bg = draw_bg(i)
         bgs.append(bg)
         write_bin(os.path.join(root, "bg", "bg_%02d.bin" % (i + 1)), HAB_W, HAB_H, bg.to_rgb565())
-    print("wrote %d pet sheets, %d wearables, %d backgrounds under %s" % (len(pets), len(wears), len(bgs), root))
+    foods = []
+    for i, ops in enumerate(load_food_ops(args.art)):
+        fd = draw_food(ops)
+        foods.append(fd)
+        name = "meal_%02d.bin" % (i + 1) if i < 10 else "snack_%02d.bin" % (i - 9)
+        write_bin(os.path.join(root, "food", name), FOOD, FOOD, fd.to_rgb565())
+    print("wrote %d pet sheets, %d wearables, %d backgrounds, %d food icons under %s" %
+          (len(pets), len(wears), len(bgs), len(foods), root))
     if args.preview:
-        preview(args.preview, pets, wears, bgs)
+        # Wearables are drawn around WEAR_ANCHOR, the standard chibi head: preview them on Micro-Bot.
+        preview(args.preview, pets, wears, bgs, foods, pets[14][0])
 
 
 if __name__ == "__main__":

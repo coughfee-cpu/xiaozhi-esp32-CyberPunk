@@ -160,6 +160,43 @@ void TamaPage::Build(lv_obj_t* page) {
     art::DrawSickIcon(sick_icon_);
     art::DrawHeartIcon(heart_icon_);
 
+    // Food icons: /sdcard/tama/food/ overrides, else the built-in art.
+    constexpr size_t kFoodPx = static_cast<size_t>(art::kFoodSize) * art::kFoodSize;
+    food_ = static_cast<uint16_t*>(heap_caps_calloc(kFoodPx * kFoodIcons, 2, MALLOC_CAP_SPIRAM));
+    if (food_ != nullptr) {
+        char path[64];
+        for (int i = 0; i < kFoodIcons; i++) {
+            uint16_t* dst = food_ + kFoodPx * i;
+            snprintf(path, sizeof(path), TAMA_SD_ROOT "/food/%s_%02d.bin", i < kFoods ? "meal" : "snack",
+                     (i < kFoods ? i : i - kFoods) + 1);
+            if (!LoadBin(path, dst, nullptr, art::kFoodSize, art::kFoodSize)) {
+                art::DrawFood(dst, i);
+            }
+        }
+        // LVGL has no colour key for RGB565: the menu rows get RGB565 + an A8
+        // plane instead, so the icons sit cleanly on any row colour.
+        constexpr size_t kUiBytes = kFoodPx * 3;
+        food_ui_ = static_cast<uint8_t*>(heap_caps_calloc(kUiBytes * kFoodIcons, 1, MALLOC_CAP_SPIRAM));
+        for (int i = 0; i < kFoodIcons && food_ui_ != nullptr; i++) {
+            const uint16_t* src = food_ + kFoodPx * i;
+            uint8_t* ui = food_ui_ + kUiBytes * i;
+            uint16_t* rgb = reinterpret_cast<uint16_t*>(ui);
+            uint8_t* alpha = ui + kFoodPx * 2;
+            for (size_t p = 0; p < kFoodPx; p++) {
+                rgb[p] = src[p] == art::kKey ? 0 : src[p];
+                alpha[p] = src[p] == art::kKey ? 0 : 0xFF;
+            }
+            lv_image_dsc_t& d = food_dsc_[i];
+            d.header.magic = LV_IMAGE_HEADER_MAGIC;
+            d.header.cf = LV_COLOR_FORMAT_RGB565A8;
+            d.header.w = art::kFoodSize;
+            d.header.h = art::kFoodSize;
+            d.header.stride = art::kFoodSize * 2;
+            d.data_size = kUiBytes;
+            d.data = ui;
+        }
+    }
+
     const lv_font_t* font = lv_obj_get_style_text_font(page, LV_PART_MAIN);
     lv_font_glyph_dsc_t g;
     yen_glyph_ = font != nullptr && lv_font_get_glyph_dsc(font, &g, 0x00A5, 0);
@@ -174,6 +211,9 @@ void TamaPage::Build(lv_obj_t* page) {
     habitat_img_ = lv_image_create(page);
     lv_image_set_src(habitat_img_, &habitat_dsc_);
     lv_obj_set_pos(habitat_img_, 0, 0);
+    // Tap the pet to pet it.
+    lv_obj_add_flag(habitat_img_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(habitat_img_, OnHabitatPressed, LV_EVENT_PRESSED, this);
 
     log_label_ = lv_label_create(page);
     lv_label_set_long_mode(log_label_, LV_LABEL_LONG_DOT);
@@ -298,7 +338,7 @@ lv_obj_t* TamaPage::AddText(const char* text, uint32_t color) {
     return l;
 }
 
-lv_obj_t* TamaPage::AddButton(const char* text, uint32_t color, uint8_t action, int arg, bool enabled) {
+lv_obj_t* TamaPage::AddButton(const char* text, uint32_t color, uint8_t action, int arg, bool enabled, int icon) {
     lv_obj_t* btn = lv_button_create(panel_list_);
     lv_obj_set_size(btn, kRowW, 30);
     lv_obj_set_style_radius(btn, 3, 0);
@@ -323,10 +363,17 @@ lv_obj_t* TamaPage::AddButton(const char* text, uint32_t color, uint8_t action, 
         lv_obj_align(info, LV_ALIGN_RIGHT_MID, 0, 0);
         lv_obj_update_layout(info);
     }
+    int icon_w = 0;
+    if (icon >= 0 && icon < kFoodIcons && food_ui_ != nullptr) {
+        lv_obj_t* img = lv_image_create(btn);
+        lv_image_set_src(img, &food_dsc_[icon]);
+        lv_obj_align(img, LV_ALIGN_LEFT_MID, -2, 0);
+        icon_w = art::kFoodSize + 4;
+    }
     lv_obj_t* label = lv_label_create(btn);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
     int info_w = info != nullptr ? lv_obj_get_width(info) + 6 : 0;
-    lv_obj_set_size(label, std::max(40, kRowW - 12 - info_w), line_h);
+    lv_obj_set_size(label, std::max(40, kRowW - 12 - info_w - icon_w), line_h);
     if (tab != nullptr) {
         char name[48];
         size_t n = std::min(sizeof(name) - 1, static_cast<size_t>(tab - text));
@@ -336,7 +383,7 @@ lv_obj_t* TamaPage::AddButton(const char* text, uint32_t color, uint8_t action, 
     } else {
         lv_label_set_text(label, text);
     }
-    lv_obj_align(label, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_align(label, LV_ALIGN_LEFT_MID, icon_w, 0);
     lv_obj_set_user_data(btn, reinterpret_cast<void*>(Pack(action, arg)));
     lv_obj_add_event_cb(btn, OnRowClicked, LV_EVENT_CLICKED, this);
     return btn;
@@ -456,6 +503,10 @@ void TamaPage::BuildStatus() {
     snprintf(buf, sizeof(buf), "%s%lu   STP %lu (stage)", Money(), static_cast<unsigned long>(st_.credits),
              static_cast<unsigned long>(st_.stage_steps));
     AddText(buf, kYellow);
+    if (const Favorite& fav = FavoriteOf(st_.egg, st_.local); fav.meal >= 0) {
+        snprintf(buf, sizeof(buf), "<3 %s + %s", kFoodTable[fav.meal].name, kSnackTable[fav.snack].name);
+        AddText(buf, kMagenta);
+    }
     if (stg != Stage::kEgg) {
         AddButton(st_.play_cd > 0 ? "PLAY\tresting" : "PLAY\t+1 HAP", kCyan, kActPlay, 0, st_.play_cd == 0);
     }
@@ -463,32 +514,36 @@ void TamaPage::BuildStatus() {
 
 void TamaPage::BuildFeed() {
     char buf[80];
-    lv_label_set_text(panel_title_, "FEED");
+    lv_label_set_text(panel_title_, "FEED   (<3 = favourite)");
+    const Favorite& fav = FavoriteOf(st_.egg, st_.local);
     for (int f = 0; f < kFoods; f++) {
         const FoodInfo& fi = kFoodTable[f];
+        const char* heart = fav.meal == f ? "<3 " : "";
         if (fi.price == 0) {
-            snprintf(buf, sizeof(buf), "%s\tFREE +%u", fi.name, static_cast<unsigned>(fi.hunger));
+            snprintf(buf, sizeof(buf), "%s%s\tFREE +%u", heart, fi.name, static_cast<unsigned>(fi.hunger));
         } else if (st_.food_inv[f] > 0) {
-            snprintf(buf, sizeof(buf), "%s\tx%u +%u", fi.name, static_cast<unsigned>(st_.food_inv[f]),
+            snprintf(buf, sizeof(buf), "%s%s\tx%u +%u", heart, fi.name, static_cast<unsigned>(st_.food_inv[f]),
                      static_cast<unsigned>(fi.hunger));
         } else {
-            snprintf(buf, sizeof(buf), "%s\t%s%u +%u", fi.name, Money(), static_cast<unsigned>(fi.price),
+            snprintf(buf, sizeof(buf), "%s%s\t%s%u +%u", heart, fi.name, Money(), static_cast<unsigned>(fi.price),
                      static_cast<unsigned>(fi.hunger));
         }
         bool can = fi.price == 0 || st_.food_inv[f] > 0 || st_.credits >= fi.price;
-        AddButton(buf, kGreen, kActFeed, f, can);
+        AddButton(buf, fav.meal == f ? kYellow : kGreen, kActFeed, f, can, f);
     }
     AddText("-- SNACKS (+HAP) --", kDim);
     for (int s = 0; s < kSnacks; s++) {
         const FoodInfo& fi = kSnackTable[s];
+        const char* heart = fav.snack == s ? "<3 " : "";
         if (st_.snack_inv[s] > 0) {
-            snprintf(buf, sizeof(buf), "%s\tx%u +%u", fi.name, static_cast<unsigned>(st_.snack_inv[s]),
+            snprintf(buf, sizeof(buf), "%s%s\tx%u +%u", heart, fi.name, static_cast<unsigned>(st_.snack_inv[s]),
                      static_cast<unsigned>(fi.happy));
         } else {
-            snprintf(buf, sizeof(buf), "%s\t%s%u +%u", fi.name, Money(), static_cast<unsigned>(fi.price),
+            snprintf(buf, sizeof(buf), "%s%s\t%s%u +%u", heart, fi.name, Money(), static_cast<unsigned>(fi.price),
                      static_cast<unsigned>(fi.happy));
         }
-        AddButton(buf, kMagenta, kActSnack, s, st_.snack_inv[s] > 0 || st_.credits >= fi.price);
+        AddButton(buf, fav.snack == s ? kYellow : kMagenta, kActSnack, s,
+                  st_.snack_inv[s] > 0 || st_.credits >= fi.price, kFoods + s);
     }
 }
 
@@ -564,12 +619,12 @@ void TamaPage::BuildItem() {
     if (item_shop_) {
         for (int f = 1; f < kFoods; f++) {
             snprintf(buf, sizeof(buf), "%s\t%s%u", kFoodTable[f].name, Money(), static_cast<unsigned>(kFoodTable[f].price));
-            AddButton(buf, kGreen, kActBuyFood, f, st_.credits >= kFoodTable[f].price);
+            AddButton(buf, kGreen, kActBuyFood, f, st_.credits >= kFoodTable[f].price, f);
         }
         for (int s = 0; s < kSnacks; s++) {
             snprintf(buf, sizeof(buf), "%s\t%s%u", kSnackTable[s].name, Money(),
                      static_cast<unsigned>(kSnackTable[s].price));
-            AddButton(buf, kMagenta, kActBuySnack, s, st_.credits >= kSnackTable[s].price);
+            AddButton(buf, kMagenta, kActBuySnack, s, st_.credits >= kSnackTable[s].price, kFoods + s);
         }
         AddText("-- WEARABLES --", kDim);
         for (int w = 0; w < kWearables; w++) {
@@ -600,14 +655,14 @@ void TamaPage::BuildItem() {
     for (int f = 1; f < kFoods; f++) {
         if (st_.food_inv[f] > 0) {
             snprintf(buf, sizeof(buf), "Eat %s\tx%u", kFoodTable[f].name, static_cast<unsigned>(st_.food_inv[f]));
-            AddButton(buf, kGreen, kActFeed, f);
+            AddButton(buf, kGreen, kActFeed, f, true, f);
             food = true;
         }
     }
     for (int s = 0; s < kSnacks; s++) {
         if (st_.snack_inv[s] > 0) {
             snprintf(buf, sizeof(buf), "Eat %s\tx%u", kSnackTable[s].name, static_cast<unsigned>(st_.snack_inv[s]));
-            AddButton(buf, kMagenta, kActSnack, s);
+            AddButton(buf, kMagenta, kActSnack, s, true, kFoods + s);
             food = true;
         }
     }
@@ -719,6 +774,52 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
         }
     });
     // The panel refreshes on the next Tick() from the new state.
+}
+
+void TamaPage::OnHabitatPressed(lv_event_t* e) {
+    auto* self = static_cast<TamaPage*>(lv_event_get_user_data(e));
+    lv_indev_t* indev = lv_indev_active();
+    if (self == nullptr || indev == nullptr || self->habitat_img_ == nullptr || self->st_.choosing_egg) {
+        return;
+    }
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    lv_area_t area;
+    lv_obj_get_coords(self->habitat_img_, &area);
+    int x = p.x - area.x1, y = p.y - area.y1;
+    int px = static_cast<int>(self->pet_x_);
+    constexpr int kSlop = 10;  // fingers are wider than pixels
+    if (x < px - kSlop || x > px + kPetPx + kSlop || y < kPetY - 20 - kSlop || y > art::kFloorY + kSlop) {
+        return;
+    }
+    // The hop + heart always play; TamaGame decides whether happiness rises
+    // (cooldown) and its message arrives through the event sequence.
+    self->hop_ticks_ = 12;
+    self->big_hop_ = false;
+    self->SpawnHearts(1);
+    if (self->chirp_) {
+        self->chirp_();
+    }
+    TamaGame::GetInstance().PetTap();
+}
+
+void TamaPage::SpawnHearts(int count) {
+    for (Heart& h : hearts_) {
+        if (count <= 0) {
+            break;
+        }
+        if (h.ttl > 0) {
+            continue;
+        }
+        rng_ ^= rng_ << 13;
+        rng_ ^= rng_ >> 17;
+        rng_ ^= rng_ << 5;
+        h.drift = static_cast<int8_t>(static_cast<int>(rng_ % 3) - 1);
+        h.x = static_cast<int16_t>(static_cast<int>(pet_x_) + 22 + h.drift * 8);
+        h.y = static_cast<int16_t>(kPetY - 6);
+        h.ttl = 14;
+        count--;
+    }
 }
 
 void TamaPage::ShowLog(const char* text, bool ok) {
@@ -850,7 +951,8 @@ void TamaPage::Render() {
     if (hop_ticks_ > 0) {
         // 3 hops of 4 ticks each.
         int phase = hop_ticks_ % 4;
-        y -= (phase == 1 || phase == 2) ? 12 : (phase == 3 ? 6 : 0);
+        int high = big_hop_ ? 20 : 12;  // favourite food: bigger jumps
+        y -= (phase == 1 || phase == 2) ? high : (phase == 3 ? high / 2 : 0);
         frame = 1;
     }
     int x = static_cast<int>(pet_x_);
@@ -878,6 +980,19 @@ void TamaPage::Render() {
         art::Blit(frame_, kHabW, kHabH, sick_icon_, art::kIconSize, art::kIconSize, x + (face_left_ ? -8 : 52),
                   y - 6 + static_cast<int>((ticks_ / 4) & 1), 2, false);
     }
+    if (eat_ticks_ > 0 && eat_icon_ >= 0 && eat_icon_ < kFoodIcons && food_ != nullptr &&
+        !(eat_ticks_ < 5 && (eat_ticks_ & 1))) {
+        const uint16_t* icon = food_ + static_cast<size_t>(art::kFoodSize) * art::kFoodSize * eat_icon_;
+        int fx = face_left_ ? x - 2 * art::kFoodSize + 4 : x + kPetPx - 4;
+        art::Blit(frame_, kHabW, kHabH, icon, art::kFoodSize, art::kFoodSize, fx,
+                  art::kFloorY - 2 * art::kFoodSize + 1, 2, false);
+    }
+    for (const Heart& h : hearts_) {
+        if (h.ttl > 0) {
+            art::Blit(frame_, kHabW, kHabH, heart_icon_, art::kIconSize, art::kIconSize, h.x, h.y,
+                      h.ttl > 4 ? 2 : 1, false);
+        }
+    }
     if (hop_ticks_ > 0) {
         int hy = y - 18 - (12 - hop_ticks_);
         art::Blit(frame_, kHabW, kHabH, heart_icon_, art::kIconSize, art::kIconSize, x + 6, hy, 2, false);
@@ -898,13 +1013,22 @@ void TamaPage::Tick() {
         TamaGame::Event ev = game.LastEvent();
         ShowLog(ev.msg, ev.ok);
         if (ev.hop) {
-            hop_ticks_ = 12;
+            hop_ticks_ = ev.celebrate ? 16 : 12;
+            big_hop_ = ev.celebrate;
+        }
+        if (ev.celebrate) {
+            SpawnHearts(3);
+        }
+        if (ev.food_icon >= 0) {
+            eat_icon_ = ev.food_icon;
+            eat_ticks_ = 16;
         }
     }
     if (st_.daycare_actions != seen_daycare_) {
         if (st_.daycare_actions > seen_daycare_ && log_until_tick_ <= ticks_) {
             ShowLog("ANYA DAY CARE: fed, played & cleaned up", true);
             hop_ticks_ = 12;
+            big_hop_ = false;
         }
         seen_daycare_ = st_.daycare_actions;
     }
@@ -913,6 +1037,18 @@ void TamaPage::Tick() {
         lv_obj_add_flag(log_label_, LV_OBJ_FLAG_HIDDEN);
     }
 
+    if (eat_ticks_ > 0) {
+        eat_ticks_--;
+    }
+    for (Heart& h : hearts_) {  // float up and fade
+        if (h.ttl > 0) {
+            h.ttl--;
+            h.y = static_cast<int16_t>(h.y - 2);
+            if (ticks_ & 1) {
+                h.x = static_cast<int16_t>(h.x + h.drift);
+            }
+        }
+    }
     LoadAssets();
     UpdateRoaming();
     Render();

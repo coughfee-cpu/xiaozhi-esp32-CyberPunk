@@ -2,6 +2,7 @@
 #define CYBERDECK_TAMA_PAGE_H
 
 #include <cstdint>
+#include <functional>
 
 #include <lvgl.h>
 
@@ -20,6 +21,9 @@ public:
 
     void Build(lv_obj_t* page);
     void Tick();
+    // Short cheerful sound for a pet tap; the owner decides whether audio is
+    // free (device idle, no music / clip, DND off). Called in the LVGL task.
+    void SetChirp(std::function<void()> chirp) { chirp_ = std::move(chirp); }
     // Status-bar hint for the TAMA tab: the pet needs care (cheap, any task).
     static bool AlertActive();
 
@@ -39,7 +43,9 @@ private:
     void BuildCare();
     void BuildEggChoice();
     lv_obj_t* AddText(const char* text, uint32_t color);
-    lv_obj_t* AddButton(const char* text, uint32_t color, uint8_t action, int arg, bool enabled = true);
+    // `icon`: food icon index (tama::kFoodIcons) shown at the left, -1 none.
+    lv_obj_t* AddButton(const char* text, uint32_t color, uint8_t action, int arg, bool enabled = true,
+                        int icon = -1);
     lv_obj_t* AddBar(const char* label, int value, int max, uint32_t color);
     uint32_t PanelSignature() const;
 
@@ -51,6 +57,8 @@ private:
 
     static void OnIconClicked(lv_event_t* e);
     static void OnRowClicked(lv_event_t* e);
+    static void OnHabitatPressed(lv_event_t* e);
+    void SpawnHearts(int count);
 
     lv_obj_t* page_ = nullptr;
     lv_obj_t* habitat_img_ = nullptr;
@@ -71,6 +79,9 @@ private:
     uint16_t* poop_[2] = {};         // 12 x 12
     uint16_t* sick_icon_ = nullptr;  // 10 x 10
     uint16_t* heart_icon_ = nullptr; // 10 x 10
+    uint16_t* food_ = nullptr;       // kFoodIcons x 20 x 20 (kKey transparent, habitat)
+    uint8_t* food_ui_ = nullptr;     // kFoodIcons x RGB565A8 copies for the menu rows
+    lv_image_dsc_t food_dsc_[tama::kFoodIcons] = {};
 
     tama::PetState st_ = {};
     tama::Screen screen_ = tama::Screen::kStatus;
@@ -99,7 +110,17 @@ private:
     int motion_ticks_ = 10;
     int hop_ticks_ = 0;
     int flash_ticks_ = 0;
+    bool big_hop_ = false;           // favourite food: higher jumps
+    int eat_icon_ = -1;              // food shown next to the pet
+    int eat_ticks_ = 0;
+    struct Heart {
+        int16_t x, y;                // habitat pixels
+        int8_t ttl;                  // ticks left (0: free)
+        int8_t drift;
+    };
+    Heart hearts_[6] = {};
     uint32_t rng_ = 0x1234567u;
+    std::function<void()> chirp_;
 };
 
 #endif  // CYBERDECK_TAMA_PAGE_H

@@ -8,7 +8,7 @@ namespace tama::art {
 
 namespace {
 
-constexpr uint16_t kOutline = Rgb(0x0A0A1A);
+constexpr uint16_t kOutline = Rgb(0x0D0A1A);
 constexpr uint16_t kMarker = 0x0021;  // temporary outline marker, never a drawn colour
 constexpr uint16_t kWhite = Rgb(0xFFFFFF);
 
@@ -148,29 +148,140 @@ void Icon(Canvas& c, const char* const* rows, int n, int x0, int y0, const uint1
     }
 }
 
-void Eyes(Canvas& c, const Anchor& a, uint32_t eye, bool visor, bool sick, int dx_face) {
-    int ey = a.hy - 1;
-    int ex0 = a.hx - a.hr / 2 + dx_face, ex1 = a.hx + a.hr / 2 + dx_face;
-    if (visor) {
-        c.Rect(a.hx - a.hr + 1 + dx_face, ey, a.hx + a.hr - 1 + dx_face, ey + 1, Rgb(eye));
-        c.Px(a.hx - a.hr + 2 + dx_face, ey, kWhite);
-        return;
-    }
-    if (sick) {  // x x
-        uint16_t k = Rgb(0x101020);
-        for (int ex : {ex0, ex1}) {
-            c.Px(ex - 1, ey - 1, k);
-            c.Px(ex + 1, ey - 1, k);
-            c.Px(ex, ey, k);
-            c.Px(ex - 1, ey + 1, k);
-            c.Px(ex + 1, ey + 1, k);
+// ---------------------------------------------------------------- chibi kit
+//
+// Every hatched pet is a chibi: a big round head (~60 % of the figure), a
+// small body, stubby paws and feet, glossy 2 x 3 eyes with a white catchlight
+// (or glowing LED / visor eyes for the machines), rosy cheeks, 2-tone cell
+// shading and a 1 px #0D0A1A outline. tools/tama_assets.py mirrors this code
+// line by line; keep the two in step.
+
+constexpr uint32_t kInk = 0x0D0A1A;
+constexpr uint32_t kCheek = 0xFF7AB0;
+constexpr uint32_t kShadeTo = 0x2A1050;  // cell shadows lean purple
+constexpr uint32_t kScreen = 0x14122A;    // bot / CRT face screens
+
+uint32_t Shadow(uint32_t c) { return Lerp(c, kShadeTo, 80); }
+uint32_t Light(uint32_t c) { return Lerp(c, 0xFFFFFF, 120); }
+
+// 2-tone cell-shaded ellipse: base + a shadow crescent along the bottom /
+// right (belly, chin), and a small highlight spot at the top-left.
+void Toon(Canvas& c, float cx, float cy, float rx, float ry, uint32_t col) {
+    uint16_t base = Rgb(col), dark = Rgb(Shadow(col)), light = Rgb(Light(col));
+    for (int y = static_cast<int>(cy - ry - 1); y <= static_cast<int>(cy + ry + 1); y++) {
+        for (int x = static_cast<int>(cx - rx - 1); x <= static_cast<int>(cx + rx + 1); x++) {
+            float dx = (x + 0.5f - cx) / rx, dy = (y + 0.5f - cy) / ry;
+            if (dx * dx + dy * dy > 1.0f) {
+                continue;
+            }
+            uint16_t p = base;
+            float hx = dx + 0.42f, hy = dy + 0.48f;
+            if (dy + dx * 0.3f > 0.52f) {
+                p = dark;
+            } else if (hx * hx + hy * hy < 0.06f) {
+                p = light;
+            }
+            c.Px(x, y, p);
         }
+    }
+}
+
+// Flat ellipse (no shading): muzzles, bellies, cheeks.
+void Flat(Canvas& c, float cx, float cy, float rx, float ry, uint32_t col) {
+    c.Ellipse(cx, cy, rx, ry, col, false);
+}
+
+struct Face {
+    int hx, hy;       // head centre (column hx is the right half of the middle)
+    uint32_t eye, acc, body;
+    bool visor = false, led = false, sick = false, muzzle = false, beak = false, fangs = false;
+    bool cheeks = true, mouth = true;
+};
+
+// Eyes at columns hx-4..hx-3 and hx+2..hx+3, rows hy-1..hy+1.
+void DrawFace(Canvas& c, const Face& f) {
+    const int hx = f.hx, hy = f.hy;
+    const uint16_t ink = Rgb(kInk), white = kWhite;
+    if (f.muzzle) {
+        Flat(c, static_cast<float>(hx), hy + 3.0f, 3.5f, 2.2f, Light(f.body));
+    }
+    if (f.sick) {
+        for (int ex : {hx - 4, hx + 2}) {  // >< eyes
+            c.Px(ex, hy - 1, ink);
+            c.Px(ex + 1, hy, ink);
+            c.Px(ex, hy + 1, ink);
+        }
+    } else if (f.visor) {
+        c.Rect(hx - 8, hy - 1, hx + 7, hy + 1, Rgb(kScreen));
+        for (int ex : {hx - 4, hx + 2}) {
+            c.Rect(ex, hy - 1, ex + 1, hy, Rgb(f.eye));
+            c.Px(ex, hy + 1, Rgb(Shadow(f.eye)));
+            c.Px(ex + 1, hy + 1, Rgb(Shadow(f.eye)));
+        }
+        c.Px(hx - 7, hy - 1, white);
+    } else {
+        for (int ex : {hx - 4, hx + 2}) {
+            c.Rect(ex, hy - 1, ex + 1, hy + 1, Rgb(f.eye));
+            if (f.led) {
+                c.Px(ex + 1, hy - 1, Rgb(Light(f.eye)));
+            } else {
+                c.Px(ex + 1, hy + 1, Rgb(Lerp(f.eye, f.acc, 150)));  // neon glint
+            }
+            c.Px(ex, hy - 1, white);  // catchlight
+        }
+    }
+    if (f.cheeks && !f.sick) {
+        c.Rect(hx - 7, hy + 2, hx - 6, hy + 2, Rgb(kCheek));
+        c.Rect(hx + 5, hy + 2, hx + 6, hy + 2, Rgb(kCheek));
+    }
+    uint16_t m = f.led ? Rgb(f.eye) : ink;
+    if (f.beak) {
+        c.Rect(hx - 1, hy + 2, hx, hy + 3, Rgb(f.acc));
+        c.Px(hx - 1, hy + 4, Rgb(Shadow(f.acc)));
+        c.Px(hx, hy + 4, Rgb(Shadow(f.acc)));
         return;
     }
-    for (int ex : {ex0, ex1}) {
-        c.Rect(ex - 1, ey - 1, ex, ey + 1, Rgb(eye));
-        c.Px(ex - 1, ey - 1, kWhite);
+    if (f.muzzle) {
+        c.Rect(hx - 1, hy + 2, hx, hy + 2, ink);  // nose
     }
+    if (!f.mouth) {
+        return;
+    }
+    if (f.sick) {
+        c.Px(hx - 2, hy + 4, m);
+        c.Px(hx - 1, hy + 3, m);
+        c.Px(hx, hy + 4, m);
+        c.Px(hx + 1, hy + 3, m);
+        return;
+    }
+    c.Px(hx - 2, hy + 3, m);  // happy "w" smile
+    c.Px(hx - 1, hy + 4, m);
+    c.Px(hx, hy + 4, m);
+    c.Px(hx + 1, hy + 3, m);
+    if (f.fangs) {
+        c.Px(hx - 2, hy + 4, white);
+        c.Px(hx + 1, hy + 4, white);
+    }
+}
+
+// Small body + stubby paws + feet under a head at (hx, hy). Frame 1 lifts the
+// left foot (walk) while the head bobs down a pixel.
+void ChibiBody(Canvas& c, int hx, uint32_t body, uint32_t belly, int frame, float rx = 7.0f) {
+    float cx = static_cast<float>(hx);
+    Toon(c, cx - 7.0f, 29.5f - frame, 2.5f, 2.0f, Shadow(body));  // feet
+    Toon(c, cx + 7.0f - 1.0f, 29.5f, 2.5f, 2.0f, Shadow(body));
+    Toon(c, cx, 25.0f, rx, 4.6f, body);
+    Flat(c, cx, 26.0f, rx - 3.0f, 2.6f, belly);
+    Toon(c, cx - rx - 1.0f, 24.5f, 2.0f, 2.0f, body);  // paws
+    Toon(c, cx + rx, 24.5f, 2.0f, 2.0f, body);
+}
+
+void Bolt(Canvas& c, int x, int y, uint16_t col) {  // 5-row lightning mark
+    c.Px(x + 1, y, col);
+    c.Px(x, y + 1, col);
+    c.Rect(x, y + 2, x + 2, y + 2, col);
+    c.Px(x + 1, y + 3, col);
+    c.Px(x, y + 4, col);
 }
 
 }  // namespace
@@ -181,18 +292,12 @@ Anchor PetAnchor(int egg, int local) {
     const SpeciesInfo& sp = Species(egg, local);
     switch (sp.shape) {
         case Shape::kEgg: return {16, 15, 7};
-        case Shape::kBlob: return {16, 20, 8};
-        case Shape::kBot: return {16, 14, 8};
-        case Shape::kQuad: return {21, 14, 6};
-        case Shape::kBird: return {16, 12, 7};
-        case Shape::kCube: return {16, 15, 7};
-        case Shape::kKnight: return {16, 8, 5};
-        case Shape::kSerpent: return {22, 11, 5};
-        case Shape::kSphere: return {16, 14, 8};
-        case Shape::kApe: return {16, 9, 6};
-        case Shape::kMantis: return {18, 9, 4};
+        case Shape::kBlob: return {16, 21, 9};
+        case Shape::kCube: return {16, 15, 8};
+        case Shape::kSerpent: return {16, 13, 8};
+        case Shape::kWorm: return {19, 14, 8};
+        default: return {16, 14, 8};  // the standard chibi head
     }
-    return {16, 14, 7};
 }
 
 // ============================================================== pets
@@ -202,205 +307,355 @@ void DrawPet(uint16_t* out, int egg, int local, int frame, bool sick, bool has_a
     c.Clear(kKey);
     const SpeciesInfo& sp = Species(egg, local);
     uint32_t body = sp.body;
-    uint32_t accent = has_accent ? accent_in : sp.accent;
+    uint32_t acc = has_accent ? accent_in : sp.accent;
     if (sick) {
         body = Lerp(body, 0x88A060, 110);  // greenish, washed out
     }
-    uint16_t acc = Rgb(accent), acc_dark = Rgb(Scale(accent, 65)), dark = Rgb(Scale(body, 55));
-    const uint16_t f = sp.features;
-    const int bob = frame & 1;  // 1 px squash / step
-    Anchor a = PetAnchor(egg, local);
-    a.hy += bob;
-    bool face = true;
-    int face_dx = 0;
+    const uint32_t f = sp.features;
+    const int bob = frame & 1;
+    const Anchor anchor = PetAnchor(egg, local);
+    const int hx = anchor.hx;
+    const int hy = anchor.hy + bob;  // head bobs down on frame 1
+    const uint32_t belly = Light(body);
+    Face face{hx, hy, sp.eye, acc, body};
+    face.visor = (f & kFeatVisor) != 0;
+    face.sick = sick;
+    bool has_face = true;
+    float head_rx = 10.0f, head_ry = 8.0f;
+    bool draw_head = true;
 
-    // Things that sit behind the body.
+    // ---- behind everything: wings, tails, manes, top-of-head ears
     if (f & kFeatWings) {
-        int wy = sp.shape == Shape::kKnight ? 15 : a.hy + 4;
-        c.Ellipse(7, static_cast<float>(wy - bob * 2), 6, 4, accent, true);
-        c.Ellipse(25, static_cast<float>(wy - bob * 2), 6, 4, Scale(accent, 80), true);
+        uint32_t wc = sp.shape == Shape::kMantis ? Lerp(acc, 0xFFFFFF, 90) : acc;
+        float wy = (sp.shape == Shape::kKnight ? 20.0f : 22.0f) - static_cast<float>(bob * 2);
+        Toon(c, 5.5f, wy, 5.0f, 3.5f, wc);
+        Toon(c, 26.5f, wy, 5.0f, 3.5f, wc);
+        for (int i = 0; i < 3; i++) {  // feather tips
+            c.Px(2 + i * 2, static_cast<int>(wy) + 2, Rgb(Shadow(wc)));
+            c.Px(29 - i * 2, static_cast<int>(wy) + 2, Rgb(Shadow(wc)));
+        }
     }
     if (f & kFeatTail) {
-        int tx = sp.shape == Shape::kQuad ? 4 : 6;
-        c.Ellipse(static_cast<float>(tx), static_cast<float>(18 - bob), 3, 5, (f & kFeatFoxEars) ? accent : body);
+        if (f & kFeatFoxEars) {  // big fluffy tail with an accent tip
+            Toon(c, 5.5f, 21.0f - bob, 4.0f, 5.5f, body);
+            Toon(c, 4.5f, 16.5f - bob, 2.5f, 2.0f, acc);
+        } else if (f & kFeatCatEars) {  // thin curled cat tail
+            c.Line(9, 26, 4, 21 - bob, Rgb(body));
+            c.Line(10, 26, 5, 21 - bob, Rgb(body));
+            c.Rect(4, 18 - bob, 5, 20 - bob, Rgb(acc));
+        } else {  // short curly tail / robo antenna-tail
+            Toon(c, 7.5f, 24.0f - bob, 2.5f, 2.5f, sp.shape == Shape::kBot ? acc : body);
+        }
     }
     if (f & kFeatMane) {
-        c.Ellipse(static_cast<float>(a.hx - 2), static_cast<float>(a.hy), static_cast<float>(a.hr + 3),
-                  static_cast<float>(a.hr + 2), accent);
+        Toon(c, static_cast<float>(hx), hy + 4.0f, 12.0f, 6.0f, acc);
+    }
+    if (f & kFeatCatEars) {
+        c.Tri(hx - 7, hy - 12, 3, hy - 5, Rgb(body));
+        c.Tri(hx + 6, hy - 12, 3, hy - 5, Rgb(body));
+        c.Tri(hx - 7, hy - 10, 1, hy - 6, Rgb(acc));
+        c.Tri(hx + 6, hy - 10, 1, hy - 6, Rgb(acc));
+    }
+    if (f & kFeatFoxEars) {
+        c.Tri(hx - 7, hy - 14, 3, hy - 5, Rgb(body));
+        c.Tri(hx + 6, hy - 14, 3, hy - 5, Rgb(body));
+        c.Tri(hx - 7, hy - 14, 1, hy - 12, Rgb(acc));  // tips
+        c.Tri(hx + 6, hy - 14, 1, hy - 12, Rgb(acc));
+        c.Tri(hx - 7, hy - 10, 1, hy - 7, Rgb(belly));
+        c.Tri(hx + 6, hy - 10, 1, hy - 7, Rgb(belly));
+    }
+    if (f & kFeatBearEars) {
+        Toon(c, hx - 7.0f, hy - 6.5f, 3.0f, 3.0f, body);
+        Toon(c, hx + 7.0f, hy - 6.5f, 3.0f, 3.0f, body);
+        Flat(c, hx - 7.0f, hy - 6.5f, 1.5f, 1.5f, acc);
+        Flat(c, hx + 7.0f, hy - 6.5f, 1.5f, 1.5f, acc);
+    }
+    if (f & kFeatHorns) {
+        c.Tri(hx - 6, hy - 13, 1, hy - 6, Rgb(acc));
+        c.Tri(hx + 5, hy - 13, 1, hy - 6, Rgb(acc));
     }
 
+    // ---- body plan
     switch (sp.shape) {
         case Shape::kEgg: {
             int wob = frame ? 1 : 0;
-            c.Ellipse(16.0f + wob, 18, 10, 12.5f, body);
-            if (f & kFeatPattern) {
-                if (egg == 0) {
-                    for (auto [x, y] : {std::pair{11, 12}, {19, 10}, {14, 22}, {21, 19}, {9, 19}}) {
-                        c.Ellipse(static_cast<float>(x + wob), static_cast<float>(y), 2, 2, accent, false);
-                    }
-                } else {
-                    c.Rect(7 + wob, 16, 25 + wob, 17, acc);
-                    c.Rect(8 + wob, 22, 24 + wob, 22, acc_dark);
-                    c.Px(12 + wob, 16, kWhite);
+            float ex = 16.0f + wob;
+            Toon(c, ex, 18.0f, 10.0f, 12.5f, body);
+            if (egg == 0) {  // neon bio: zigzag band + spots
+                for (int x = 7; x <= 24; x++) {
+                    int y = 17 + ((x / 2) & 1);
+                    c.Px(x + wob, y, Rgb(acc));
+                    c.Px(x + wob, y + 1, Rgb(acc));
+                }
+                for (auto [x, y] : {std::pair{11, 11}, {20, 9}, {13, 24}, {21, 23}}) {
+                    Flat(c, static_cast<float>(x + wob), static_cast<float>(y), 1.6f, 1.6f, 0x39FF14);
+                }
+            } else {  // chrome core: bands + rivets
+                c.Rect(7 + wob, 14, 24 + wob, 15, Rgb(acc));
+                c.Rect(7 + wob, 21, 24 + wob, 21, Rgb(Shadow(acc)));
+                for (int x : {9, 13, 18, 22}) {
+                    c.Px(x + wob, 18, Rgb(0xFFD600));
                 }
             }
-            face = false;
-            break;
-        }
-        case Shape::kBlob: {
-            float rx = bob ? 12.5f : 11.0f, ry = bob ? 8.0f : 9.5f;
-            c.Ellipse(16, 31.5f - ry, rx, ry, body);
-            if (f & kFeatDrip) {
-                c.Rect(8, 27, 9, 30, acc);
-                c.Rect(22, 26, 23, 30, acc);
+            if (frame) {  // glowing cracks
+                uint16_t glow = Rgb(Light(acc));
+                const int pts[][2] = {{8, 11}, {11, 8}, {14, 12}, {17, 7}, {20, 11}, {23, 9}};
+                for (int i = 0; i < 5; i++) {
+                    c.Line(pts[i][0] + wob, pts[i][1], pts[i + 1][0] + wob, pts[i + 1][1], glow);
+                }
+                for (int i = 0; i < 6; i++) {
+                    c.Px(pts[i][0] + wob, pts[i][1] - 1, Rgb(acc));
+                }
             }
-            a.hy = static_cast<int>(31.5f - ry) - 1;
+            has_face = false;
+            draw_head = false;
             break;
         }
-        case Shape::kBot: {
-            c.Rect(10, 22 + bob, 22, 28, dark);                      // torso
-            c.Rect(12, 23 + bob, 20, 27, Rgb(Scale(body, 85)));
-            c.Px(16, 25 + bob, acc);
-            c.Rect(11, 29, 13, 31 - bob, dark);                       // legs
-            c.Rect(19, 29, 21, 30 + bob, dark);
-            c.Ellipse(16, static_cast<float>(a.hy), 9, 8, body);      // head
+        case Shape::kBlob: {  // squishy mochi: the whole pet is one head
+            float rx = bob ? 13.0f : 12.0f, ry = bob ? 9.0f : 9.5f;
+            Toon(c, 16.0f, 31.5f - ry, rx, ry, body);
+            if (f & kFeatDrip) {
+                c.Rect(7, 26, 8, 30 + bob, Rgb(body));
+                c.Rect(23, 27, 24, 31 - bob, Rgb(body));
+                c.Px(7, 31 - bob, Rgb(acc));
+                c.Px(24, 30 + bob, Rgb(acc));
+            } else {  // floating data bit
+                c.Rect(15, 8 - bob, 16, 9 - bob, Rgb(acc));
+                c.Px(15, 8 - bob, kWhite);
+            }
+            c.Rect(9, 16 + bob, 10, 16 + bob, kWhite);  // mochi shine
+            face.hy = 22 + bob;
+            draw_head = false;
             break;
         }
         case Shape::kQuad: {
-            c.Ellipse(13, static_cast<float>(21 + bob), 9, 6, body);  // body
-            int l0 = bob ? 1 : 0, l1 = 1 - l0;
-            c.Rect(6, 25, 7, 30 + l0, dark);                          // legs
-            c.Rect(10, 25, 11, 30 + l1, dark);
-            c.Rect(16, 25, 17, 30 + l0, dark);
-            c.Rect(19, 25, 20, 30 + l1, dark);
-            c.Ellipse(static_cast<float>(a.hx), static_cast<float>(a.hy), 7, 6, body);  // head
-            c.Ellipse(static_cast<float>(a.hx + 5), static_cast<float>(a.hy + 3), 3, 2, Scale(body, 115), false);
-            c.Px(a.hx + 7, a.hy + 2, Rgb(0x101020));                  // nose
-            face_dx = 1;
+            bool pug = (f & kFeatFloppyEars) != 0;
+            ChibiBody(c, hx, body, belly, bob, pug ? 8.0f : 7.0f);
+            face.muzzle = true;
+            if (pug) {
+                face.body = Shadow(Shadow(body));  // dark pug mask (Light() of it)
+            }
+            break;
+        }
+        case Shape::kBot: {
+            Toon(c, 10.0f, 29.5f, 2.5f, 2.0f, 0x404858);  // wheels / feet
+            Toon(c, 22.0f, 29.5f, 2.5f, 2.0f, 0x404858);
+            Toon(c, 16.0f, 25.0f, 6.5f, 4.5f, Shadow(body));
+            c.Rect(15, 24, 16, 25, Rgb(bob ? Light(acc) : acc));  // chest light
+            Toon(c, 8.5f, 24.5f, 2.0f, 2.0f, body);
+            Toon(c, 23.5f, 24.5f, 2.0f, 2.0f, body);
+            head_ry = 8.5f;
             break;
         }
         case Shape::kBird: {
-            c.Ellipse(16, static_cast<float>(20 + bob), 8, 9, body);
-            c.Ellipse(16, static_cast<float>(23 + bob), 5, 5, Scale(body, 140), false);  // belly
-            c.Rect(12, 29, 13, 31, acc);
-            c.Rect(19, 29, 20, 31, acc);
-            c.Ellipse(16, static_cast<float>(a.hy), 7, 6, body);
-            break;
-        }
-        case Shape::kCube: {
-            c.Rect(7, 9 + bob, 25, 28, Rgb(Scale(body, 80)));
-            c.Rect(8, 10 + bob, 24, 27, Rgb(body));
-            c.Rect(8, 10 + bob, 24, 11 + bob, Rgb(Scale(body, 130)));
-            c.Rect(22, 12 + bob, 24, 27, dark);
-            c.Rect(10, 29, 13, 31, dark);
-            c.Rect(19, 29, 22, 31, dark);
-            c.Rect(11, 21 + bob, 21, 22 + bob, Rgb(0x101020));        // grille mouth
+            Toon(c, 16.0f, 25.0f, 7.0f, 5.0f, body);
+            Flat(c, 16.0f, 26.0f, 4.0f, 3.0f, belly);
+            c.Rect(12, 29, 13, 31, Rgb(acc));  // talons
+            c.Rect(18, 29, 19, 31, Rgb(acc));
+            Toon(c, 8.0f, 24.0f - bob, 2.5f, 4.0f, Shadow(body));  // little wings
+            Toon(c, 24.0f, 24.0f - bob, 2.5f, 4.0f, Shadow(body));
+            if (!face.visor) {  // owl ear tufts
+                c.Tri(hx - 7, hy - 11, 2, hy - 5, Rgb(body));
+                c.Tri(hx + 6, hy - 11, 2, hy - 5, Rgb(body));
+            }
+            face.beak = (f & kFeatBeak) != 0;
             break;
         }
         case Shape::kKnight: {
-            c.Rect(10, 14 + bob, 22, 24, Rgb(body));                  // torso
-            c.Rect(19, 14 + bob, 22, 24, dark);
-            c.Rect(12, 16 + bob, 20, 18 + bob, acc);                  // chest plate
-            c.Rect(7, 15 + bob, 9, 23, dark);                         // arms
-            c.Rect(23, 15 + bob, 25, 23, dark);
-            c.Rect(11, 25, 14, 31 - bob, dark);                       // legs
-            c.Rect(18, 25, 21, 30 + bob, dark);
-            c.Ellipse(16, static_cast<float>(a.hy), 6, 6, body);
-            break;
-        }
-        case Shape::kSerpent: {
-            for (int i = 0; i < 9; i++) {
-                float t = static_cast<float>(i) / 8.0f;
-                float x = 5 + t * 15;
-                float y = 26 - t * 10 + sinf(t * 7.0f + bob * 1.2f) * 3;
-                c.Ellipse(x, y, 4, 3.5f, i % 2 ? body : Scale(body, 85));
+            uint32_t armor = Shadow(body);
+            Toon(c, 12.5f, 29.5f, 2.5f, 2.0f, 0x404858);
+            Toon(c, 19.5f, 29.5f - bob, 2.5f, 2.0f, 0x404858);
+            Toon(c, 16.0f, 25.0f, 7.0f, 4.6f, body);
+            c.Rect(14, 23, 17, 26, Rgb(armor));
+            c.Rect(15, 24, 16, 25, Rgb(acc));  // core gem
+            Toon(c, 8.0f, 24.5f, 2.2f, 2.2f, armor);
+            Toon(c, 24.0f, 24.5f, 2.2f, 2.2f, armor);
+            if ((f & kFeatHorns) && face.visor) {  // aegis shield
+                c.Rect(23, 21, 27, 27, Rgb(acc));
+                c.Rect(24, 22, 26, 26, Rgb(Shadow(acc)));
+                c.Rect(25, 23, 25, 25, kWhite);
             }
-            c.Ellipse(static_cast<float>(a.hx), static_cast<float>(a.hy), 6, 5, body);
-            c.Px(a.hx + 6, a.hy + 2, Rgb(0xFF2E97));                  // tongue
-            c.Px(a.hx + 7, a.hy + 3, Rgb(0xFF2E97));
-            face_dx = 1;
+            if (f & kFeatWings) {  // valkyrie crest
+                c.Rect(15, hy - 11, 16, hy - 7, Rgb(acc));
+            }
+            face.fangs = (f & kFeatHorns) && !face.visor;
             break;
         }
-        case Shape::kSphere: {
-            int fy = bob ? -1 : 0;
-            a.hy = 14 + fy;
-            c.Ellipse(16, static_cast<float>(a.hy), 9, 9, body);
-            c.Ring(16, static_cast<float>(a.hy + 2), 14, 3.5f, acc);  // orbit ring
-            c.Ellipse(16, 30, 5, 1.5f, 0x202030, false);              // hover shadow
+        case Shape::kSerpent: {  // coiled chibi snake
+            Toon(c, 16.0f, 27.5f, 10.0f, 3.5f, body);
+            Toon(c, 16.0f, 23.0f + bob * 0.5f, 7.5f, 3.0f, Shadow(body));
+            for (int x = 11; x <= 20; x += 3) {
+                c.Px(x, 28, Rgb(acc));  // belly scales
+            }
+            c.Tri(27, 24, 1, 27, Rgb(body));  // tail tip
+            head_rx = 10.5f;
+            head_ry = 7.5f;
+            break;
+        }
+        case Shape::kSphere: {  // floating orb with a sphinx headdress
+            Flat(c, 16.0f, 30.5f, 5.0f, 1.3f, 0x202030);  // hover shadow
+            for (int i = 0; i < 64; i++) {  // back half of the orbit ring
+                float a = static_cast<float>(i) * 6.2831853f / 64.0f;
+                if (sinf(a) < 0) {
+                    c.Px(static_cast<int>(lroundf(16 + 14.0f * cosf(a))),
+                         static_cast<int>(lroundf(hy + 4.0f + 3.5f * sinf(a))), Rgb(Shadow(acc)));
+                }
+            }
+            for (int y = hy - 2; y <= hy + 9; y++) {  // striped side flaps
+                uint16_t s = Rgb(((y - hy) & 2) ? acc : 0xFFD600);
+                c.Rect(5, y, 7, y, s);
+                c.Rect(24, y, 26, y, s);
+            }
             break;
         }
         case Shape::kApe: {
-            c.Ellipse(16, static_cast<float>(20 + bob), 12, 9, body);
-            c.Rect(3, 17 + bob, 7, 30, dark);                         // long arms
-            c.Rect(25, 17 + bob, 29, 30, dark);
-            c.Rect(10, 27, 14, 31, dark);
-            c.Rect(18, 27, 22, 31, dark);
-            c.Ellipse(16, 21 + bob, 6, 5, Scale(body, 150), false);   // chest
-            c.Ellipse(16, static_cast<float>(a.hy), 7, 6, body);
+            ChibiBody(c, hx, body, belly, bob, 9.0f);
+            Toon(c, 5.0f, 26.0f, 3.2f, 3.0f, Shadow(body));  // big fists
+            Toon(c, 27.0f, 26.0f, 3.2f, 3.0f, Shadow(body));
+            c.Rect(15, 24, 16, 25, Rgb(acc));  // reactor
+            face.muzzle = !face.visor;
+            head_rx = 9.5f;
             break;
         }
         case Shape::kMantis: {
-            c.Ellipse(13, static_cast<float>(21 + bob), 8, 4, body);  // abdomen
-            c.Ellipse(18, static_cast<float>(16 + bob), 3, 5, body);  // thorax
-            c.Line(20, 15 + bob, 26, 12 - bob, acc);                  // scythes
-            c.Line(26, 12 - bob, 25, 18, acc);
-            c.Line(19, 17 + bob, 24, 16, acc_dark);
-            for (int lx : {9, 13, 17}) {
-                c.Line(lx, 24 + bob, lx - 2 + bob, 31, dark);
+            Toon(c, 16.0f, 25.0f, 5.0f, 4.5f, body);
+            for (int lx : {12, 19}) {
+                c.Line(lx, 28, lx - 2 + (lx > 16 ? 4 : 0), 31, Rgb(Shadow(body)));
             }
-            c.Ellipse(static_cast<float>(a.hx), static_cast<float>(a.hy), 5, 4, body);
+            c.Line(11, 24, 6, 18 - bob, Rgb(acc));  // raised scythes
+            c.Line(6, 18 - bob, 7, 24, Rgb(acc));
+            c.Line(20, 24, 25, 18 - bob, Rgb(acc));
+            c.Line(25, 18 - bob, 24, 24, Rgb(acc));
+            head_rx = 9.5f;
+            head_ry = 7.5f;
+            break;
+        }
+        case Shape::kWorm: {  // segmented caterpillar trailing left
+            for (int i = 0; i < 3; i++) {
+                float sx = 4.5f + i * 4.5f, sy = 26.5f - (((i + frame) & 1) ? 1.0f : 0.0f);
+                Toon(c, sx, sy, 3.5f, 3.5f, i % 2 ? acc : body);
+                c.Px(static_cast<int>(sx), 30, Rgb(Shadow(body)));  // nub feet
+            }
+            Toon(c, 19.0f, 26.5f, 5.0f, 4.0f, body);
+            head_rx = 9.0f;
+            break;
+        }
+        case Shape::kCrt: {  // retro CRT buddy
+            Toon(c, 12.5f, 29.5f, 2.5f, 2.0f, Shadow(body));
+            Toon(c, 19.5f, 29.5f - bob, 2.5f, 2.0f, Shadow(body));
+            c.Rect(13, 22, 18, 24, Rgb(0x404858));  // neck stand
+            Toon(c, 16.0f, 26.0f, 6.0f, 3.2f, body);
+            int top = hy - 8;
+            c.Rect(6, top, 25, top + 15, Rgb(body));
+            c.Rect(6, top, 25, top, Rgb(Light(body)));
+            c.Rect(23, top + 1, 25, top + 15, Rgb(Shadow(body)));
+            c.Rect(8, top + 2, 21, top + 13, Rgb(kScreen));
+            for (int y = top + 3; y <= top + 12; y += 2) {  // scanlines
+                c.Rect(8, y, 21, y, Rgb(0x1C2A30));
+            }
+            c.Px(24, top + 4, Rgb(acc));  // knobs
+            c.Px(24, top + 7, Rgb(0xFF2E97));
+            c.Px(6, top, kKey);
+            c.Px(25, top, kKey);
+            c.Px(6, top + 15, kKey);
+            c.Px(25, top + 15, kKey);
+            face.hx = 15;
+            face.led = true;
+            draw_head = false;
+            break;
+        }
+        case Shape::kCube: {  // Scrap-Can: a chibi trash can peeking out
+            c.Rect(10, 30, 12, 31, Rgb(Shadow(body)));
+            c.Rect(19, 30 - bob, 21, 31 - bob, Rgb(Shadow(body)));
+            c.Rect(8, 11, 23, 29, Rgb(body));
+            for (int x = 10; x <= 21; x += 4) {
+                c.Rect(x, 12, x, 28, Rgb(Shadow(body)));  // ridges
+            }
+            c.Rect(21, 11, 23, 29, Rgb(Shadow(body)));
+            int lid = 8 - bob;  // lid lifts on frame 1
+            c.Rect(6, lid, 25, lid + 2, Rgb(Light(body)));
+            c.Rect(14, lid - 2, 17, lid - 1, Rgb(Shadow(body)));
+            c.Rect(8, 13, 20, 19, Rgb(body));  // face plate
+            face.hy = 16;
+            draw_head = false;
             break;
         }
     }
 
-    // Head features.
-    if (f & kFeatCatEars) {
-        c.Tri(a.hx - a.hr + 2, a.hy - a.hr - 3, 2, a.hy - a.hr + 2, Rgb(body));
-        c.Tri(a.hx + a.hr - 2, a.hy - a.hr - 3, 2, a.hy - a.hr + 2, Rgb(body));
-        c.Px(a.hx - a.hr + 2, a.hy - a.hr, acc);
-        c.Px(a.hx + a.hr - 2, a.hy - a.hr, acc);
-    }
-    if (f & kFeatFoxEars) {
-        c.Tri(a.hx - a.hr + 2, a.hy - a.hr - 5, 2, a.hy - a.hr + 2, Rgb(body));
-        c.Tri(a.hx + a.hr - 2, a.hy - a.hr - 5, 2, a.hy - a.hr + 2, Rgb(body));
-        c.Tri(a.hx - a.hr + 2, a.hy - a.hr - 5, 1, a.hy - a.hr - 3, acc);
-        c.Tri(a.hx + a.hr - 2, a.hy - a.hr - 5, 1, a.hy - a.hr - 3, acc);
-    }
-    if (f & kFeatHorns) {
-        c.Tri(a.hx - a.hr + 1, a.hy - a.hr - 4, 1, a.hy - a.hr + 1, acc);
-        c.Tri(a.hx + a.hr - 1, a.hy - a.hr - 4, 1, a.hy - a.hr + 1, acc);
-    }
-    if (f & kFeatAntenna) {
-        c.Line(a.hx, a.hy - a.hr, a.hx + 2, a.hy - a.hr - 5, dark);
-        c.Rect(a.hx + 2, a.hy - a.hr - 7 + bob, a.hx + 3, a.hy - a.hr - 6 + bob, acc);
-    }
-    if (f & kFeatSpikes) {
-        for (int i = -1; i <= 1; i++) {
-            c.Tri(a.hx + i * 3 - 1, a.hy - a.hr - 3, 1, a.hy - a.hr, acc);
+    if (draw_head) {
+        uint32_t head_col = body;
+        Toon(c, static_cast<float>(hx), static_cast<float>(hy), head_rx, head_ry, head_col);
+        if (sp.shape == Shape::kBot) {  // face screen with LED eyes
+            c.Rect(hx - 8, hy - 3, hx + 7, hy + 5, Rgb(kScreen));
+            c.Px(hx - 8, hy - 3, Rgb(body));
+            c.Px(hx + 7, hy - 3, Rgb(body));
+            c.Px(hx - 8, hy + 5, Rgb(body));
+            c.Px(hx + 7, hy + 5, Rgb(body));
+            face.led = true;
+        }
+        if (sp.shape == Shape::kApe && !sick) {  // brow ridge
+            c.Rect(hx - 6, hy - 3, hx + 5, hy - 3, Rgb(Shadow(body)));
+        }
+        if (sp.shape == Shape::kSerpent) {  // forked tongue
+            c.Rect(hx - 1, hy + 5, hx, hy + 5, Rgb(0xFF2E97));
+            c.Px(hx - 2, hy + 6, Rgb(0xFF2E97));
+            c.Px(hx + 1, hy + 6, Rgb(0xFF2E97));
         }
     }
-    if (f & kFeatBeak) {
-        int bx = a.hx + (sp.shape == Shape::kBird ? 0 : 3);
-        c.Rect(bx - 1, a.hy + 2, bx + 1, a.hy + 3, acc);
-        c.Px(bx, a.hy + 4, acc_dark);
+
+    // ---- features drawn over the head
+    if (f & kFeatFloppyEars) {
+        uint32_t ec = sp.shape == Shape::kBot ? acc : Shadow(Shadow(body));
+        Toon(c, hx - 10.0f, hy + 0.5f, 2.6f, 5.0f, ec);
+        Toon(c, hx + 10.0f, hy + 0.5f, 2.6f, 5.0f, ec);
+    }
+    if (f & kFeatHeadset) {
+        uint16_t band = Rgb(0x404858);
+        for (int x = hx - 9; x <= hx + 8; x++) {
+            float t = (x + 0.5f - hx) / 10.5f;
+            int y = hy - static_cast<int>(lroundf(9.0f * sqrtf(std::max(0.0f, 1.0f - t * t))));
+            c.Px(x, y, band);
+        }
+        c.Rect(hx - 11, hy - 2, hx - 9, hy + 2, Rgb(acc));
+        c.Rect(hx + 8, hy - 2, hx + 10, hy + 2, Rgb(acc));
+        c.Line(hx - 10, hy + 3, hx - 6, hy + 6, band);  // mic boom
+        c.Px(hx - 5, hy + 6, Rgb(0x39FF14));
+    }
+    if (f & kFeatAntenna) {
+        bool twin = sp.shape == Shape::kWorm || sp.shape == Shape::kMantis || sp.shape == Shape::kCrt;
+        uint16_t tip = Rgb(bob ? Light(acc) : acc);
+        int base = sp.shape == Shape::kCrt ? hy - 8 : hy - 7;
+        if (twin) {
+            c.Line(hx - 3, base, hx - 6, base - 5, Rgb(0x404858));
+            c.Line(hx + 2, base, hx + 5, base - 5, Rgb(0x404858));
+            c.Rect(hx - 7, base - 7, hx - 6, base - 6, tip);
+            c.Rect(hx + 5, base - 7, hx + 6, base - 6, tip);
+        } else {
+            c.Line(hx, base, hx + 3, base - 5, Rgb(0x404858));
+            c.Rect(hx + 3, base - 7, hx + 4, base - 6, tip);
+        }
+    }
+    if (f & kFeatSpikes) {
+        int top = sp.shape == Shape::kBlob ? 13 : sp.shape == Shape::kCube ? 8 - bob : hy - 7;
+        for (int x : {hx - 5, hx - 1, hx, hx + 4}) {
+            c.Tri(x, top - 5, 1, top, Rgb(acc));
+        }
     }
     if (f & kFeatBolt) {
-        int bx = sp.shape == Shape::kQuad ? 11 : 15, by = 18 + bob;
-        c.Line(bx, by, bx + 2, by + 2, acc);
-        c.Line(bx + 2, by + 2, bx, by + 3, acc);
-        c.Line(bx, by + 3, bx + 2, by + 5, acc);
+        Bolt(c, hx - 1, hy - 7, Rgb(acc));  // forehead mark
+    }
+    if (has_face) {
+        DrawFace(c, face);
     }
     if (f & kFeatRust) {
         uint16_t rust = Rgb(0x8A4A20);
-        for (auto [x, y] : {std::pair{10, 14}, {20, 24}, {12, 26}, {23, 17}}) {
-            c.Px(x, y + bob, rust);
-            c.Px(x + 1, y + bob, rust);
-        }
-    }
-    if (face) {
-        Eyes(c, a, sp.eye, (f & kFeatVisor) != 0, sick, face_dx);
-        if (!(f & kFeatBeak) && sp.shape != Shape::kCube) {
-            c.Px(a.hx + face_dx, a.hy + a.hr / 2 + 1, Rgb(Scale(body, 40)));  // mouth
+        for (auto [x, y] : {std::pair{9, 22}, {20, 25}, {12, 27}, {22, 14}, {7, 9}}) {
+            if (c.Get(x, y) != kKey) {
+                c.Px(x, y, rust);
+            }
+            if (c.Get(x + 1, y) != kKey) {
+                c.Px(x + 1, y, rust);
+            }
         }
     }
     c.Outline();
@@ -474,6 +729,250 @@ void DrawWear(uint16_t* out, int index, Anchor a) {
             c.Rect(a.hx - 6, top - 8, a.hx - 5, top - 7, k);
             c.Rect(a.hx + 5, top - 8, a.hx + 6, top - 7, k);
             break;
+    }
+    c.Outline();
+}
+
+// ============================================================== food icons
+//
+// 20 x 20 icons from a tiny op list. tools/tama_assets.py parses this table
+// from the source (keep one op per line), so the SD art matches exactly.
+// Ellipse args are in half pixels (cx*2, cy*2, rx*2, ry*2); the others are
+// whole pixels: rect x0 y0 x1 y1 / line x0 y0 x1 y1 / px x y / tri apex-x
+// apex-y half-width base-y (base-y < apex-y points down) / hole = clear.
+
+namespace {
+
+enum FoodOp : uint8_t { kOpEnd, kOpToon, kOpFlat, kOpHole, kOpRect, kOpLine, kOpPx, kOpTri };
+struct FoodStep {
+    FoodOp op;
+    uint32_t color;
+    int8_t a, b, c, d;
+};
+
+// clang-format off
+constexpr FoodStep kFoodArt[] = {
+    // meal 0 Cyber-Ration
+    {kOpRect, 0x5A6A8A, 2, 7, 17, 13},
+    {kOpRect, 0xC8D4E8, 3, 7, 16, 13},
+    {kOpRect, 0xFFFFFF, 3, 7, 16, 7},
+    {kOpRect, 0x00F5FF, 6, 9, 13, 11},
+    {kOpPx, 0x0D0A1A, 8, 10, 0, 0},
+    {kOpPx, 0x0D0A1A, 11, 10, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // meal 1 Synth-Noodles
+    {kOpToon, 0xFF2E97, 20, 24, 16, 12},
+    {kOpFlat, 0xFFD08A, 20, 18, 15, 5},
+    {kOpLine, 0xFFF0A0, 5, 9, 9, 10},
+    {kOpLine, 0xFFF0A0, 9, 9, 14, 10},
+    {kOpPx, 0x39FF14, 12, 9, 0, 0},
+    {kOpLine, 0xC08850, 12, 1, 16, 9},
+    {kOpLine, 0xC08850, 14, 1, 17, 8},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // meal 2 Byte-Burger
+    {kOpToon, 0xE0A050, 20, 15, 16, 9},
+    {kOpPx, 0xFFFFFF, 7, 5, 0, 0},
+    {kOpPx, 0xFFFFFF, 11, 4, 0, 0},
+    {kOpPx, 0xFFFFFF, 13, 6, 0, 0},
+    {kOpRect, 0x39FF14, 2, 11, 17, 11},
+    {kOpRect, 0xFFD600, 3, 12, 16, 12},
+    {kOpRect, 0x6A3A20, 3, 13, 16, 14},
+    {kOpToon, 0xD09040, 20, 32, 15, 4},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // meal 3 Nano-Bento
+    {kOpRect, 0x2A2A40, 2, 5, 17, 15},
+    {kOpRect, 0xF0F0F0, 3, 6, 8, 14},
+    {kOpRect, 0xFF7A5C, 10, 6, 16, 9},
+    {kOpRect, 0x39FF14, 10, 11, 16, 14},
+    {kOpPx, 0xFF2E97, 5, 9, 0, 0},
+    {kOpRect, 0x00F5FF, 2, 5, 17, 5},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // meal 4 Tempura-Chips
+    {kOpToon, 0xFFC860, 14, 18, 7, 5},
+    {kOpToon, 0xFFB040, 24, 16, 7, 5},
+    {kOpToon, 0xFFD890, 20, 22, 8, 4},
+    {kOpRect, 0xFF2E97, 3, 12, 16, 16},
+    {kOpRect, 0xFFFFFF, 3, 12, 16, 12},
+    {kOpRect, 0x00F5FF, 6, 14, 13, 14},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // meal 5 Katsu-Don (chicken)
+    {kOpToon, 0x5AA8FF, 20, 26, 16, 11},
+    {kOpFlat, 0xF8F8F0, 20, 19, 15, 5},
+    {kOpRect, 0xD08A30, 5, 7, 14, 10},
+    {kOpRect, 0xF0B050, 5, 7, 14, 7},
+    {kOpPx, 0x6A3A20, 8, 8, 0, 0},
+    {kOpPx, 0x6A3A20, 11, 8, 0, 0},
+    {kOpRect, 0xFFE040, 12, 10, 15, 11},
+    {kOpPx, 0x39FF14, 6, 11, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // meal 6 Plasma-Curry
+    {kOpToon, 0xD8D8E8, 20, 24, 18, 9},
+    {kOpToon, 0xF8F8F0, 14, 21, 8, 5},
+    {kOpToon, 0xFF7A1C, 25, 24, 10, 6},
+    {kOpPx, 0xC060FF, 11, 11, 0, 0},
+    {kOpPx, 0xC060FF, 14, 12, 0, 0},
+    {kOpPx, 0x00F5FF, 13, 10, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // meal 7 Data-Dumplings
+    {kOpToon, 0xF0E8D8, 11, 25, 8, 6},
+    {kOpToon, 0xF0E8D8, 29, 25, 8, 6},
+    {kOpToon, 0xF8F0E0, 20, 19, 8, 6},
+    {kOpLine, 0xC8B8A0, 9, 7, 11, 9},
+    {kOpPx, 0x00F5FF, 4, 3, 0, 0},
+    {kOpPx, 0x00F5FF, 15, 2, 0, 0},
+    {kOpPx, 0x00F5FF, 10, 1, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // meal 8 Grid-Wrap
+    {kOpToon, 0xE8C890, 18, 22, 15, 9},
+    {kOpToon, 0x39FF14, 32, 18, 5, 6},
+    {kOpPx, 0xFF3B3B, 16, 8, 0, 0},
+    {kOpLine, 0x00F5FF, 4, 9, 13, 9},
+    {kOpLine, 0x00F5FF, 6, 7, 6, 14},
+    {kOpLine, 0x00F5FF, 10, 7, 10, 14},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // meal 9 Wagyu-Skewer
+    {kOpLine, 0xC08850, 2, 17, 17, 2},
+    {kOpToon, 0xB04A30, 12, 26, 6, 6},
+    {kOpToon, 0xB04A30, 20, 18, 6, 6},
+    {kOpToon, 0xB04A30, 28, 10, 6, 6},
+    {kOpPx, 0x39FF14, 8, 10, 0, 0},
+    {kOpPx, 0x39FF14, 12, 6, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // snack 0 Neon-Boba
+    {kOpRect, 0xFFB0D8, 6, 5, 13, 16},
+    {kOpRect, 0xFFD0E8, 6, 5, 7, 16},
+    {kOpRect, 0x00F5FF, 5, 4, 14, 5},
+    {kOpRect, 0xFFD600, 11, 0, 12, 3},
+    {kOpPx, 0x3A1A2A, 8, 14, 0, 0},
+    {kOpPx, 0x3A1A2A, 10, 15, 0, 0},
+    {kOpPx, 0x3A1A2A, 12, 14, 0, 0},
+    {kOpPx, 0x3A1A2A, 9, 13, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // snack 1 Plasma-Donut
+    {kOpToon, 0xE0A060, 20, 20, 16, 14},
+    {kOpFlat, 0xFF2E97, 20, 18, 14, 10},
+    {kOpHole, 0, 20, 19, 5, 4},
+    {kOpPx, 0x00F5FF, 6, 7, 0, 0},
+    {kOpPx, 0xFFD600, 13, 6, 0, 0},
+    {kOpPx, 0x39FF14, 14, 11, 0, 0},
+    {kOpPx, 0xFFFFFF, 5, 11, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // snack 2 Volt-Candy
+    {kOpTri, 0xFFE880, 3, 10, 3, 3},
+    {kOpRect, 0xFFE880, 2, 7, 4, 13},
+    {kOpRect, 0xFFE880, 15, 7, 17, 13},
+    {kOpToon, 0xFFD600, 20, 20, 11, 9},
+    {kOpLine, 0x0D0A1A, 10, 7, 8, 10},
+    {kOpLine, 0x0D0A1A, 8, 10, 11, 10},
+    {kOpLine, 0x0D0A1A, 11, 10, 9, 13},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // snack 3 Matcha-Gel
+    {kOpToon, 0xFFFFFF, 20, 31, 17, 3},
+    {kOpToon, 0x7AD050, 20, 22, 13, 13},
+    {kOpRect, 0x5AB040, 4, 14, 15, 14},
+    {kOpPx, 0xFFFFFF, 7, 7, 0, 0},
+    {kOpPx, 0xFFFFFF, 8, 6, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // snack 4 Holo-Mochi (dango)
+    {kOpLine, 0xC08850, 10, 0, 10, 19},
+    {kOpToon, 0xFFB0D0, 21, 9, 7, 6},
+    {kOpToon, 0xF8F8FF, 21, 20, 7, 6},
+    {kOpToon, 0x90F0C0, 21, 31, 7, 6},
+    {kOpPx, 0x00F5FF, 8, 9, 0, 0},
+    {kOpPx, 0xFF2E97, 12, 10, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // snack 5 Byte-Pudding
+    {kOpToon, 0xFFFFFF, 20, 31, 17, 3},
+    {kOpRect, 0xFFD890, 5, 7, 14, 14},
+    {kOpRect, 0xFFE8B0, 5, 7, 6, 14},
+    {kOpRect, 0x8A4A20, 6, 5, 13, 7},
+    {kOpRect, 0xC07030, 7, 5, 12, 5},
+    {kOpPx, 0xFF2E97, 9, 4, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // snack 6 Cyber-Taiyaki
+    {kOpTri, 0xC88840, 16, 10, 4, 15},
+    {kOpTri, 0xC88840, 16, 10, 4, 5},
+    {kOpToon, 0xD8A050, 18, 20, 13, 9},
+    {kOpPx, 0x0D0A1A, 5, 8, 0, 0},
+    {kOpPx, 0x00F5FF, 5, 7, 0, 0},
+    {kOpLine, 0xA06830, 9, 8, 11, 10},
+    {kOpLine, 0xA06830, 11, 8, 13, 10},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // snack 7 Pixel-Ice
+    {kOpTri, 0xE0A060, 10, 18, 4, 10},
+    {kOpToon, 0x7AF0FF, 20, 14, 11, 9},
+    {kOpRect, 0xFF2E97, 7, 4, 8, 5},
+    {kOpRect, 0xFFD600, 12, 6, 13, 7},
+    {kOpPx, 0xFFFFFF, 8, 7, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // snack 8 Spark-Cookie
+    {kOpToon, 0xC88850, 20, 20, 15, 14},
+    {kOpPx, 0x4A2A10, 7, 7, 0, 0},
+    {kOpPx, 0x4A2A10, 12, 9, 0, 0},
+    {kOpPx, 0x4A2A10, 8, 12, 0, 0},
+    {kOpPx, 0x4A2A10, 13, 13, 0, 0},
+    {kOpPx, 0xFFD600, 16, 2, 0, 0},
+    {kOpPx, 0xFFD600, 17, 3, 0, 0},
+    {kOpPx, 0xFFD600, 3, 15, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+    // snack 9 Yuzu-Fizz (soda)
+    {kOpRect, 0xFFE040, 6, 4, 13, 17},
+    {kOpRect, 0xFFF0A0, 6, 4, 7, 17},
+    {kOpRect, 0x39FF14, 6, 9, 13, 12},
+    {kOpRect, 0xC8D4E8, 7, 3, 12, 3},
+    {kOpPx, 0xFFFFFF, 3, 5, 0, 0},
+    {kOpPx, 0xFFFFFF, 16, 8, 0, 0},
+    {kOpPx, 0xFFFFFF, 15, 3, 0, 0},
+    {kOpEnd, 0, 0, 0, 0, 0},
+};
+// clang-format on
+
+}  // namespace
+
+void DrawFood(uint16_t* out, int icon) {
+    Canvas c{out, kFoodSize, kFoodSize};
+    c.Clear(kKey);
+    int n = 0;
+    size_t i = 0;
+    while (i < sizeof(kFoodArt) / sizeof(kFoodArt[0]) && n < icon) {  // skip to this icon
+        if (kFoodArt[i++].op == kOpEnd) {
+            n++;
+        }
+    }
+    for (; i < sizeof(kFoodArt) / sizeof(kFoodArt[0]) && kFoodArt[i].op != kOpEnd; i++) {
+        const FoodStep& s = kFoodArt[i];
+        uint16_t col = Rgb(s.color);
+        switch (s.op) {
+            case kOpToon: Toon(c, s.a / 2.0f, s.b / 2.0f, s.c / 2.0f, s.d / 2.0f, s.color); break;
+            case kOpFlat: Flat(c, s.a / 2.0f, s.b / 2.0f, s.c / 2.0f, s.d / 2.0f, s.color); break;
+            case kOpHole: {
+                float cx = s.a / 2.0f, cy = s.b / 2.0f, rx = s.c / 2.0f, ry = s.d / 2.0f;
+                for (int y = 0; y < kFoodSize; y++) {
+                    for (int x = 0; x < kFoodSize; x++) {
+                        float dx = (x + 0.5f - cx) / rx, dy = (y + 0.5f - cy) / ry;
+                        if (dx * dx + dy * dy <= 1.0f) {
+                            c.Px(x, y, kKey);
+                        }
+                    }
+                }
+                break;
+            }
+            case kOpRect: c.Rect(s.a, s.b, s.c, s.d, col); break;
+            case kOpLine: c.Line(s.a, s.b, s.c, s.d, col); break;
+            case kOpPx: c.Px(s.a, s.b, col); break;
+            case kOpTri:
+                if (s.d >= s.b) {
+                    c.Tri(s.a, s.b, s.c, s.d, col);
+                } else {  // pointing down: apex at the bottom
+                    int hgt = std::max(1, s.b - s.d);
+                    for (int y = s.d; y <= s.b; y++) {
+                        int half = s.c * (s.b - y) / hgt;
+                        c.Rect(s.a - half, y, s.a + half, y, col);
+                    }
+                }
+                break;
+            case kOpEnd: break;
+        }
     }
     c.Outline();
 }

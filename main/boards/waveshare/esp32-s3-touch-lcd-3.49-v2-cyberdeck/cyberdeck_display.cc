@@ -22,6 +22,7 @@
 #include "config.h"
 #include "cyberdeck_settings.h"
 #include "lvgl_theme.h"
+#include "music_player.h"
 #include "sd_voice.h"
 
 #define TAG "CyberdeckDisplay"
@@ -306,6 +307,17 @@ void CyberdeckDisplay::SetupUI() {
     }
     BuildAnyaPage(pages_[kTabAnya]);
     tama_page_.Build(pages_[kTabTama]);
+    tama_page_.SetChirp([]() {
+        // Only when the speaker is free: idle, no music or SD clip, DND off.
+        auto& app = Application::GetInstance();
+        auto& music = MusicPlayer::GetInstance();
+        bool music_audible = music.state() == MusicPlayer::State::kPlaying && !music.held();
+        if (app.GetDeviceState() != kDeviceStateIdle || music_audible || SdVoice::GetInstance().IsPlaying() ||
+            CyberdeckSettings::GetInstance().Get().dnd) {
+            return;
+        }
+        app.Schedule([]() { Application::GetInstance().PlaySound(Lang::Sounds::OGG_POPUP); });
+    });
     BuildPlaceholderPage(pages_[kTabRpg], "[ RPG ]", "Neon Slums map loads in Phase 4");
     mp3_page_.Build(pages_[kTabMp3]);
     BuildSetPage(pages_[kTabSet]);

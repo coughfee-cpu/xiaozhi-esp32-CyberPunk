@@ -43,6 +43,8 @@ public:
         uint32_t seq = 0;
         bool hop = false;
         bool ok = false;
+        bool celebrate = false;  // favourite food
+        int8_t food_icon = -1;   // what was just eaten (see tama::Result)
         char msg[64] = {};
     };
     Event LastEvent() const;
@@ -53,6 +55,10 @@ public:
     // self.tama.care: feed_food, feed_snack, clean_poop, clean_room, play,
     // daycare_on, daycare_off, explore. Returns the result message.
     tama::Result Care(const std::string& action);
+    // Tap on the pet in the habitat: +1 happiness at most once per
+    // kPetCooldownUs; taps inside the cooldown only show affection.
+    tama::Result PetTap();
+    static constexpr int64_t kPetCooldownUs = 18LL * 1000 * 1000;
 
 private:
     TamaGame() = default;
@@ -66,6 +72,7 @@ private:
     bool save_now_ = false;
     int64_t last_save_us_ = 0;
     int64_t last_uptime_tick_us_ = 0;
+    int64_t last_pet_grant_us_ = 0;
     Event event_;
     std::atomic<uint32_t> event_seq_{0};
 };
