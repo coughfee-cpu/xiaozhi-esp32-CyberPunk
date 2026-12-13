@@ -25,7 +25,7 @@ python3 scripts/build.py waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck \
 | I2S | MCLK 7, BCLK 15, WS 46, DOUT 45, DIN 6 |
 | Battery sense | GPIO4 (ADC1_CH3), divider ×3 |
 | MicroSD (SDMMC 1-bit) | CLK 41, CMD 39, D0 40 (D3/CS 38 left unconfigured) |
-| Buttons | BOOT 0, PWR 16 (power hold = TCA9554 EXIO6) |
+| Buttons | BOOT 0, PWR 16 (click = screen lock / wake, hold 2 s = power off on battery; power hold = TCA9554 EXIO6) |
 
 The backlight uses its own LEDC timer and channel so the shared `PwmBacklight`
 helper (TIMER_0 / CHANNEL_0) cannot retune it. The ES8311 MCLK on GPIO7 comes from the
@@ -111,8 +111,9 @@ ES7210 reference channel. The Cyberdeck differences are:
 - **Voice chat comes first:** music holds while XiaoZhi is connecting,
   listening or speaking, while an offline voice clip plays, or while TTS is
   queued, then resumes by itself.
-- **Speaker:** every output (TTS, music, SD clips) goes through a peak limiter at
-  ~80 % of full scale. The ES8311 DAC no longer gets esp_codec_dev's +3.6 dB
+- **Speaker:** every output (TTS, music, SD clips) goes through a 150 Hz
+  high-pass (the small speaker rasps on sub-bass) and a peak limiter at
+  ~80 % of full scale. Volume tops out at -3 dB (70 % = -6 dB). The ES8311 DAC no longer gets esp_codec_dev's +3.6 dB
   boost, so loud replies don't clip. Music is resampled to the codec's 24 kHz,
   so pitch and speed are exact.
 - **Half duplex:** while Anya speaks (and for 350 ms after), the mic feeds
@@ -139,7 +140,7 @@ ES7210 reference channel. The Cyberdeck differences are:
   horizon EQ), `MATRIX` (hex / katakana rain) and `CITY` (parallax skyline,
   neon signs, flying traffic, rooftop EQ towers). All follow the music's level
   and 8 spectrum bands, measured on the samples being played, and redraw at up
-  to 20 FPS while the tab is visible.
+  to 15 FPS, only while the tab is visible and the screen is on.
 - **Lyrics:**
   - A `<track>.lrc` file next to the track is used first, so lyrics work offline.
   - Otherwise, with Wi-Fi connected, the deck asks [LRCLIB](https://lrclib.net)

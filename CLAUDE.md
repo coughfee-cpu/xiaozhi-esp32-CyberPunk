@@ -19,8 +19,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   SPI CS) is never configured, which fixed the `gpio: conflict found for GPIO[38]` warning.
   Mounted at `/sdcard`, `max_files = 8`.
 - **Battery:** `GPIO4` (ADC1) with a ×3 divider.
-- **Buttons:** `GPIO16` `PWR`: short press wakes the screen, long press drops the latch and
-  shuts down (battery only; USB-C powers the board directly). `GPIO0` `BOOT`.
+- **Buttons:** `GPIO16` `PWR` (active low, pull-up): a short press toggles screen lock / wake
+  (wake on press-down, lock on release), and a 2 s press (`PWR_LONG_PRESS_MS`) drops the
+  EXIO6 latch and shuts down (battery only; USB-C powers the board directly). Driven from
+  press-down / press-up, not `OnClick`, whose window a deliberate press often outlasts.
+  `GPIO0` `BOOT`.
 - **Memory:** 8 MB OPI PSRAM. Large buffers (cover art, visualizer, MP3 I/O) and the music /
   lyrics task stacks live in PSRAM.
 
@@ -71,8 +74,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - A single task doing read + decode + write stuttered: I2S DMA holds only ~60 ms.
     - Wake-word inference is paused while music is audible, via `Application::Schedule`, and
       restored on pause or stop.
-    - Level and bands are atomics computed by the writer. The visualizer runs on its own 50 ms
-      (20 FPS) LVGL timer, only while the MP3 tab is visible.
+    - Level and bands are atomics computed by the writer. The visualizer runs on its own 66 ms
+      (15 FPS) LVGL timer, which is paused (`lv_timer_pause`) unless the MP3 tab is shown and
+      the screen is awake (`UpdateMp3TimerLocked()`).
     - Never take the LVGL lock from audio tasks.
     - `PcmRing` is lock-free (SPSC atomics). The two tasks wake each other with task
       notifications instead of polling.
@@ -84,10 +88,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     stream started. Never measure it per write: that drifted and slept longer than the
     60 ms DMA, which caused dropouts.
 12. **Speaker gain and limiter.** The board uses `CyberdeckAudioCodec`, a `BoxAudioCodec` with
-    `pa_voltage = 3.3`, plus a peak limiter in `OutputData()`.
+    `pa_voltage = 3.3`, plus a 150 Hz 1st-order high-pass and then a peak limiter in
+    `OutputData()`. The high-pass removes sub-bass the small speaker rattles / rasps on.
     - The stock 5.0 V made esp_codec_dev add +3.6 dB of ES8311 DAC gain, and loud TTS clipped.
     - The limiter ceiling is ~80 % of full scale.
-    - Volume curve: 70 % = -2 dB, 85 % = -0.5 dB, 100 % = 0 dB.
+    - Volume curve has a -3 dB ceiling: 70 % = -6 dB, 85 % = -4.5 dB, 100 % = -3 dB.
     - Keep the codec at 24 kHz. The ES7210 shares the TDM clock (AEC, wake word), so the music
       player resamples instead of changing the codec rate.
 13. **Half duplex.** Device AEC means realtime listening, so the mic stays open while Anya

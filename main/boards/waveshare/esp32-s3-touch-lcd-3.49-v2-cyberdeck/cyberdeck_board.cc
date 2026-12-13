@@ -62,6 +62,8 @@ private:
     Qmi8658* imu_ = nullptr;
     Pcf85063* rtc_ = nullptr;
     bool pwr_control_enabled_ = false;
+    bool pwr_long_fired_ = false;  // current PWR press reached the long press
+    bool pwr_press_woke_ = false;  // current PWR press woke the screen
     bool network_started_ = false;
 
     void InitializeI2c() {
@@ -194,14 +196,25 @@ private:
             AnyaBehaviorManager::GetInstance().PlayHenshin();
         });
 
-        // Short press wakes the screen. Press-down rather than click, because a
-        // deliberate press of the PWR key is often longer than the click window.
-        pwr_button_.OnPressDown([this]() { OnUserInput(); });
-        pwr_button_.OnClick([this]() { OnUserInput(); });
-        // Stock V2 power handling: long-press PWR releases the EXIO6 latch. It is
+        // PWR (GPIO16, active low, pull-up) short press = screen lock / wake:
+        // - asleep: wakes on press-down (no waiting for a click window, which
+        //   a deliberate press often outlasts) to the saved brightness
+        // - awake: locks on release (backlight 0 %, visualizer paused)
+        // Driven from press-down / press-up rather than OnClick, because the
+        // click callback only fires for presses shorter than the click window.
+        pwr_button_.OnPressDown([this]() {
+            pwr_long_fired_ = false;
+            pwr_press_woke_ = display_ != nullptr && display_->screen_asleep();
+            ESP_LOGI(TAG, "PWR down (screen %s)", pwr_press_woke_ ? "asleep" : "awake");
+            if (pwr_press_woke_) {
+                OnUserInput();
+            }
+        });
+        // Stock V2 power handling: a 2 s press releases the EXIO6 latch. It is
         // armed only after PWR has been released once, so the long press used
         // to switch the board on does not switch it straight back off.
         pwr_button_.OnLongPress([this]() {
+            pwr_long_fired_ = true;
             if (pwr_control_enabled_) {
                 pwr_control_enabled_ = false;
                 ESP_LOGI(TAG, "PWR long press: releasing power latch (EXIO6)");
@@ -210,7 +223,16 @@ private:
         });
         pwr_button_.OnPressUp([this]() {
             if (!pwr_control_enabled_) {
+                // The release of the press that switched the board on.
                 pwr_control_enabled_ = true;
+                return;
+            }
+            if (pwr_long_fired_ || pwr_press_woke_) {
+                return;
+            }
+            if (display_ != nullptr) {
+                ESP_LOGI(TAG, "PWR click: screen lock");
+                display_->LockScreen();
             }
         });
     }
@@ -603,7 +625,10 @@ private:
 
 private:
     void GetPwrCurrentState() {
-        if (gpio_get_level(PWR_BUTTON_GPIO)) {
+        int level = gpio_get_level(PWR_BUTTON_GPIO);
+        ESP_LOGI(TAG, "PWR (GPIO16) level at boot: %d (%s)", level,
+                 level ? "released, long press armed" : "held, arms on release");
+        if (level) {
             pwr_control_enabled_ = true;
         }
     }
@@ -634,7 +659,7 @@ public:
     // Same order as the stock V2 board (I2C -> TCA9554 -> QSPI -> panel ->
     // buttons -> touch -> PWR state -> backlight); the Cyberdeck extras are
     // non-fatal and the background tasks start later in LateInitialize().
-    CyberdeckBoard() : boot_button_(BOOT_BUTTON_GPIO), pwr_button_(PWR_BUTTON_GPIO) {
+    CyberdeckBoard() : boot_button_(BOOT_BUTTON_GPIO), pwr_button_(PWR_BUTTON_GPIO, false, PWR_LONG_PRESS_MS) {
         InitializeI2c();
         InitializeTca9554();
         CyberdeckSettings::GetInstance().Load();
@@ -674,8 +699,10 @@ public:
         //   past full scale) and runs every output through a peak limiter
         //   with ~80 % headroom, so TTS no longer clips the small speaker.
         // - The volume curve lifts the middle (esp_codec_dev's default is a
-        //   straight -50..0 dB line, leaving 70 % at -15 dB): 70 % is -2 dB
-        //   and 85 % -0.5 dB of a clean 0 dB maximum.
+        //   straight -50..0 dB line, leaving 70 % at -15 dB), with a -3 dB
+        //   ceiling for the small enclosure: 100 % is -3 dB, 85 % -4.5 dB and
+        //   70 % -6 dB. A 150 Hz high-pass in CyberdeckAudioCodec removes the
+        //   sub-bass the speaker can't play (it rattled / rasped).
         static CyberdeckAudioCodec audio_codec(
             i2c_bus_, AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE, AUDIO_I2S_GPIO_MCLK,
             AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN,
@@ -683,9 +710,9 @@ public:
             AUDIO_INPUT_REFERENCE, AUDIO_INPUT_GAIN_DB);
         static const bool curve_set = [] {
             static const esp_codec_dev_vol_map_t kCurve[] = {
-                {.vol = 1, .db_value = -40.0f},  {.vol = 25, .db_value = -18.0f},
-                {.vol = 50, .db_value = -8.0f},  {.vol = 70, .db_value = -2.0f},
-                {.vol = 85, .db_value = -0.5f},  {.vol = 100, .db_value = 0.0f},
+                {.vol = 1, .db_value = -43.0f},  {.vol = 25, .db_value = -21.0f},
+                {.vol = 50, .db_value = -11.0f}, {.vol = 70, .db_value = -6.0f},
+                {.vol = 85, .db_value = -4.5f},  {.vol = 100, .db_value = -3.0f},
             };
             bool ok = audio_codec.SetOutputVolumeCurve(kCurve, sizeof(kCurve) / sizeof(kCurve[0]));
             if (!ok) {

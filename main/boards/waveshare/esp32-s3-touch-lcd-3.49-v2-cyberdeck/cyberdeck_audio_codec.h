@@ -56,7 +56,40 @@ private:
     int32_t release_step_ = 23;
 };
 
-// BoxAudioCodec (ES8311 + ES7210) with the limiter on the output path.
+// 1st-order high-pass (~150 Hz) for the small enclosure speaker: it cannot
+// reproduce sub-bass, and trying to only makes the cone rattle ("rasp").
+//   y[n] = a * (y[n-1] + x[n] - x[n-1]),  a = 1 / (1 + 2*pi*fc/fs)
+// -3 dB at fc, -6 dB/octave below it. Q15 fixed point; DC is removed too.
+class HighPass150 {
+public:
+    static constexpr int kCutoffHz = 150;
+
+    explicit HighPass150(int sample_rate = 24000) {
+        const double fs = sample_rate > 0 ? sample_rate : 24000;
+        const double a = 1.0 / (1.0 + 2.0 * 3.14159265358979 * kCutoffHz / fs);
+        a_ = static_cast<int32_t>(a * 32768.0 + 0.5);  // 24 kHz: 31529 (0.962)
+    }
+
+    void Process(int16_t* data, size_t count) {
+        for (size_t i = 0; i < count; i++) {
+            const int32_t x = data[i];
+            // y is kept with 4 extra fractional bits so the feedback loop
+            // doesn't drift on rounding.
+            y_ = static_cast<int32_t>((static_cast<int64_t>(a_) * (y_ + ((x - x_prev_) << 4))) >> 15);
+            x_prev_ = x;
+            int32_t out = y_ >> 4;
+            data[i] = static_cast<int16_t>(out > 32767 ? 32767 : (out < -32768 ? -32768 : out));
+        }
+    }
+
+private:
+    int32_t a_ = 31529;
+    int32_t x_prev_ = 0;
+    int32_t y_ = 0;  // Q4
+};
+
+// BoxAudioCodec (ES8311 + ES7210) with the high-pass + limiter on the output
+// path (high-pass first, so the limiter sees what the speaker will play).
 //
 // It is also built with pa_voltage = codec_dac_voltage = 3.3 V. With the stock
 // 5.0 V, esp_codec_dev adds 20*log10(5.0/3.3) = +3.6 dB of ES8311 DAC gain to
@@ -74,17 +107,20 @@ public:
                         dout, din, pa_pin, es8311_addr, es7210_addr, input_reference, input_gain,
                         /*reference_gain_channel=*/-1, /*reference_gain=*/0.0f,
                         /*pa_voltage=*/3.3f),
+          high_pass_(output_sample_rate),
           limiter_(output_sample_rate) {}
 
     void OutputData(std::vector<int16_t>& data) override {
         // Callers (AudioService output task, music writer, SD voice) never
         // write at the same time: the music player and SD voice hold while
         // XiaoZhi owns the speaker (CLAUDE.md 0.2 rule 9).
+        high_pass_.Process(data.data(), data.size());
         limiter_.Process(data.data(), data.size());
         BoxAudioCodec::OutputData(data);
     }
 
 private:
+    HighPass150 high_pass_;
     PeakLimiter limiter_;
 };
 
