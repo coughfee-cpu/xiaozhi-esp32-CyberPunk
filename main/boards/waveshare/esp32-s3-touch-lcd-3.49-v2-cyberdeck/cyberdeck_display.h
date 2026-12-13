@@ -80,6 +80,7 @@ private:
     void ApplyThemeFonts();
     void OnUiTick();       // 100 ms, LVGL task
     void OnSleepCheck();   // 500 ms, LVGL task
+    void OnMp3Tick();      // 50 ms (20 FPS cap), LVGL task
     void EnterSleep();
     void ExitSleepLocked();
     void SetSubtitle(const char* text, uint32_t color);  // LVGL lock held
@@ -141,6 +142,7 @@ private:
     bool system_message_shown_ = false;  // an alert is in the subtitle box
     lv_timer_t* ui_timer_ = nullptr;
     lv_timer_t* sleep_timer_ = nullptr;
+    lv_timer_t* mp3_timer_ = nullptr;
 
     // Portrait animation state
     int64_t next_blink_us_ = 0;

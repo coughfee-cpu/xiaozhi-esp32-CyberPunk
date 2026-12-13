@@ -1,13 +1,123 @@
 # CLAUDE.md — Cyberdeck Anya (小雯) AI + Tamagotchi + Side-Scrolling Cyberpunk RPG
 
+## 0. Implementation Status & Do-Not-Regress Rules (read first after every compaction)
+
+Board code lives in `main/boards/waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck/` (its
+`README.md` has the user-facing details). CI: `.github/workflows/build.yml` builds only this
+board (`zh-CN`, custom wake words, threshold 30) and uploads `merged-binary.bin` + ELF. Develop on
+the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
+
+### 0.1 Hardware reference (as implemented)
+- **Display:** `AXS15231B` QSPI panel, driven as `640 × 172` landscape (portrait panel,
+  software-rotated, LVGL FULL render). Touch is the same chip over I2C `0x3B`, read directly
+  (no `esp_lcd_touch`); the coordinate mapping follows Waveshare's V2 demo.
+- **Audio:** `ES8311` speaker DAC + `ES7210` mics through `BoxAudioCodec` (duplex, TDM, device
+  AEC reference channel on). Output 24 kHz mono.
+- **Sensor I2C:** `PCF85063` RTC, `QMI8658` IMU, `TCA9554` IO expander. EXIO6 is the power
+  latch; EXIO5 resets both the LCD and touch.
+- **microSD:** **1-bit SDMMC** on `CLK=GPIO41`, `CMD=GPIO39`, `D0=GPIO40`. `GPIO38` (the old
+  SPI CS) is never configured, which fixed the `gpio: conflict found for GPIO[38]` warning.
+  Mounted at `/sdcard`, `max_files = 8`.
+- **Battery:** `GPIO4` (ADC1) with a ×3 divider.
+- **Buttons:** `GPIO16` `PWR`: short press wakes the screen, long press drops the latch and
+  shuts down (battery only; USB-C powers the board directly). `GPIO0` `BOOT`.
+- **Memory:** 8 MB OPI PSRAM. Large buffers (cover art, visualizer, MP3 I/O) and the music /
+  lyrics task stacks live in PSRAM.
+
+### 0.2 Solved gotchas — do NOT regress
+1. **No duplicate `self.screen.set_brightness`.** `McpServer::AddCommonTools()` already
+   registers it whenever `GetBacklight()` is non-null. A second registration makes the server
+   reject the whole tool list (`Duplicate tool names` → `ERROR` on screen). The display adopts
+   the level that tool sets (`CyberdeckBacklight::TakeExternalLevel()`), saves it, and keeps the
+   floor.
+2. **Backlight floor.** The panel's LED driver shuts off below ~35 % duty, so the UI's
+   `10–100 %` maps to `40–100 %` duty (`BACKLIGHT_MIN_DUTY_PERCENT 40`). `0 %` is used only for
+   screen sleep, and sleep never overwrites the user's level.
+3. **NVS persistence** is in namespace **`cyberdeck_cfg`** (not `"cyberdeck"`):
+   - keys: `brightness` (default 75), `volume`, `timeout_s`, `wifi_on`, `bt_on`, `dnd`,
+     `affection`, `mp3_repeat`, `mp3_viz`
+   - NVS keys are persistent API: do not rename them without a migration
+4. **Ghost speech triggers:**
+   - `ES7210` mic gain is `24 dB` (`AUDIO_INPUT_GAIN_DB`), not the 30 dB default.
+   - There is a `350 ms` post-speaker echo-tail guard (`AUDIO_ECHO_TAIL_GUARD_MS`, via
+     `AudioService::SetEchoTailGuardMs`).
+   - The wake-word threshold is 30, set by `build.py --custom-wake-word-threshold`. Wake-word
+     options must not go in board `config.json`; a unit test enforces this.
+5. **`HENSHIN!` button stays removed** from the ANYA tab. The animation remains, triggered by a
+   long press on the portrait or on the BOOT button.
+6. **Battery estimate:**
+   - each poll reads a 32-sample burst and takes a trimmed mean, then an EMA (α 0.15)
+   - multi-point Li-Po curve: 4200 = 100 %, 4060 = 90, 3950 = 75, 3820 = 50, 3700 = 25,
+     3550 = 10, 3250 = 0 %
+   - the shown % moves at most 1 per poll
+   - `⚡` comes from a sustained voltage rise, because the board has no VBUS / charger-status pin
+7. **Startup order:** background tasks start only in `LateInitialize()`, after the UI and
+   audio exist. Starting them in the board constructor caused the old 2-second boot loop.
+   Hardware init must log errors instead of `ESP_ERROR_CHECK`-aborting.
+8. **Compiler:** the build is `-Werror` with C++23:
+   - cast `LV_PART_* | LV_STATE_*` to `lv_style_selector_t`
+   - size `snprintf` buffers for the worst case (`-Wformat-truncation`)
+   - `-Werror=frame-larger-than=1536`
+   - no exceptions: MCP tools return error strings instead of throwing
+9. **Audio arbitration:** anything that writes PCM straight to the codec (`SdVoice`,
+   `MusicPlayer`) must:
+   - yield while XiaoZhi is connecting / listening / speaking
+   - call `AudioService::NotifyExternalOutput()`, so the 15 s power timer doesn't cut the
+     speaker
+10. **MP3 pipeline:**
+    - Keep decoding off the I2S path: the decoder task (core 1, prio 6, PSRAM stack) fills a
+      64 KB PSRAM `PcmRing`, and the writer task (core 1, prio 7, internal stack) drains it into
+      the codec.
+    - A single task doing read + decode + write stuttered: I2S DMA holds only ~60 ms.
+    - Wake-word inference is paused while music is audible, via `Application::Schedule`, and
+      restored on pause or stop.
+    - Level and bands are atomics computed by the writer. The visualizer runs on its own 50 ms
+      (20 FPS) LVGL timer, only while the MP3 tab is visible.
+    - Never take the LVGL lock from audio tasks.
+
+### 0.3 Roadmap status
+- **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
+  - Launcher: 5-tab shell, top bar, battery.
+  - `[ SET ]` tab: timeout, brightness floor, volume curve, Wi-Fi/BLE/DND.
+  - `[ ANYA ]` tab: sprite, lip-sync, live AFF / mood, touch petting.
+  - Behavior: `QMI8658` pick-up and shake → `DIZZY`; expressions ANGRY / SAD / DISAPPOINTED /
+    CURIOUS; `set_affinity` / `set_mood` MCP tools.
+- **Phase 2 — MP3 tab complete in code (PR #9 merged, CI green); on-device check pending.**
+  - Player: SD scan of `/sdcard/music` + root, MP3/WAV decode, resampling, voice-chat hold and
+    resume.
+  - UI: repeat `OFF / ALL / ONE`, visualizers `DRIVE` / `MATRIX` / `CITY`.
+  - Metadata: ID3v2/v1 + `APIC` / `cover.jpg` cover art, filename fallback.
+  - Lyrics: LRCLIB synced/plain lyrics with a `.lrc` cache.
+  - Files: `music_player.*`, `pcm_ring.h`, `mp3_page.*`, `visualizer.*`, `id3_reader.*`,
+    `lrc.*`, `cover_art.*`.
+  - Follow-up: decoder/writer split for stutter-free playback, plus "Artist - Title" fallback
+    from the filename or title tag for LRCLIB.
+  - **Still open from the §8 Phase 2 list:** the `/sdcard/save/cyberdeck.sav` save file and the
+    `QMI8658` pedometer task. `daily_steps` still reports 0 and the top-bar step count is a
+    placeholder.
+- **Phase 3 — Planned:** `[ TAMA ]` pet and step rewards (needs the pedometer + save file above).
+- **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
+
+### 0.4 Known gaps
+- **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
+  armed. The UI, behavior, SD clips and MP3 still work.
+- **BLE toggle:** only saves the preference; NimBLE isn't compiled in.
+- **Offline voice commands:** MultiNet commands ("Henshin", "Status", "Feed", "Hello") aren't
+  wired to speech yet.
+- **MP3:**
+  - PNG / progressive-JPEG covers fall back to the cassette icon
+  - seeking in VBR files is approximate (byte-proportional)
+  - output is mixed to mono for the single speaker
+  - the wake word is off while music is audible; use TALK, or pause first
+
 ## 1. Hardware, SDK & Zero-PC Build Constraints
 - **Target Board:** Waveshare `ESP32-S3-Touch-LCD-3.49B V2` (`Rev1.1` PCB revision — electrically identical to `ESP32-S3-Touch-LCD-3.49 V2`).
 - **CRITICAL V2 Pinout Rules (Do NOT use V1 pinout):**
   - V2 swaps `LCD_BL` / `EXIO_INT` and `LCD_TE` / `LCD_RESET` relative to V1, and exposes `TP_INT`.
   - Reference `waveshareteam/ESP32-S3-Touch-LCD-3.49-V2` (or the V2 board config in `78/xiaozhi-esp32`) for exact `LCD_BL` and `AXS15231B` QSPI + Touch (`I2C 0x3B`, `SDA=GPIO17`, `SCL=GPIO18`) pins.
   - Sensor I2C bus (`SDA=GPIO47`, `SCL=GPIO48`): `PCF85063` RTC (`0x51`), `QMI8658` 6-axis IMU (`0x6B`), `TCA9554PWR` IO expander, `ES8311` DAC, and `ES7210` dual-mic ADC.
-  - MicroSD (SPI/SDMMC): `CS=GPIO38`, `MOSI/CMD=GPIO39`, `MISO/D0=GPIO40`, `SCK=GPIO41` (FAT32, up to 32 GB).
-  - **Battery Sense (`GPIO4` ADC1_CH3):** Read `GPIO4` via `adc_oneshot` + `adc_cali` (with 16-sample moving average to prevent jitter), apply the board's voltage divider multiplier, and map the `3.30 V (0%) – 4.20 V (100%)` Li-Po discharge curve to an integer percentage (`0–100%`) plus charging indicator (`⚡`).
+  - MicroSD: implemented as **1-bit SDMMC** on `CMD=GPIO39`, `D0=GPIO40`, `CLK=GPIO41` (FAT32, up to 32 GB). `GPIO38` (SPI CS) is left unconfigured — see §0.2.
+  - **Battery Sense (`GPIO4` ADC1_CH3):** Read `GPIO4` via `adc_oneshot` + `adc_cali` (implemented: 32-sample trimmed-mean burst + EMA, see §0.2), apply the board's ×3 voltage divider, and map the multi-point `3.25 V (0%) – 4.20 V (100%)` Li-Po discharge curve to an integer percentage (`0–100%`) plus charging indicator (`⚡`).
   - Buttons: `BOOT=GPIO0`, `PWR=GPIO16`.
 - **MCU / Memory:** ESP32-S3R8 (240 MHz dual-core), **16 MB Flash**, **8 MB OPI PSRAM** (enable OPI PSRAM; allocate LVGL draw buffers, RPG map strips, and sprite sheets in PSRAM).
 - **Display & Touch:** 3.49" IPS **`640 × 172`** landscape (`AXS15231B`, 16-bit RGB565; minimum `44 × 44 px` touch hitboxes).
@@ -61,7 +171,7 @@ All settings persist across reboots in NVS (`cyberdeck_cfg` namespace):
     - `0–20 min`: Happy humming/blinking.
     - `20–45 min`: Restless animation (tapping inside the screen glass, sighing).
     - `45–75 min` (random jitter): Wakes screen and calls `Application::WakeWordInvoke("[IDLE_BORED]")` so Anya initiates conversation unprompted.
-  - **IMU Pick-Up & Headpat Hooks:** Picking up the deck (`QMI8658` delta spike after stillness, when `DND == OFF`) triggers `[PICKED_UP]`; rubbing/tapping Anya's sprite boosts Affection (`+2`, 30s cooldown) with heart particles.
+  - **IMU Pick-Up & Headpat Hooks:** Picking up the deck (`QMI8658` delta spike after stillness, when `DND == OFF`) triggers `[PICKED_UP]`; rubbing/tapping Anya's sprite boosts Affection (implemented as `+1` per tap with a 2 s debounce, by user request) with heart particles.
   - **Randomized Nicknames (`"Master"` vs `"Coughfee"`):** Offline audio playback randomly selects between `*_master.wav` and `*_coughfee.wav` variants (`esp_random() % 2`).
   - **Offline Fallback & `"HENSHIN!"` Sequence:** When Wi-Fi is `OFF` or disconnected, ESP-SR `MultiNet` local commands (*"Henshin"*, *"Status"*, *"Feed"*, *"Hello"*) trigger `/sdcard/voice/*.wav` playback + full-screen LVGL animations (`PlayHenshinAnimation()` flashes bold neon `"HENSHIN!"` typography, energy rings, and swaps Anya into a transformed armor sprite).
 - **MCP Bridge (`self.cyberdeck.get_status`):** Exposes active tab, battery `%` & charging state, DND status, Anya Affection, daily steps, RPG zone/job/age/weather/loot highlights, and Tama mood to the LLM.
