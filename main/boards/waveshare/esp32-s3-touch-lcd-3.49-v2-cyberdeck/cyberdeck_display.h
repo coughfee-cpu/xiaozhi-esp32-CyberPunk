@@ -9,6 +9,7 @@
 #include "anya_sprite.h"
 #include "lcd_display.h"
 #include "mp3_page.h"
+#include "tama_page.h"
 
 class CyberdeckBacklight;
 class BatteryMonitor;
@@ -85,8 +86,9 @@ private:
     void OnUiTick();       // 100 ms, LVGL task
     void OnSleepCheck();   // 500 ms, LVGL task
     void OnMp3Tick();      // 66 ms (15 FPS cap), LVGL task
-    // Run the MP3 / visualizer timer only while the MP3 tab is shown and the
-    // screen is awake (LVGL lock held).
+    void OnTamaTick();     // 125 ms (8 FPS), LVGL task
+    // Run the MP3 / visualizer and TAMA habitat timers only while their tab is
+    // shown and the screen is awake (LVGL lock held).
     void UpdateMp3TimerLocked();
     void EnterSleep(const char* reason);
     void ExitSleepLocked();
@@ -107,6 +109,7 @@ private:
     CyberdeckHooks hooks_;
     AnyaSprite sprite_;
     Mp3Page mp3_page_;
+    TamaPage tama_page_;
     int64_t last_mp3_tick_us_ = 0;
 
     Tab active_tab_ = kTabAnya;
@@ -154,6 +157,8 @@ private:
     lv_timer_t* ui_timer_ = nullptr;
     lv_timer_t* sleep_timer_ = nullptr;
     lv_timer_t* mp3_timer_ = nullptr;
+    lv_timer_t* tama_timer_ = nullptr;
+    bool tama_tab_alert_ = false;  // TAMA tab label shows the pet's alert
 
     // Portrait animation state
     int64_t next_blink_us_ = 0;

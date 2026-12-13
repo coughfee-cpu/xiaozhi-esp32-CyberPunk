@@ -1,0 +1,73 @@
+#ifndef CYBERDECK_TAMA_GAME_H
+#define CYBERDECK_TAMA_GAME_H
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+
+#include "tama_engine.h"
+
+struct cJSON;
+
+// Thread-safe owner of the [ TAMA ] simulation.
+//   - Tick(): once a second from AnyaBehaviorManager's task. Advances care
+//     ticks from the PCF85063-backed system clock (replaying offline minutes)
+//     or, before the clock is set, from uptime; converts steps to credits;
+//     saves to NVS namespace "tama" (blob "pet") within a second of an action
+//     or event, otherwise every 5 min while only time passed (lost minutes
+//     are replayed from the saved epoch after a power cut).
+//   - Do(): runs a player action (UI, MCP) under the lock; the message and a
+//     hop request reach the page through the event sequence number.
+// The page and MCP tools read copies (Snapshot); nobody touches LVGL here.
+class TamaGame {
+public:
+    static TamaGame& GetInstance() {
+        static TamaGame instance;
+        return instance;
+    }
+
+    void Load();
+    void Tick(uint32_t daily_steps, int32_t today);
+    // Lift / shake (pick-up or DIZZY): may summon the Glitch-Phantom at night.
+    void OnMotionEvent();
+
+    tama::Result Do(const std::function<tama::Result(tama::Engine&)>& action);
+    tama::PetState Snapshot() const;
+    // Copy of the engine for read-only queries (alert(), species(), ...).
+    tama::Engine EngineCopy() const;
+
+    // Last message shown to the player; `seq` changes whenever it does.
+    struct Event {
+        uint32_t seq = 0;
+        bool hop = false;
+        bool ok = false;
+        char msg[64] = {};
+    };
+    Event LastEvent() const;
+    uint32_t event_seq() const { return event_seq_; }
+
+    // self.tama.get_status payload (ownership passes to the caller / MCP).
+    cJSON* StatusJson() const;
+    // self.tama.care: feed_food, feed_snack, clean_poop, clean_room, play,
+    // daycare_on, daycare_off, explore. Returns the result message.
+    tama::Result Care(const std::string& action);
+
+private:
+    TamaGame() = default;
+    void SaveLocked();
+    void PublishLocked(const tama::Result& r);
+
+    mutable std::mutex mutex_;
+    tama::Engine engine_;
+    bool loaded_ = false;
+    bool dirty_ = false;
+    bool save_now_ = false;
+    int64_t last_save_us_ = 0;
+    int64_t last_uptime_tick_us_ = 0;
+    Event event_;
+    std::atomic<uint32_t> event_seq_{0};
+};
+
+#endif  // CYBERDECK_TAMA_GAME_H

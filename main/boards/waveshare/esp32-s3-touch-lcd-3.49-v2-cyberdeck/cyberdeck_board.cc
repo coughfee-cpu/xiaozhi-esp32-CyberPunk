@@ -38,6 +38,7 @@
 #include "mp3_page.h"
 #include "music_player.h"
 #include "sd_voice.h"
+#include "tama_game.h"
 #include "wifi_board.h"
 
 #include <lvgl.h>
@@ -365,8 +366,8 @@ private:
         mcp.AddTool(
             "self.cyberdeck.get_status",
             "Get the Cyberdeck status: active tab, battery percent and charging state, Work/DND "
-            "mode, Anya affection and boredom, Wi-Fi, daily steps. RPG and Tama fields are "
-            "placeholders until those modules ship.",
+            "mode, Anya affection and boredom, Wi-Fi, daily steps, MP3 player and the [ TAMA ] "
+            "pet summary. The RPG field is a placeholder until that module ships.",
             PropertyList(), [this](const PropertyList&) -> ReturnValue {
                 static const char* tabs[] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
                 auto cfg = CyberdeckSettings::GetInstance().Get();
@@ -405,7 +406,7 @@ private:
                     cJSON_AddNumberToObject(root, "board_temp_c", t / 10.0);
                 }
                 cJSON_AddStringToObject(root, "rpg", "not installed (Phase 4)");
-                cJSON_AddStringToObject(root, "tama_mood", "not installed (Phase 3)");
+                cJSON_AddItemToObject(root, "tama", TamaGame::GetInstance().StatusJson());
                 return root;
             });
 
@@ -542,6 +543,42 @@ private:
                     cJSON_AddNumberToObject(root, "duration_s", label.duration_ms / 1000);
                 }
                 return root;
+            });
+
+        mcp.AddTool(
+            "self.tama.get_status",
+            "Get the [ TAMA ] virtual pet's status: species, stage (egg / baby / teen / adult), "
+            "generation, hunger and happiness (0-5), poop count, sickness, credits, care mistakes, "
+            "whether it needs care (alert + reasons) and whether ANYA DAY CARE is on. Use it to "
+            "tell the user how their pet is doing.",
+            PropertyList(), [](const PropertyList&) -> ReturnValue {
+                return TamaGame::GetInstance().StatusJson();
+            });
+
+        mcp.AddTool(
+            "self.tama.care",
+            "Take care of the [ TAMA ] virtual pet for the user. action: feed_food (best stocked "
+            "food, else the free Cyber-Ration), feed_snack (raises happiness, may cost credits), "
+            "clean_poop, clean_room (deep clean that cures sickness, 20 credits), play, "
+            "daycare_on / daycare_off (Anya auto-cares offline), explore (adults only: a trip to "
+            "meet NPCs and find credits or items). Returns what happened.",
+            PropertyList({Property("action", kPropertyTypeString)}),
+            [](const PropertyList& properties) -> ReturnValue {
+                std::string action = Lower(properties["action"].value<std::string>());
+                static const char* const kActions[] = {"feed_food", "feed_snack",  "clean_poop",
+                                                       "clean_room", "play",       "daycare_on",
+                                                       "daycare_off", "explore"};
+                bool known = false;
+                for (const char* a : kActions) {
+                    known = known || action == a;
+                }
+                if (!known) {
+                    return std::string(
+                        "error: action must be feed_food, feed_snack, clean_poop, clean_room, play, "
+                        "daycare_on, daycare_off or explore");
+                }
+                tama::Result r = TamaGame::GetInstance().Care(action);
+                return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
             });
 
         mcp.AddTool(

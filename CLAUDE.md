@@ -44,6 +44,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 3. **NVS persistence** is in namespace **`cyberdeck_cfg`** (not `"cyberdeck"`):
    - keys: `brightness` (default 75), `volume`, `timeout_s`, `wifi_on`, `bt_on`, `dnd`,
      `affection`, `mp3_repeat`, `mp3_viz`, `steps`, `steps_day` (yyyymmdd)
+   - the `[ TAMA ]` pet is a separate namespace **`tama`**, one versioned blob `pet`
+     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion`)
    - NVS keys are persistent API: do not rename them without a migration
 4. **Ghost speech triggers:**
    - `ES7210` mic gain is `24 dB` (`AUDIO_INPUT_GAIN_DB`), not the 30 dB default.
@@ -111,6 +113,21 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - `EndConversationNow()` (the PLAY button) aborts the reply and goes idle at once.
     - The music player holds while the device isn't idle, so ending the session is what
       starts the music.
+15. **TAMA pet architecture** (`tama_*`):
+    - `tama_engine.*` + `tama_data.h` + `tama_art.*` are pure C++ (no ESP-IDF / LVGL) and are
+      host-tested by `scripts/tests/test_cyberdeck_tama.py`. Keep them that way.
+    - The simulation advances only in one-minute ticks (`TickMinute`); offline time is replayed
+      from the saved RTC epoch by `CatchUpTo` (cap 7 days). Rendering never changes game state.
+    - `TamaGame` owns the engine behind a mutex. It is ticked once a second from
+      `AnyaBehaviorManager::TickSecond` (steps → credits) and saves NVS from that task. Actions
+      go through `TamaGame::Do()`. It never touches LVGL.
+    - `PetState` is saved as a raw blob: any layout change must bump `kSaveVersion` (an old
+      blob then starts a new egg instead of loading garbage).
+    - `TamaPage` composites the 400 × 116 habitat into PSRAM at 8 FPS. Its LVGL timer is paused
+      unless the TAMA tab is shown and the screen is awake (`UpdateMp3TimerLocked()`, which
+      handles both page timers). Don't rebuild the panel inside a panel button's own click.
+    - `tools/tama_assets.py` parses the `kSpecies` table in `tama_data.h`: keep one
+      `{"Name", Shape::kX, features, 0xBODY, 0xACCENT, 0xEYE}` entry per line.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -145,7 +162,18 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     HAPPY 4 s, +1 AFF and a `[PICKED_UP]` greeting / `picked_up` clip (each at most once a
     minute; the greeting only when idle, no music or clip playing, DND off).
   - **Still open from the §8 Phase 2 list:** the `/sdcard/save/cyberdeck.sav` save file.
-- **Phase 3 — Planned:** `[ TAMA ]` pet and step rewards (needs the pedometer + save file above).
+- **Phase 3 — Complete in code (PR #16); on-device check pending.**
+  - `[ TAMA ]` virtual pet: 2 eggs (Neon Bio / Chrome Core), each Egg → Baby → 3 Teens (care
+    mistakes) → 8 Adults (care mistakes + QMI8658 steps), 24 hatched characters.
+  - Habitat: procedural pixel art (sprites, 30 wearables, 10 rooms), roaming with direction
+    flip, 2-frame walk / idle, hops, poop, sick icon, evolution flash, blinking `!`.
+  - 8 screens: STAT, FEED, WC, ! (alert), EXPL (adults: 5 places, 10 NPCs), ITEM (shop / bag),
+    LOVE (12 relationships incl. Glitch-Phantom and Solar-Kitsune, MATE → GEN + 1), CARE
+    (ANYA DAY CARE, offline).
+  - Offline aging from the PCF85063 RTC, credits from steps, NVS namespace `tama`.
+  - Optional SD art in `/sdcard/tama/` from `tools/tama_assets.py`, else procedural fallbacks.
+  - MCP: `self.tama.get_status`, `self.tama.care`; `get_status` has a `tama` object.
+  - Files: `tama_data.h`, `tama_engine.*`, `tama_art.*`, `tama_game.*`, `tama_page.*`.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -161,6 +189,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - the wake word is off while music is audible; use TALK, or pause first
 - **Voice barge-in:** half-duplex muting means you can't interrupt Anya by talking over her.
   Use TALK, or wait for the 350 ms after she stops.
+- **TAMA:**
+  - pets don't die; neglect only adds care mistakes (worse adults) and sickness
+  - SD sprite sheets have no sick variant (the sick icon still shows)
+  - the "night" for Glitch-Phantom and steps need a valid clock (RTC or network time)
 
 ## 1. Hardware, SDK & Zero-PC Build Constraints
 - **Target Board:** Waveshare `ESP32-S3-Touch-LCD-3.49B V2` (`Rev1.1` PCB revision — electrically identical to `ESP32-S3-Touch-LCD-3.49 V2`).
