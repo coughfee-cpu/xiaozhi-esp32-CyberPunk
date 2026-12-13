@@ -106,9 +106,12 @@ ES7210 reference channel. The Cyberdeck differences are:
 ### Responsiveness
 
 - Touch is read at 100 Hz and LVGL runs on a 5 ms tick, so taps register on the next
-  frame. Lists start scrolling after 4 px of drag and glide after a flick.
+  frame. Lists start scrolling after 3 px of drag (even when
+  the drag starts on a button) and coast after a flick, without rubber-banding at the ends.
 - The screen is drawn into two frame buffers: one frame is sent to the panel by a
-  separate task while the next one is drawn.
+  separate task on the other CPU core while the next one is drawn.
+- The clock, temperature and step counter in the top bar wait while your finger is
+  down or a list is scrolling, and catch up as soon as you lift it.
 - Settings are written to flash 500 ms after your last change (all at once), never
   inside a tap or drag. The volume label follows your finger; the speaker volume
   follows up to 15 times a second.

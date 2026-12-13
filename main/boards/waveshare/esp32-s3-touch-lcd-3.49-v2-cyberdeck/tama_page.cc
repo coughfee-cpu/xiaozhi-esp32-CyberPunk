@@ -73,6 +73,22 @@ void NoScroll(lv_obj_t* obj) {
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
 }
 
+// A row inside a scrolling TAMA list: none of the theme's styles (shadow, focus
+// outline, pressed transition animation, translucent fills), not focusable on
+// click (focus could scroll the list), never scrollable itself, so a drag that
+// starts on it scrolls the list straight away. Callers set an opaque fill (or
+// none) and a radius <= 4.
+void FastRow(lv_obj_t* obj) {
+    lv_obj_remove_style_all(obj);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_style_anim_duration(obj, 0, 0);
+    lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
+}
+
 void InitDsc(lv_image_dsc_t& dsc, uint16_t* buf, int w, int h) {
     dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
     dsc.header.cf = LV_COLOR_FORMAT_RGB565;
@@ -133,7 +149,7 @@ void TamaPage::Build(lv_obj_t* page) {
 
     constexpr size_t kFoodPx = static_cast<size_t>(art::kFoodSize) * art::kFoodSize;
     food_ = static_cast<uint16_t*>(heap_caps_calloc(kFoodPx * kFoodIcons, 2, MALLOC_CAP_SPIRAM));
-    food_ui_ = static_cast<uint8_t*>(heap_caps_calloc(kFoodPx * 3 * kFoodIcons, 1, MALLOC_CAP_SPIRAM));
+    food_ui_ = static_cast<uint8_t*>(heap_caps_calloc(kFoodPx * 2 * kFoodIcons, 1, MALLOC_CAP_SPIRAM));
     BuildFoodIcons();
 
     const lv_font_t* font = lv_obj_get_style_text_font(page, LV_PART_MAIN);
@@ -204,6 +220,15 @@ void TamaPage::Build(lv_obj_t* page) {
     lv_obj_set_flex_flow(panel_list_, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scroll_dir(panel_list_, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(panel_list_, LV_SCROLLBAR_MODE_AUTO);
+    // No rubber-band at the ends (it stalls the throw) and an opaque, square
+    // scrollbar (the theme's is translucent: a per-pixel blend every frame).
+    lv_obj_remove_flag(panel_list_, LV_OBJ_FLAG_SCROLL_ELASTIC);
+    lv_obj_add_flag(panel_list_, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    lv_obj_set_style_bg_color(panel_list_, lv_color_hex(kDim), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(panel_list_, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(panel_list_, 0, LV_PART_SCROLLBAR);
+    lv_obj_set_style_width(panel_list_, 3, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(panel_list_, 0, LV_PART_SCROLLBAR);
     // Pause the habitat animation while the list scrolls (incl. the throw), so
     // the frames go to the list. Game state is unaffected: it ticks in TamaGame.
     lv_obj_add_event_cb(panel_list_, OnListScroll, LV_EVENT_SCROLL_BEGIN, this);
@@ -228,26 +253,25 @@ void TamaPage::BuildFoodIcons() {
             art::DrawFood(dst, i);
         }
     }
-    // LVGL has no colour key for RGB565: the menu rows get RGB565 + an A8
-    // plane instead, so the icons sit cleanly on any row colour.
-    constexpr size_t kUiBytes = kFoodPx * 3;
+    // Menu rows are always opaque kBg (pressed only recolours the border and
+    // text), so the icons are composited onto kBg once: plain RGB565, the
+    // display's own format, drawn as a straight copy with no alpha blending.
+    const uint16_t bg = lv_color_to_u16(lv_color_hex(kBg));
+    constexpr size_t kUiBytes = kFoodPx * 2;
     for (int i = 0; i < kFoodIcons; i++) {
         const uint16_t* src = food_ + kFoodPx * i;
-        uint8_t* ui = food_ui_ + kUiBytes * i;
-        uint16_t* rgb = reinterpret_cast<uint16_t*>(ui);
-        uint8_t* alpha = ui + kFoodPx * 2;
+        uint16_t* rgb = reinterpret_cast<uint16_t*>(food_ui_ + kUiBytes * i);
         for (size_t p = 0; p < kFoodPx; p++) {
-            rgb[p] = src[p] == art::kKey ? 0 : src[p];
-            alpha[p] = src[p] == art::kKey ? 0 : 0xFF;
+            rgb[p] = src[p] == art::kKey ? bg : src[p];
         }
         lv_image_dsc_t& d = food_dsc_[i];
         d.header.magic = LV_IMAGE_HEADER_MAGIC;
-        d.header.cf = LV_COLOR_FORMAT_RGB565A8;
+        d.header.cf = LV_COLOR_FORMAT_RGB565;
         d.header.w = art::kFoodSize;
         d.header.h = art::kFoodSize;
         d.header.stride = art::kFoodSize * 2;
         d.data_size = kUiBytes;
-        d.data = ui;
+        d.data = food_ui_ + kUiBytes * i;
     }
 }
 
@@ -322,19 +346,21 @@ lv_obj_t* TamaPage::AddText(const char* text, uint32_t color) {
 
 lv_obj_t* TamaPage::AddButton(const char* text, uint32_t color, uint8_t action, int arg, bool enabled, int icon) {
     lv_obj_t* btn = lv_button_create(panel_list_);
+    FastRow(btn);
     lv_obj_set_size(btn, kRowW, 30);
     lv_obj_set_style_radius(btn, 3, 0);
-    lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_pad_hor(btn, 6, 0);
-    lv_obj_set_style_pad_ver(btn, 0, 0);
     lv_obj_set_style_bg_color(btn, lv_color_hex(kBg), 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
     uint32_t c = enabled ? color : kDim;
     lv_obj_set_style_border_color(btn, lv_color_hex(c), 0);
     lv_obj_set_style_border_width(btn, 1, 0);
     lv_obj_set_style_text_color(btn, lv_color_hex(c), 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(c), LV_STATE_PRESSED);
-    lv_obj_set_style_text_color(btn, lv_color_hex(kBg), LV_STATE_PRESSED);
+    // Pressed: brighter border + text only. The fill stays kBg, so the icons
+    // (pre-composited on kBg) never need blending.
+    lv_obj_set_style_border_color(btn, lv_color_hex(kText), LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(btn, 2, LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(btn, lv_color_hex(kText), LV_STATE_PRESSED);
     // "name\tinfo": name on the left, info right-aligned; one line each.
     const char* tab = strchr(text, '\t');
     int line_h = lv_font_get_line_height(lv_obj_get_style_text_font(btn, LV_PART_MAIN));
@@ -348,6 +374,7 @@ lv_obj_t* TamaPage::AddButton(const char* text, uint32_t color, uint8_t action, 
     int icon_w = 0;
     if (icon >= 0 && icon < kFoodIcons && food_ui_ != nullptr) {
         lv_obj_t* img = lv_image_create(btn);
+        lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);  // hits fall through to the row
         lv_image_set_src(img, &food_dsc_[icon]);
         lv_obj_align(img, LV_ALIGN_LEFT_MID, -2, 0);
         icon_w = art::kFoodSize + 4;
@@ -373,11 +400,9 @@ lv_obj_t* TamaPage::AddButton(const char* text, uint32_t color, uint8_t action, 
 
 lv_obj_t* TamaPage::AddBar(const char* label, int value, int max, uint32_t color) {
     lv_obj_t* row = lv_obj_create(panel_list_);
+    FastRow(row);  // no fill at all: nothing to blend
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(row, kRowW, 20);
-    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(row, 0, 0);
-    lv_obj_set_style_pad_all(row, 0, 0);
-    NoScroll(row);
     lv_obj_t* l = lv_label_create(row);
     lv_label_set_text(l, label);
     lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
@@ -385,6 +410,8 @@ lv_obj_t* TamaPage::AddBar(const char* label, int value, int max, uint32_t color
     // One segment per point, like an LCD pet.
     for (int i = 0; i < max; i++) {
         lv_obj_t* seg = lv_obj_create(row);
+        FastRow(seg);
+        lv_obj_remove_flag(seg, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_size(seg, 22, 12);
         lv_obj_align(seg, LV_ALIGN_LEFT_MID, 48 + i * 26, 0);
         lv_obj_set_style_radius(seg, 2, 0);
@@ -392,7 +419,6 @@ lv_obj_t* TamaPage::AddBar(const char* label, int value, int max, uint32_t color
         lv_obj_set_style_border_color(seg, lv_color_hex(color), 0);
         lv_obj_set_style_bg_color(seg, lv_color_hex(color), 0);
         lv_obj_set_style_bg_opa(seg, i < value ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-        NoScroll(seg);
     }
     return row;
 }
