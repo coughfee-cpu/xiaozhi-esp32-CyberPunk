@@ -26,6 +26,7 @@
 #include "battery_monitor.h"
 #include "button.h"
 #include "codecs/box_audio_codec.h"
+#include "cyberdeck_audio_codec.h"
 #include "config.h"
 #include "cyberdeck_backlight.h"
 #include "cyberdeck_display.h"
@@ -464,8 +465,9 @@ private:
             "Play music from the microSD card and show the MP3 tab. Give either `query` (part "
             "of a song title or artist, case-insensitive) or `index` (1-based number from "
             "self.music.list_tracks). With neither, resumes or starts the first track. "
-            "Playback pauses by itself while you talk and resumes afterwards. Returns the "
-            "chosen track.",
+            "The voice session ends right after your short spoken confirmation so the music "
+            "starts immediately (the user can say the wake word again after pausing, or tap "
+            "TALK). Returns the chosen track.",
             PropertyList({Property("query", kPropertyTypeString, ""),
                           Property("index", kPropertyTypeInteger, 0, 0, 256)}),
             [this](const PropertyList& properties) -> ReturnValue {
@@ -496,6 +498,9 @@ private:
                 if (display_ != nullptr) {
                     display_->ShowTab(CyberdeckDisplay::kTabMp3);
                 }
+                // Called mid-conversation: let Anya finish her short reply, then
+                // end the session (no extra listening turn) so music starts at once.
+                Application::GetInstance().EndConversationAfterSpeech();
                 if (pick >= 0) {
                     player.PlayIndex(pick);
                 } else {
@@ -528,12 +533,15 @@ private:
                 if (action == "pause") {
                     player.Pause();
                 } else if (action == "resume" || action == "play") {
+                    Application::GetInstance().EndConversationAfterSpeech();
                     player.Resume();
                 } else if (action == "stop") {
                     player.Stop();
                 } else if (action == "next") {
+                    Application::GetInstance().EndConversationAfterSpeech();
                     player.Next();
                 } else if (action == "prev" || action == "previous") {
+                    Application::GetInstance().EndConversationAfterSpeech();
                     player.Prev();
                 } else if (action == "repeat_off") {
                     player.SetRepeat(MusicPlayer::Repeat::kOff);
@@ -611,6 +619,10 @@ private:
         late_init_done_ = true;
         InitializeSensors();
         Application::GetInstance().GetAudioService().SetEchoTailGuardMs(AUDIO_ECHO_TAIL_GUARD_MS);
+        // Realtime listening (device AEC) keeps the mic open while Anya talks;
+        // speaker leak into the ES7210 then triggered barge-in mid-sentence.
+        // Feed the voice pipeline silence while the speaker plays + the tail.
+        Application::GetInstance().GetAudioService().SetMuteInputDuringPlayback(true);
         SdVoice::GetInstance().Mount();
         MusicPlayer::GetInstance().Start();  // scans the card; shows "NO SD" without one
         AnyaBehaviorManager::GetInstance().Start(display_, imu_, battery_);
@@ -656,23 +668,24 @@ public:
     }
 
     AudioCodec* GetAudioCodec() override {
-        static BoxAudioCodec audio_codec(i2c_bus_, AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
-                                         AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_BCLK,
-                                         AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT,
-                                         AUDIO_I2S_GPIO_DIN, AUDIO_CODEC_PA_PIN,
-                                         AUDIO_CODEC_ES8311_ADDR, AUDIO_CODEC_ES7210_ADDR,
-                                         AUDIO_INPUT_REFERENCE, AUDIO_INPUT_GAIN_DB);
-        // Same codec, pins and PA settings as the stock 3.49 V2 board. Only the
-        // volume curve differs: esp_codec_dev's default is a straight line from
-        // -50 dB (1 %) to 0 dB (100 %), which leaves 70 % at -15 dB and sounds
-        // quiet on this small speaker. This curve keeps the same 0 dB maximum
-        // (so 100 % is exactly as loud as stock and no louder, no extra clipping)
-        // but lifts the middle: 70 % is -4 dB instead of -15 dB.
+        // Same codec and pins as the stock 3.49 V2 board, but:
+        // - CyberdeckAudioCodec drops esp_codec_dev's +3.6 dB DAC boost (it
+        //   assumed a 5 V PA rail against the 3.3 V DAC and drove loud peaks
+        //   past full scale) and runs every output through a peak limiter
+        //   with ~80 % headroom, so TTS no longer clips the small speaker.
+        // - The volume curve lifts the middle (esp_codec_dev's default is a
+        //   straight -50..0 dB line, leaving 70 % at -15 dB): 70 % is -2 dB
+        //   and 85 % -0.5 dB of a clean 0 dB maximum.
+        static CyberdeckAudioCodec audio_codec(
+            i2c_bus_, AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE, AUDIO_I2S_GPIO_MCLK,
+            AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN,
+            AUDIO_CODEC_PA_PIN, AUDIO_CODEC_ES8311_ADDR, AUDIO_CODEC_ES7210_ADDR,
+            AUDIO_INPUT_REFERENCE, AUDIO_INPUT_GAIN_DB);
         static const bool curve_set = [] {
             static const esp_codec_dev_vol_map_t kCurve[] = {
-                {.vol = 1, .db_value = -40.0f},  {.vol = 25, .db_value = -20.0f},
-                {.vol = 50, .db_value = -10.0f}, {.vol = 70, .db_value = -4.0f},
-                {.vol = 85, .db_value = -1.5f},  {.vol = 100, .db_value = 0.0f},
+                {.vol = 1, .db_value = -40.0f},  {.vol = 25, .db_value = -18.0f},
+                {.vol = 50, .db_value = -8.0f},  {.vol = 70, .db_value = -2.0f},
+                {.vol = 85, .db_value = -0.5f},  {.vol = 100, .db_value = 0.0f},
             };
             bool ok = audio_codec.SetOutputVolumeCurve(kCurve, sizeof(kCurve) / sizeof(kCurve[0]));
             if (!ok) {

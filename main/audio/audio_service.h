@@ -145,6 +145,11 @@ public:
     // since that sample, so the speaker's own tail is not heard as speech.
     // 0 (the default) disables it.
     void SetEchoTailGuardMs(int ms) { echo_tail_guard_ms_ = ms > 0 ? ms : 0; }
+    // Half duplex for boards whose speaker leaks into the mics: while the
+    // speaker is playing, and for the echo-tail guard after the last output,
+    // the voice pipeline is fed silence, so the device's own voice can't
+    // trigger VAD barge-in or a false wake word in realtime listening mode.
+    void SetMuteInputDuringPlayback(bool mute) { mute_input_during_playback_ = mute; }
     // For board code that writes PCM straight to the codec (e.g. an SD music
     // player): powers the speaker path on if needed and resets the idle
     // power-down timer, as if this service had just played a sample.
@@ -218,6 +223,7 @@ private:
     std::atomic<bool> service_stopped_{true};
     std::atomic<bool> audio_input_need_warmup_{false};
     std::atomic<int> echo_tail_guard_ms_{0};
+    std::atomic<bool> mute_input_during_playback_{false};
     std::atomic<int64_t> last_output_us_{0};       // esp_timer time of the last speaker write
     std::atomic<int64_t> input_silence_until_us_{0};
 

@@ -97,6 +97,12 @@ public:
      * Sends MAIN_EVENT_TOGGLE_CHAT to be handled in Run()
      */
     void ToggleChatState();
+    // Hand the speaker to local media (e.g. the MP3 player). AfterSpeech lets
+    // the current / next TTS reply finish, then ends the voice session instead
+    // of reopening the mic. Now aborts any reply and ends the session at once.
+    // Both are safe from any task (they run on the main loop).
+    void EndConversationAfterSpeech();
+    void EndConversationNow();
 
     /**
      * Start listening (event-based, thread-safe)
@@ -154,6 +160,7 @@ private:
     bool startup_completed_ = false;
     bool pending_startup_wake_word_hint_ = false;
     bool aborted_ = false;
+    bool end_after_speech_ = false;  // main loop only, see EndConversationAfterSpeech()
     bool assets_version_checked_ = false;
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)

@@ -35,7 +35,7 @@ constexpr size_t kRefillBelow = 4096;       // keep >= 2 max-size MP3 frames buf
 constexpr size_t kReadChunk = 8 * 1024;     // SD read size per refill
 constexpr size_t kRingSamples = 32 * 1024;  // 64 KB PSRAM ring, ~1.4 s at 24 kHz
 constexpr size_t kRingLowWater = 4096;      // decode only when this much room is free
-constexpr size_t kWriteChunk = 960;         // 40 ms at 24 kHz per codec write
+constexpr size_t kWriteChunk = 1024;        // ~43 ms at 24 kHz per write (I2S DMA holds 60 ms)
 constexpr size_t kMaxTracks = 256;
 constexpr size_t kMaxCoverBytes = 2 * 1024 * 1024;
 constexpr size_t kMaxLrcBytes = 128 * 1024;
@@ -413,7 +413,12 @@ void MusicPlayer::WriterTask() {
     std::vector<int16_t> mono(kWriteChunk);
     std::vector<int16_t> out;
     bool was_held = false;
-    int64_t ahead_us = 0;  // how far writes have run ahead of real time
+    // Real-time pacing: audio written since the stream (re)started vs. wall
+    // clock. Measured over the whole stream, so loop overhead and preemption
+    // never accumulate (the old per-write measure drifted and slept ~70 ms
+    // every few seconds: longer than the 60 ms DMA, i.e. audible dropouts).
+    int64_t stream_start_us = 0;
+    int64_t written_us = 0;
     while (true) {
         const bool playing = state_ == State::kPlaying;
         const bool hold = playing && ShouldHold();
@@ -430,7 +435,7 @@ void MusicPlayer::WriterTask() {
                     b = 0;
                 }
             }
-            ahead_us = 0;
+            stream_start_us = 0;
             // Woken early by the decoder when playback (re)starts.
             ulTaskNotifyTake(pdTRUE, Ticks(20));
             continue;
@@ -443,7 +448,7 @@ void MusicPlayer::WriterTask() {
             // audio (or 10 ms). Never spin: the decoder shares this core at a
             // lower priority and must get CPU to fill the ring.
             level_ = level_ > 16 ? level_ - 16 : 0;
-            ahead_us = 0;
+            stream_start_us = 0;
             ulTaskNotifyTake(pdTRUE, Ticks(10));
             continue;
         }
@@ -459,21 +464,23 @@ void MusicPlayer::WriterTask() {
                 out[i * out_ch + ch] = mono[i];
             }
         }
-        const int64_t chunk_us = static_cast<int64_t>(n) * 1000000 / rate;
-        const int64_t t0 = esp_timer_get_time();
-        if (codec->output_enabled()) {
-            codec->OutputData(out);  // normally blocks on I2S DMA: this paces playback
+        if (stream_start_us == 0) {
+            stream_start_us = esp_timer_get_time();
+            written_us = 0;
         }
-        // Pacing guard: if the codec returned without consuming real time
-        // (output off, or a write error), keep to real time ourselves so this
-        // task can never monopolise core 1. The I2S DMA only holds ~60 ms, so
-        // anything well past that means the writes are not blocking.
-        ahead_us += chunk_us - (esp_timer_get_time() - t0);
-        if (ahead_us < 0) {
-            ahead_us = 0;
-        } else if (ahead_us > 150000) {
-            vTaskDelay(Ticks(static_cast<uint32_t>((ahead_us - 80000) / 1000)));
-            ahead_us = 80000;
+        if (codec->output_enabled()) {
+            codec->OutputData(out);  // blocks on I2S DMA: this is what paces playback
+        }
+        written_us += static_cast<int64_t>(n) * 1000000 / rate;
+        // Guard only: with I2S blocking, writes can be at most DMA (60 ms) +
+        // one chunk ahead of the clock. Far beyond that means the codec is
+        // not consuming (output off / write error): keep to real time
+        // ourselves so this task never monopolises core 1.
+        const int64_t ahead_us = written_us - (esp_timer_get_time() - stream_start_us);
+        if (ahead_us > 250000) {
+            vTaskDelay(Ticks(static_cast<uint32_t>((ahead_us - 150000) / 1000)));
+        } else if (ahead_us < -500000) {
+            stream_start_us = 0;  // fell behind (e.g. a long stall): rebase
         }
         // Elapsed = newest decoded position minus what is still queued.
         uint32_t queued_ms = static_cast<uint32_t>(ring_.size() * 1000 / rate);
@@ -1146,6 +1153,17 @@ void MusicPlayer::LyricsTask() {
             }
             job = lyrics_job_;
             lyrics_job_pending_ = false;
+        }
+        // Stay off the network while a voice session is open (up to 2 min):
+        // the TLS handshake would compete with the voice websocket for heap
+        // and CPU. This task never touches the Application main loop.
+        for (int i = 0; i < 240 && job.generation == generation_; i++) {
+            auto state = Application::GetInstance().GetDeviceState();
+            if (state != kDeviceStateConnecting && state != kDeviceStateListening &&
+                state != kDeviceStateSpeaking) {
+                break;
+            }
+            vTaskDelay(Ticks(500));
         }
         if (job.generation != generation_) {
             continue;  // skipped past this track already

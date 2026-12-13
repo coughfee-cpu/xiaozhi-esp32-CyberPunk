@@ -313,10 +313,22 @@ void AudioService::AudioInputTask() {
             int samples = 160;  // 10ms
             std::vector<int16_t> data;
             if (ReadAudioData(data, 16000, samples)) {
-                if ((bits & AS_EVENT_AUDIO_PROCESSOR_RUNNING) &&
-                    esp_timer_get_time() < input_silence_until_us_.load()) {
-                    // Echo-tail guard: keep the stream going, but as silence.
-                    std::fill(data.begin(), data.end(), 0);
+                if (bits & AS_EVENT_AUDIO_PROCESSOR_RUNNING) {
+                    const int64_t now = esp_timer_get_time();
+                    bool silence = now < input_silence_until_us_.load();
+                    if (!silence && mute_input_during_playback_.load()) {
+                        // Half duplex: last_output_us_ is refreshed by every
+                        // speaker write, so this covers the whole reply plus
+                        // the echo tail after it.
+                        const int64_t last_out = last_output_us_.load();
+                        const int64_t guard_us =
+                            static_cast<int64_t>(std::max(echo_tail_guard_ms_.load(), 100)) * 1000;
+                        silence = last_out > 0 && now < last_out + guard_us;
+                    }
+                    if (silence) {
+                        // Keep the stream going, but as silence.
+                        std::fill(data.begin(), data.end(), 0);
+                    }
                 }
                 audio_engine_->Feed(std::move(data));
                 continue;
