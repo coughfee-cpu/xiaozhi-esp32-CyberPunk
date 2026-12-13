@@ -136,8 +136,7 @@ void Mp3Page::Build(lv_obj_t* page) {
     // Track info (centre)
     title_label_ = Label(page, "", kCyan, 114, 2, 316, LV_LABEL_LONG_SCROLL_CIRCULAR);
     artist_label_ = Label(page, "", kMagenta, 114, 22, 316, LV_LABEL_LONG_DOT);
-    lyric_label_ = Label(page, "", kYellow, 114, 44, 316, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    next_lyric_label_ = Label(page, "", kDim, 114, 64, 316, LV_LABEL_LONG_DOT);
+    album_label_ = Label(page, "", kDim, 114, 44, 316, LV_LABEL_LONG_DOT);
 
     seek_slider_ = lv_slider_create(page);
     lv_obj_set_pos(seek_slider_, 118, 90);
@@ -233,14 +232,8 @@ void Mp3Page::Tick(uint32_t dt_ms) {
         seen_cover_ = player.cover_version();
         RefreshCover();
     }
-    if (player.lyrics_version() != seen_lyrics_) {
-        seen_lyrics_ = player.lyrics_version();
-        lyrics_ = player.GetLyrics();
-        shown_line_ = -2;
-    }
     const uint32_t elapsed = player.elapsed_ms();
     const uint32_t duration = player.duration_ms();
-    RefreshLyrics(elapsed, duration);
     RefreshButtons();
 
     // Time + seek bar (once per second unless dragging).
@@ -287,16 +280,15 @@ void Mp3Page::RefreshInfo() {
     lv_label_set_text(track_label_, buf);
     if (info.index >= 0) {
         lv_label_set_text(title_label_, info.title.empty() ? "UNKNOWN TRACK" : info.title.c_str());
-        std::string sub = info.artist.empty() ? std::string("UNKNOWN ARTIST") : info.artist;
-        if (!info.album.empty()) {
-            sub += "  //  " + info.album;
-        }
-        lv_label_set_text(artist_label_, sub.c_str());
+        lv_label_set_text(artist_label_,
+                          info.artist.empty() ? "UNKNOWN ARTIST" : info.artist.c_str());
+        std::string album = info.album.empty() ? std::string() : "// " + info.album;
+        lv_label_set_text(album_label_, album.c_str());
     } else {
         lv_label_set_text(title_label_, info.count > 0 ? "READY // TAP PLAY" : "");
         lv_label_set_text(artist_label_, "");
+        lv_label_set_text(album_label_, "");
     }
-    shown_line_ = -2;  // lyric note may have changed
 }
 
 void Mp3Page::RefreshCover() {
@@ -307,42 +299,6 @@ void Mp3Page::RefreshCover() {
         cover_art::DrawCassette(cover_buf_);
     }
     lv_obj_invalidate(cover_img_);
-}
-
-void Mp3Page::RefreshLyrics(uint32_t elapsed_ms, uint32_t duration_ms) {
-    int line = lyrics_.lines.empty() ? -3 : lyrics_.LineAt(elapsed_ms, duration_ms);
-    if (line == shown_line_) {
-        return;
-    }
-    shown_line_ = line;
-    if (lyrics_.lines.empty()) {
-        auto info = MusicPlayer::GetInstance().GetInfo();
-        const char* note = "";
-        if (info.index >= 0) {
-            if (info.lyrics_note == "FETCHING") {
-                note = "// SYNCING LYRICS FROM LRCLIB...";
-            } else if (info.lyrics_note == "OFFLINE") {
-                note = "// NO .LRC - WI-FI OFF";
-            } else if (info.lyrics_note == "NO LYRICS") {
-                note = "// NO LYRICS FOUND";
-            }
-        }
-        lv_label_set_text(lyric_label_, note);
-        lv_label_set_text(next_lyric_label_, "");
-        return;
-    }
-    if (line < 0) {
-        lv_label_set_text(lyric_label_, "...");
-        lv_label_set_text(next_lyric_label_, lyrics_.lines[0].text.c_str());
-        return;
-    }
-    const auto& cur = lyrics_.lines[line].text;
-    lv_label_set_text(lyric_label_, cur.empty() ? "~" : cur.c_str());
-    if (line + 1 < static_cast<int>(lyrics_.lines.size())) {
-        lv_label_set_text(next_lyric_label_, lyrics_.lines[line + 1].text.c_str());
-    } else {
-        lv_label_set_text(next_lyric_label_, "");
-    }
 }
 
 void Mp3Page::RefreshButtons() {

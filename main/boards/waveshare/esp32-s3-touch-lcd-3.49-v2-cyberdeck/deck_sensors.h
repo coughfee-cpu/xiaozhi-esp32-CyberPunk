@@ -21,16 +21,27 @@ protected:
     i2c_master_dev_handle_t dev_ = nullptr;
 };
 
-// QMI8658 6-axis IMU: accelerometer only (pick-up detection, Phase 2 pedometer).
+// QMI8658 6-axis IMU: accelerometer (+/-4 g) and gyroscope (+/-512 dps) at
+// ~117 Hz ODR, polled by AnyaBehaviorManager at 20 Hz (shake, pick-up, steps),
+// plus the die temperature for the top bar.
 class Qmi8658 : public SensorI2cDevice {
 public:
+    struct Motion {
+        int32_t ax_mg, ay_mg, az_mg;           // milli-g
+        int32_t gx_cdps, gy_cdps, gz_cdps;     // centi-degrees per second
+    };
+
     Qmi8658(i2c_master_bus_handle_t bus, uint8_t addr);
     bool Initialize();
-    // Acceleration in milli-g. Returns false on bus error.
-    bool ReadAccel(int32_t& x_mg, int32_t& y_mg, int32_t& z_mg);
+    // One burst read of accel + gyro. Returns false on bus error.
+    bool ReadMotion(Motion& m);
+    // Die temperature in tenths of a degree C. Returns false on bus error.
+    bool ReadTemperature(int32_t& deci_c);
+    bool gyro_ok() const { return gyro_ok_; }
 
 private:
     bool ready_ = false;
+    bool gyro_ok_ = false;
 };
 
 // PCF85063 RTC: keeps wall-clock time for quiet hours / aging while offline.

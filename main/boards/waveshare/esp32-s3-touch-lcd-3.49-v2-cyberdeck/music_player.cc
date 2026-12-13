@@ -9,13 +9,11 @@
 #include <cstring>
 #include <memory>
 
-#include <cJSON.h>
 #include <esp_ae_rate_cvt.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_mp3_dec.h>
 #include <esp_timer.h>
-#include <wifi_manager.h>
 
 #include "application.h"
 #include "audio_codec.h"
@@ -24,7 +22,6 @@
 #include "cover_art.h"
 #include "cyberdeck_settings.h"
 #include "sd_voice.h"
-#include "web_search_format.h"
 
 #define TAG "MusicPlayer"
 
@@ -38,10 +35,7 @@ constexpr size_t kRingLowWater = 4096;      // decode only when this much room i
 constexpr size_t kWriteChunk = 1024;        // ~43 ms at 24 kHz per write (I2S DMA holds 60 ms)
 constexpr size_t kMaxTracks = 256;
 constexpr size_t kMaxCoverBytes = 2 * 1024 * 1024;
-constexpr size_t kMaxLrcBytes = 128 * 1024;
-constexpr size_t kMaxLrclibBytes = 256 * 1024;
 constexpr int kMaxDecodeErrors = 4000;      // consecutive bad bytes/frames before skipping
-const char* const kUserAgent = "XiaoZhi-Cyberdeck/1.0";
 const float kBandHz[MusicPlayer::kBands] = {60, 150, 400, 1000, 2500, 5000, 8000, 11000};
 
 // pdMS_TO_TICKS() rounds down: at the default 100 Hz tick, anything under
@@ -120,81 +114,9 @@ bool ReadSlice(const std::string& path, uint32_t offset, size_t length, PsramBuf
     return ok;
 }
 
-bool ReadWholeFile(const std::string& path, size_t max_bytes, std::string& out) {
-    FILE* f = fopen(path.c_str(), "rb");
-    if (f == nullptr) {
-        return false;
-    }
-    char chunk[512];
-    out.clear();
-    size_t n;
-    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0 && out.size() < max_bytes) {
-        out.append(chunk, n);
-    }
-    fclose(f);
-    return true;
-}
-
-std::string StripExtension(const std::string& path) {
-    size_t slash = path.rfind('/');
-    size_t dot = path.rfind('.');
-    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) {
-        return path;
-    }
-    return path.substr(0, dot);
-}
-
 std::string ParentDir(const std::string& path) {
     size_t slash = path.rfind('/');
     return slash == std::string::npos ? std::string(".") : path.substr(0, slash);
-}
-
-std::string UrlEncode(const std::string& s) {
-    static const char* hex = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(s.size() * 3);
-    for (unsigned char c : s) {
-        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
-            out.push_back(static_cast<char>(c));
-        } else {
-            out.push_back('%');
-            out.push_back(hex[c >> 4]);
-            out.push_back(hex[c & 15]);
-        }
-    }
-    return out;
-}
-
-const char* JsonString(cJSON* obj, const char* key) {
-    cJSON* item = cJSON_GetObjectItemCaseSensitive(obj, key);
-    return (cJSON_IsString(item) && item->valuestring != nullptr && item->valuestring[0] != 0)
-               ? item->valuestring
-               : nullptr;
-}
-
-// Pulls lyrics out of one LRCLIB record. raw receives text for the .lrc cache.
-bool LyricsFromRecord(cJSON* rec, Lyrics& out, std::string& raw) {
-    if (const char* synced = JsonString(rec, "syncedLyrics")) {
-        raw = synced;
-        out = lrc::Parse(raw);
-        if (!out.lines.empty()) {
-            return true;
-        }
-    }
-    if (const char* plain = JsonString(rec, "plainLyrics")) {
-        raw = plain;
-        out = lrc::FromPlain(raw);
-        if (!out.lines.empty()) {
-            return true;
-        }
-    }
-    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rec, "instrumental"))) {
-        raw = "[00:00.00]~ instrumental ~";
-        out = lrc::Parse(raw);
-        out.instrumental = true;
-        return true;
-    }
-    return false;
 }
 
 // Creates a task whose stack lives in PSRAM (TCB stays internal).
@@ -258,10 +180,6 @@ void MusicPlayer::Start() {
                          MUSIC_TASK_CORE)) {
         ESP_LOGE(TAG, "Failed to start music decoder task");
         return;
-    }
-    if (!CreatePsramTask([](void* arg) { static_cast<MusicPlayer*>(arg)->LyricsTask(); },
-                         "lyrics", LYRICS_TASK_STACK, this, 2, &lyrics_task_)) {
-        ESP_LOGW(TAG, "Failed to start lyrics task - online lyrics disabled");
     }
 }
 
@@ -343,10 +261,6 @@ bool MusicPlayer::CopyCover(uint16_t* dst) {
     return true;
 }
 
-Lyrics MusicPlayer::GetLyrics() {
-    std::lock_guard<std::mutex> lock(lyrics_mutex_);
-    return lyrics_;
-}
 
 // ============================================================== player task
 
@@ -646,16 +560,11 @@ void MusicPlayer::Scan() {
     elapsed_ms_ = 0;
     duration_ms_ = 0;
     {
-        std::lock_guard<std::mutex> lock(lyrics_mutex_);
-        lyrics_ = Lyrics();
-    }
-    {
         std::lock_guard<std::mutex> lock(cover_mutex_);
         has_cover_ = false;
         cover_dir_cache_.clear();
     }
     generation_++;
-    lyrics_version_++;
     cover_version_++;
     state_ = !sd.mounted() ? State::kNoCard : (info_.count == 0 ? State::kEmpty : State::kStopped);
     BumpInfo();
@@ -735,7 +644,6 @@ bool MusicPlayer::OpenTrack(int index) {
         info_.title = title;
         info_.artist = artist;
         info_.album = meta.album;
-        info_.lyrics_note.clear();
         info_.index = index;
         info_.count = count;
     }
@@ -746,7 +654,6 @@ bool MusicPlayer::OpenTrack(int index) {
              static_cast<unsigned>(meta.duration_ms));
 
     LoadCover(path, meta);
-    LoadLyrics(path, meta, artist, title);
     state_ = State::kPlaying;
     return true;
 }
@@ -803,65 +710,6 @@ void MusicPlayer::LoadCover(const std::string& path, const TrackMeta& meta) {
     }
     has_cover_ = ok;
     cover_dir_cache_ = dir_key;
-}
-
-void MusicPlayer::PublishLyrics(uint32_t generation, Lyrics lyrics, const char* note) {
-    if (generation != generation_) {
-        return;  // the track changed meanwhile
-    }
-    {
-        std::lock_guard<std::mutex> lock(lyrics_mutex_);
-        lyrics_ = std::move(lyrics);
-    }
-    {
-        std::lock_guard<std::mutex> lock(info_mutex_);
-        info_.lyrics_note = note;
-    }
-    lyrics_version_++;
-    BumpInfo();
-}
-
-void MusicPlayer::LoadLyrics(const std::string& path, const TrackMeta& meta,
-                             const std::string& artist, const std::string& title) {
-    const uint32_t gen = generation_;
-    const std::string base = StripExtension(path);
-    for (const char* ext : {".lrc", ".LRC"}) {
-        std::string text;
-        if (ReadWholeFile(base + ext, kMaxLrcBytes, text)) {
-            Lyrics lyrics = lrc::Parse(text);
-            if (!lyrics.lines.empty()) {
-                PublishLyrics(gen, std::move(lyrics), "LRC");
-                return;
-            }
-        }
-    }
-    auto cfg = CyberdeckSettings::GetInstance().Get();
-    bool online = cfg.wifi_enabled && WifiManager::GetInstance().IsConnected();
-    bool known_miss;
-    {
-        std::lock_guard<std::mutex> lock(lyrics_mutex_);
-        known_miss = lyrics_misses_.count(path) > 0;
-    }
-    if (title.empty() || known_miss || lyrics_task_ == nullptr) {
-        PublishLyrics(gen, Lyrics(), "NO LYRICS");
-        return;
-    }
-    if (!online) {
-        PublishLyrics(gen, Lyrics(), "OFFLINE");
-        return;
-    }
-    {
-        std::lock_guard<std::mutex> lock(lyrics_mutex_);
-        lyrics_job_.generation = gen;
-        lyrics_job_.audio_path = path;
-        lyrics_job_.artist = artist;
-        lyrics_job_.title = id3::CleanTitleForSearch(title);
-        lyrics_job_.album = meta.album;
-        lyrics_job_.duration_ms = meta.duration_ms;
-        lyrics_job_pending_ = true;
-    }
-    PublishLyrics(gen, Lyrics(), "FETCHING");
-    xTaskNotifyGive(lyrics_task_);
 }
 
 // ============================================================== decoding
@@ -1138,176 +986,4 @@ void MusicPlayer::OnTrackEnd() {
     CloseTrack();
     elapsed_ms_ = 0;
     state_ = State::kStopped;
-}
-
-// ============================================================== lyrics task
-
-void MusicPlayer::LyricsTask() {
-    while (true) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        LyricsJob job;
-        {
-            std::lock_guard<std::mutex> lock(lyrics_mutex_);
-            if (!lyrics_job_pending_) {
-                continue;
-            }
-            job = lyrics_job_;
-            lyrics_job_pending_ = false;
-        }
-        // Stay off the network while a voice session is open (up to 2 min):
-        // the TLS handshake would compete with the voice websocket for heap
-        // and CPU. This task never touches the Application main loop.
-        for (int i = 0; i < 240 && job.generation == generation_; i++) {
-            auto state = Application::GetInstance().GetDeviceState();
-            if (state != kDeviceStateConnecting && state != kDeviceStateListening &&
-                state != kDeviceStateSpeaking) {
-                break;
-            }
-            vTaskDelay(Ticks(500));
-        }
-        if (job.generation != generation_) {
-            continue;  // skipped past this track already
-        }
-        Lyrics lyrics;
-        std::string raw;
-        if (!FetchLrclib(job, lyrics, raw)) {
-            PublishLyrics(job.generation, Lyrics(), "NO LYRICS");
-            continue;
-        }
-        // Cache beside the track so the next play works offline.
-        std::string cache = StripExtension(job.audio_path) + ".lrc";
-        if (FILE* f = fopen(cache.c_str(), "wb")) {
-            fwrite(raw.data(), 1, raw.size(), f);
-            fclose(f);
-            ESP_LOGI(TAG, "Cached lyrics: %s", cache.c_str());
-        } else {
-            ESP_LOGW(TAG, "Could not write %s", cache.c_str());
-        }
-        PublishLyrics(job.generation, std::move(lyrics), "LRCLIB");
-    }
-}
-
-bool MusicPlayer::FetchLrclib(const LyricsJob& job, Lyrics& out, std::string& raw) {
-    auto network = Board::GetInstance().GetNetwork();
-    if (network == nullptr) {
-        return false;
-    }
-    bool network_error = false;
-    auto get = [&](const std::string& url, std::string& body) -> int {
-        auto http = network->CreateHttp(2);
-        if (!http) {
-            network_error = true;
-            return -1;
-        }
-        http->SetTimeout(10000);
-        http->SetHeader("User-Agent", kUserAgent);
-        http->SetHeader("Accept", "application/json");
-        if (auto opened = http->Open("GET", url); !opened) {
-            ESP_LOGW(TAG, "LRCLIB connect failed: %s", opened.error().ToString().c_str());
-            network_error = true;
-            return -1;
-        }
-        auto status = http->GetStatusCode();
-        if (!status) {
-            http->Close();
-            network_error = true;
-            return -1;
-        }
-        int code = *status;
-        if (code == 200) {
-            auto read = ReadBounded(*http, kMaxLrclibBytes);
-            if (!read) {
-                ESP_LOGW(TAG, "LRCLIB read failed: %s", read.error().c_str());
-                code = -1;
-                network_error = true;
-            } else {
-                body = std::move(*read);
-            }
-        }
-        http->Close();
-        return code;
-    };
-
-    // 1) Exact match.
-    if (!job.artist.empty()) {
-        std::string url = "https://lrclib.net/api/get?artist_name=" + UrlEncode(job.artist) +
-                          "&track_name=" + UrlEncode(job.title);
-        if (!job.album.empty()) {
-            url += "&album_name=" + UrlEncode(job.album);
-        }
-        if (job.duration_ms > 0) {
-            url += "&duration=" + std::to_string((job.duration_ms + 500) / 1000);
-        }
-        std::string body;
-        int code = get(url, body);
-        ESP_LOGI(TAG, "LRCLIB get -> %d", code);
-        if (code == 200) {
-            cJSON* root = cJSON_Parse(body.c_str());
-            bool ok = root != nullptr && LyricsFromRecord(root, out, raw);
-            cJSON_Delete(root);
-            if (ok) {
-                return true;
-            }
-        } else if (code < 0) {
-            return false;  // offline / TLS error: try again next play
-        }
-    }
-
-    // 2) Search fallbacks: track + artist, then free text ("artist title").
-    std::vector<std::string> searches;
-    {
-        std::string url = "https://lrclib.net/api/search?track_name=" + UrlEncode(job.title);
-        if (!job.artist.empty()) {
-            url += "&artist_name=" + UrlEncode(job.artist);
-        }
-        searches.push_back(url);
-        std::string q = job.artist.empty() ? job.title : job.artist + " " + job.title;
-        searches.push_back("https://lrclib.net/api/search?q=" + UrlEncode(q));
-    }
-    for (const auto& url : searches) {
-        std::string body;
-        int code = get(url, body);
-        ESP_LOGI(TAG, "LRCLIB search -> %d (%u bytes)", code, static_cast<unsigned>(body.size()));
-        if (code < 0) {
-            return false;  // offline / TLS error: try again next play
-        }
-        if (code != 200) {
-            continue;
-        }
-        cJSON* root = cJSON_Parse(body.c_str());
-        cJSON* best = nullptr;
-        int best_score = 0;
-        if (cJSON_IsArray(root)) {
-            cJSON* rec = nullptr;
-            cJSON_ArrayForEach(rec, root) {
-                int score = 0;
-                if (JsonString(rec, "syncedLyrics")) {
-                    score += 4;
-                } else if (JsonString(rec, "plainLyrics")) {
-                    score += 2;
-                } else if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rec, "instrumental"))) {
-                    score += 1;
-                }
-                cJSON* dur = cJSON_GetObjectItemCaseSensitive(rec, "duration");
-                if (score > 0 && job.duration_ms > 0 && cJSON_IsNumber(dur) &&
-                    std::fabs(dur->valuedouble - job.duration_ms / 1000.0) <= 4.0) {
-                    score += 3;
-                }
-                if (score > best_score) {
-                    best_score = score;
-                    best = rec;
-                }
-            }
-        }
-        bool ok = best != nullptr && LyricsFromRecord(best, out, raw);
-        cJSON_Delete(root);
-        if (ok) {
-            return true;
-        }
-    }
-    if (!network_error) {
-        std::lock_guard<std::mutex> lock(lyrics_mutex_);
-        lyrics_misses_.insert(job.audio_path);
-    }
-    return false;
 }

@@ -5,6 +5,11 @@
 #include <cstdlib>
 #include <vector>
 
+#include <driver/i2c_master.h>
+#include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
 #include "codecs/box_audio_codec.h"
 
 // Peak limiter for the small enclosure speaker. Every sample that reaches the
@@ -88,6 +93,51 @@ private:
     int32_t y_ = 0;  // Q4
 };
 
+// ES8311 cold reset, run before BoxAudioCodec configures the chip.
+//
+// esp_restart() resets the ESP32-S3 but not the ES8311: its clock manager and
+// DAC state machines keep running on whatever they held, and esp_codec_dev's
+// open sequence only sets CSM_ON (REG00 = 0x80) without resetting them. After
+// a soft reboot the speaker then crackled at random until a full power-off.
+// REG00 = 0x1F resets the digital, clock-manager, master, ADC and DAC blocks;
+// REG00 = 0x00 releases them, and the normal init follows.
+//
+// It is a base class listed before BoxAudioCodec, so it runs first (bases are
+// built in declaration order), while I2S isn't clocking the chip yet.
+class Es8311ColdReset {
+protected:
+    Es8311ColdReset(void* i2c_master_handle, uint8_t es8311_addr) {
+        auto bus = static_cast<i2c_master_bus_handle_t>(i2c_master_handle);
+        if (bus == nullptr) {
+            return;
+        }
+        i2c_device_config_t cfg = {};
+        cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+        cfg.device_address = es8311_addr >> 1;  // esp_codec_dev uses 8-bit addresses
+        cfg.scl_speed_hz = 100 * 1000;
+        i2c_master_dev_handle_t dev = nullptr;
+        if (i2c_master_bus_add_device(bus, &cfg, &dev) != ESP_OK) {
+            ESP_LOGW("CyberdeckCodec", "ES8311 cold reset skipped (no I2C device)");
+            return;
+        }
+        // Same I2C noise-immunity write the driver starts with; the first
+        // write to a freshly reset ES8311 sometimes fails, so it is repeated.
+        Write(dev, 0x44, 0x08);
+        Write(dev, 0x44, 0x08);
+        bool ok = Write(dev, 0x00, 0x1F);  // REG00: reset all blocks
+        vTaskDelay(2);                     // >= 10 ms at the 100 Hz tick
+        ok = Write(dev, 0x00, 0x00) && ok;  // REG00: release
+        i2c_master_bus_rm_device(dev);
+        ESP_LOGI("CyberdeckCodec", "ES8311 cold reset %s", ok ? "done" : "failed");
+    }
+
+private:
+    static bool Write(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t value) {
+        uint8_t buf[2] = {reg, value};
+        return i2c_master_transmit(dev, buf, sizeof(buf), 50) == ESP_OK;
+    }
+};
+
 // BoxAudioCodec (ES8311 + ES7210) with the high-pass + limiter on the output
 // path (high-pass first, so the limiter sees what the speaker will play).
 //
@@ -97,13 +147,18 @@ private:
 // digital full scale and loud TTS peaks clipped ("blown speaker"). Without
 // that boost, 100 % volume is 0 dB at the DAC: one step (3.6 dB) below the old
 // maximum and never clipping.
-class CyberdeckAudioCodec : public BoxAudioCodec {
+//
+// Each time the output is switched on, one I2S DMA ring (60 ms) of silence is
+// written first, so the freshly started DAC ramps in from zeros instead of
+// whatever the DMA buffers held, and the filter / limiter state is cleared.
+class CyberdeckAudioCodec : private Es8311ColdReset, public BoxAudioCodec {
 public:
     CyberdeckAudioCodec(void* i2c_master_handle, int input_sample_rate, int output_sample_rate,
                         gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout,
                         gpio_num_t din, gpio_num_t pa_pin, uint8_t es8311_addr,
                         uint8_t es7210_addr, bool input_reference, float input_gain)
-        : BoxAudioCodec(i2c_master_handle, input_sample_rate, output_sample_rate, mclk, bclk, ws,
+        : Es8311ColdReset(i2c_master_handle, es8311_addr),
+          BoxAudioCodec(i2c_master_handle, input_sample_rate, output_sample_rate, mclk, bclk, ws,
                         dout, din, pa_pin, es8311_addr, es7210_addr, input_reference, input_gain,
                         /*reference_gain_channel=*/-1, /*reference_gain=*/0.0f,
                         /*pa_voltage=*/3.3f),
@@ -117,6 +172,17 @@ public:
         high_pass_.Process(data.data(), data.size());
         limiter_.Process(data.data(), data.size());
         BoxAudioCodec::OutputData(data);
+    }
+
+    void EnableOutput(bool enable) override {
+        bool was_enabled = output_enabled();
+        BoxAudioCodec::EnableOutput(enable);
+        if (enable && !was_enabled && output_enabled()) {
+            high_pass_ = HighPass150(output_sample_rate());
+            limiter_ = PeakLimiter(output_sample_rate());
+            std::vector<int16_t> silence(AUDIO_CODEC_DMA_DESC_NUM * AUDIO_CODEC_DMA_FRAME_NUM, 0);
+            BoxAudioCodec::OutputData(silence);
+        }
     }
 
 private:

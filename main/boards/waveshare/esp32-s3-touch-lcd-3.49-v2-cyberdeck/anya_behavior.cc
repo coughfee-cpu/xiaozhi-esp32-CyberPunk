@@ -17,6 +17,7 @@
 #include "cyberdeck_display.h"
 #include "cyberdeck_settings.h"
 #include "deck_sensors.h"
+#include "music_player.h"
 #include "sd_voice.h"
 #include "settings.h"
 
@@ -32,19 +33,21 @@ constexpr int64_t kHeadpatCooldownUs = 2 * kUsPerSec;          // per-tap anti-s
 constexpr int64_t kVoiceAffectionCooldownUs = 2 * kUsPerMin;  // +1 per chat, not per turn
 constexpr int kBoredMoodMin = 5;
 constexpr int kSleepyMoodMin = 30;
-constexpr int64_t kPickupCooldownUs = 2 * kUsPerMin;
-constexpr int64_t kStillRequiredUs = 20 * kUsPerSec;
-constexpr int32_t kStillToleranceMg = 60;
-constexpr int32_t kPickupSpikeMg = 350;
+constexpr int64_t kPickupRewardCooldownUs = kUsPerMin;  // +1 AFF / greeting at most once a minute
+constexpr int kPickupHappySeconds = 4;
+constexpr int kTempPollSeconds = 2;
+constexpr int kStepsSaveEvery = 25;                      // NVS write after this many new steps
+constexpr int64_t kStepsSaveAfterUs = kUsPerMin;         // ... or a minute after the last change
 constexpr int64_t kHenshinDurationUs = 20 * kUsPerSec;
 constexpr int32_t kShakeThresholdMg = 2200;     // 2.2 g
 constexpr int kShakeMinSamples = 2;             // over-threshold samples ...
 constexpr uint8_t kShakeWindowMask = 0xFF;      // ... within the last 8 x 50 ms
 constexpr int kDizzySeconds = 3;
 constexpr int64_t kDizzyRearmUs = 5 * kUsPerSec;  // after a spin starts
-constexpr int64_t kPickupConfirmUs = 600000;      // wait to rule out a shake
 constexpr int kEmotionHoldSeconds = 6;
 constexpr const char* kKeyAffection = "affection";
+constexpr const char* kKeySteps = "steps";
+constexpr const char* kKeyStepsDay = "steps_day";
 
 int RandomBoredThreshold() {
     return kBoredMinLow + static_cast<int>(esp_random() % (kBoredMinHigh - kBoredMinLow + 1));
@@ -62,6 +65,7 @@ void AnyaBehaviorManager::Start(CyberdeckDisplay* display, Qmi8658* imu, Battery
         Settings settings(CyberdeckSettings::kNamespace, false);
         affection_ = std::clamp<int>(settings.GetInt(kKeyAffection, 50), 0, 100);
     }
+    LoadSteps();
     bored_threshold_min_ = RandomBoredThreshold();
     last_interaction_us_ = esp_timer_get_time();
     if (xTaskCreate([](void* arg) { static_cast<AnyaBehaviorManager*>(arg)->Task(); },
@@ -279,6 +283,14 @@ void AnyaBehaviorManager::TickSecond() {
     }
 
     CheckBattery();
+    TickSteps(now);
+    if (imu_ != nullptr && ++temp_ticks_ >= kTempPollSeconds) {
+        temp_ticks_ = 0;
+        int32_t deci_c = 0;
+        if (imu_->ReadTemperature(deci_c)) {
+            temp_deci_c_ = deci_c;
+        }
+    }
 
     // Boredom only accumulates while nobody is talking to her.
     auto state = Application::GetInstance().GetDeviceState();
@@ -314,57 +326,127 @@ void AnyaBehaviorManager::PollImu() {
     if (imu_ == nullptr) {
         return;
     }
-    int32_t x, y, z;
-    if (!imu_->ReadAccel(x, y, z)) {
+    Qmi8658::Motion m;
+    if (!imu_->ReadMotion(m)) {
         return;
     }
-    // |a| without sqrt precision issues: integer sqrt is fine at mg scale.
-    int64_t sq = static_cast<int64_t>(x) * x + static_cast<int64_t>(y) * y + static_cast<int64_t>(z) * z;
+    // |a| without float: integer sqrt is fine at mg scale.
+    int64_t sq = static_cast<int64_t>(m.ax_mg) * m.ax_mg + static_cast<int64_t>(m.ay_mg) * m.ay_mg +
+                 static_cast<int64_t>(m.az_mg) * m.az_mg;
     int32_t mag = 0;
     while (static_cast<int64_t>(mag + 64) * (mag + 64) <= sq) mag += 64;
     while (static_cast<int64_t>(mag + 1) * (mag + 1) <= sq) mag++;
+    // |gyro|: the largest axis is close enough for thresholds.
+    int32_t gyro = std::max({std::abs(m.gx_cdps), std::abs(m.gy_cdps), std::abs(m.gz_cdps)});
 
     int64_t now = esp_timer_get_time();
-    int32_t delta = std::abs(mag - last_mag_mg_);
-    last_mag_mg_ = mag;
+    int64_t now_ms = now / 1000;
 
     // Shake -> DIZZY: 2+ samples above 2.2 g within the last 400 ms.
     shake_bits_ = static_cast<uint8_t>((shake_bits_ << 1) | (mag > kShakeThresholdMg ? 1 : 0));
     if (__builtin_popcount(shake_bits_ & kShakeWindowMask) >= kShakeMinSamples &&
         (last_dizzy_us_ == 0 || now - last_dizzy_us_ >= kDizzyRearmUs)) {
         ESP_LOGI(TAG, "Shake detected (%ld mg): dizzy", static_cast<long>(mag));
-        pending_pickup_us_ = 0;  // it was a shake, not a pick-up
         shake_bits_ = 0;
         NotifyInteraction();
         TriggerDizzy();
     }
-    if (pending_pickup_us_ != 0 && now - pending_pickup_us_ >= kPickupConfirmUs) {
-        pending_pickup_us_ = 0;
-        if (!CyberdeckSettings::GetInstance().Get().dnd && !dizzy_active()) {
-            ESP_LOGI(TAG, "Picked up");
-            SendSystemEvent("[PICKED_UP]", "picked_up");
+
+    // Pedometer (it ignores > 2.2 g shakes itself).
+    if (int added = steps_.Feed(mag, now_ms); added > 0) {
+        if (daily_steps_ == saved_steps_) {
+            steps_dirty_since_us_ = now;
         }
+        daily_steps_ += added;
     }
 
-    if (delta < kStillToleranceMg) {
-        if (still_since_us_ == 0) {
-            still_since_us_ = now;
+    // Pick-up (it rejects anything with a > 2.2 g sample as a shake).
+    if (pickup_.Feed(m.ax_mg, m.ay_mg, m.az_mg, gyro, now_ms) && !dizzy_active()) {
+        OnPickedUp();
+    }
+}
+
+void AnyaBehaviorManager::OnPickedUp() {
+    int64_t now = esp_timer_get_time();
+    ESP_LOGI(TAG, "Picked up");
+    NotifyInteraction();
+    if (display_ != nullptr) {
+        display_->WakeScreen();
+    }
+    SetMood(Mood::kHappy, kPickupHappySeconds);
+    bool reward = last_pickup_affection_us_ == 0 || now - last_pickup_affection_us_ >= kPickupRewardCooldownUs;
+    if (reward) {
+        last_pickup_affection_us_ = now;
+        AddAffection(1);
+        if (display_ != nullptr) {
+            display_->ShowReaction("*picked up!* +1 AFF");
         }
+    } else if (display_ != nullptr) {
+        display_->ShowReaction("*picked up!*");
+    }
+
+    // Greeting only when nothing else is using the speaker or the session.
+    auto& music = MusicPlayer::GetInstance();
+    bool music_audible = music.state() == MusicPlayer::State::kPlaying && !music.held();
+    bool quiet = Application::GetInstance().GetDeviceState() == kDeviceStateIdle && !music_audible &&
+                 !SdVoice::GetInstance().IsPlaying();
+    bool greet_ready =
+        last_pickup_greeting_us_ == 0 || now - last_pickup_greeting_us_ >= kPickupRewardCooldownUs;
+    if (quiet && greet_ready && !CyberdeckSettings::GetInstance().Get().dnd) {
+        last_pickup_greeting_us_ = now;
+        SendSystemEvent("[PICKED_UP]", "picked_up");
+    }
+}
+
+int32_t AnyaBehaviorManager::Today() {
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    if (t.tm_year < 2025 - 1900) {
+        return 0;
+    }
+    return (t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday;
+}
+
+void AnyaBehaviorManager::LoadSteps() {
+    Settings settings(CyberdeckSettings::kNamespace, false);
+    int32_t day = settings.GetInt(kKeyStepsDay, 0);
+    int steps = std::max<int32_t>(0, settings.GetInt(kKeySteps, 0));
+    int32_t today = Today();
+    if (today != 0 && day != today) {
+        steps = 0;  // a new day
+        day = today;
+    }
+    steps_day_ = day;
+    daily_steps_ = steps;
+    saved_steps_ = steps;
+    ESP_LOGI(TAG, "Steps today: %d (day %ld)", steps, static_cast<long>(day));
+}
+
+void AnyaBehaviorManager::TickSteps(int64_t now_us) {
+    int32_t today = Today();
+    if (today != 0 && today != steps_day_) {
+        bool first_known_day = steps_day_ == 0;
+        steps_day_ = today;
+        if (!first_known_day) {
+            ESP_LOGI(TAG, "New day: steps reset (was %d)", daily_steps_.load());
+            daily_steps_ = 0;
+        }
+        saved_steps_ = -1;  // force a save with the new day
+    }
+    int steps = daily_steps_;
+    if (steps == saved_steps_) {
         return;
     }
-
-    bool was_still = still_since_us_ != 0 && (now - still_since_us_) >= kStillRequiredUs;
-    still_since_us_ = 0;
-    if (delta >= kPickupSpikeMg && was_still && (now - last_pickup_us_) > kPickupCooldownUs) {
-        last_pickup_us_ = now;
-        NotifyInteraction();
-        if (display_ != nullptr) {
-            display_->WakeScreen();
-        }
-        // Confirmed (and [PICKED_UP] sent) only if no shake follows.
-        ESP_LOGI(TAG, "Pick-up spike %ld mg", static_cast<long>(delta));
-        pending_pickup_us_ = now;
+    if (saved_steps_ >= 0 && steps - saved_steps_ < kStepsSaveEvery &&
+        now_us - steps_dirty_since_us_ < kStepsSaveAfterUs) {
+        return;  // throttle flash writes
     }
+    Settings settings(CyberdeckSettings::kNamespace, true);
+    settings.SetInt(kKeySteps, steps);
+    settings.SetInt(kKeyStepsDay, steps_day_);
+    saved_steps_ = steps;
+    steps_dirty_since_us_ = now_us;
 }
 
 void AnyaBehaviorManager::CheckBattery() {

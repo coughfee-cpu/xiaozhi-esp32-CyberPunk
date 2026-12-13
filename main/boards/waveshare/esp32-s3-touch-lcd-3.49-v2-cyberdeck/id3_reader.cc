@@ -494,52 +494,6 @@ void ParseFileName(const std::string& path, std::string& artist, std::string& ti
     }
 }
 
-std::string CleanTitleForSearch(const std::string& title) {
-    // Drop "(Official Video)", "[MV]", "【Lyrics】"-style tails that stop LRCLIB matching.
-    static const char* const kJunk[] = {"official", "video", "audio", "lyric", "mv",  "m/v",
-                                        "hd",       "hq",    "4k",    "visualizer", "remaster",
-                                        "explicit", "clean", "128k",  "320k", "kbps"};
-    struct Pair {
-        const char* open;
-        const char* close;
-    };
-    static const Pair kPairs[] = {{"(", ")"}, {"[", "]"}, {"\xE3\x80\x90", "\xE3\x80\x91"}};
-    std::string out = title;
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (const auto& p : kPairs) {
-            size_t open = out.find(p.open);
-            while (open != std::string::npos) {
-                size_t close = out.find(p.close, open + strlen(p.open));
-                if (close == std::string::npos) {
-                    break;
-                }
-                std::string inner = out.substr(open + strlen(p.open), close - open - strlen(p.open));
-                std::string lower = inner;
-                for (auto& c : lower) {
-                    c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-                }
-                bool junk = false;
-                for (const char* word : kJunk) {
-                    if (lower.find(word) != std::string::npos) {
-                        junk = true;
-                        break;
-                    }
-                }
-                if (junk) {
-                    out.erase(open, close + strlen(p.close) - open);
-                    changed = true;
-                    break;
-                }
-                open = out.find(p.open, close);
-            }
-        }
-    }
-    out = Trim(out);
-    return out.empty() ? title : out;
-}
-
 bool ReadTrack(const std::string& path, TrackMeta& meta) {
     meta = TrackMeta{};
     FILE* f = fopen(path.c_str(), "rb");
