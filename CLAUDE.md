@@ -12,8 +12,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   software-rotated, LVGL FULL render). Touch is the same chip over I2C `0x3B`, read directly
   (no `esp_lcd_touch`); the coordinate mapping follows Waveshare's V2 demo.
 - **Audio:** `ES8311` speaker DAC + `ES7210` mics through `BoxAudioCodec` (duplex, TDM, device
-  AEC reference channel on). Output 24 kHz mono.
-- **Sensor I2C:** `PCF85063` RTC, `QMI8658` IMU, `TCA9554` IO expander. EXIO6 is the power
+  AEC reference channel on). Output 24 kHz mono. No PA enable pin (`AUDIO_CODEC_PA_PIN` NC).
+  `CyberdeckAudioCodec` cold-resets the ES8311 (`REG00 = 0x1F`, ≥ 10 ms, `0x00`) before
+  `BoxAudioCodec` configures it: `esp_restart()` doesn't reset the chip, and stale clock / DAC
+  state made the speaker crackle after a soft reboot. Each output enable writes one DMA ring
+  (60 ms) of silence first and clears the high-pass / limiter state.
+- **Sensor I2C:** `PCF85063` RTC, `QMI8658` IMU (accel ±4 g + gyro ±512 dps, ~117 Hz ODR, polled
+  at 20 Hz; die temperature for the top bar), `TCA9554` IO expander. EXIO6 is the power
   latch; EXIO5 resets both the LCD and touch.
 - **microSD:** **1-bit SDMMC** on `CLK=GPIO41`, `CMD=GPIO39`, `D0=GPIO40`. `GPIO38` (the old
   SPI CS) is never configured, which fixed the `gpio: conflict found for GPIO[38]` warning.
@@ -25,7 +30,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   press-down / press-up, not `OnClick`, whose window a deliberate press often outlasts.
   `GPIO0` `BOOT`.
 - **Memory:** 8 MB OPI PSRAM. Large buffers (cover art, visualizer, MP3 I/O) and the music /
-  lyrics task stacks live in PSRAM.
+  decoder task stacks live in PSRAM.
 
 ### 0.2 Solved gotchas — do NOT regress
 1. **No duplicate `self.screen.set_brightness`.** `McpServer::AddCommonTools()` already
@@ -38,7 +43,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
    screen sleep, and sleep never overwrites the user's level.
 3. **NVS persistence** is in namespace **`cyberdeck_cfg`** (not `"cyberdeck"`):
    - keys: `brightness` (default 75), `volume`, `timeout_s`, `wifi_on`, `bt_on`, `dnd`,
-     `affection`, `mp3_repeat`, `mp3_viz`
+     `affection`, `mp3_repeat`, `mp3_viz`, `steps`, `steps_day` (yyyymmdd)
    - NVS keys are persistent API: do not rename them without a migration
 4. **Ghost speech triggers:**
    - `ES7210` mic gain is `24 dB` (`AUDIO_INPUT_GAIN_DB`), not the 30 dB default.
@@ -119,17 +124,27 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     resume.
   - UI: repeat `OFF / ALL / ONE`, visualizers `DRIVE` / `MATRIX` / `CITY`.
   - Metadata: ID3v2/v1 + `APIC` / `cover.jpg` cover art, filename fallback.
-  - Lyrics: LRCLIB synced/plain lyrics with a `.lrc` cache.
+  - Lyrics: **removed** (PR #14). No LRCLIB client, `.lrc` parser or lyric lines; the player
+    makes no network calls.
   - Files: `music_player.*`, `pcm_ring.h`, `mp3_page.*`, `visualizer.*`, `id3_reader.*`,
-    `lrc.*`, `cover_art.*`.
+    `cover_art.*`.
   - Follow-up: decoder/writer split for stutter-free playback, plus "Artist - Title" fallback
-    from the filename or title tag for LRCLIB.
+    from the filename or title tag.
   - Follow-up: fixed the PLAY freeze (see §0.2 rule 11). Added voice-control MCP tools
     `self.music.list_tracks`, `self.music.play` (`query` or 1-based `index`) and
     `self.music.control` (pause / resume / stop / next / prev / repeat_* / viz_*).
-  - **Still open from the §8 Phase 2 list:** the `/sdcard/save/cyberdeck.sav` save file and the
-    `QMI8658` pedometer task. `daily_steps` still reports 0 and the top-bar step count is a
-    placeholder.
+  - Pedometer (PR #14): `StepDetector` in `motion_detect.h` on the 20 Hz |a| (peak > 1.12 g,
+    back below 1.04 g, peak ≤ 1.8 g, 250–2000 ms apart, counted once 4 in a row; > 2.2 g
+    shakes void the walk). Daily count in NVS (`steps` / `steps_day`, saved every 25 steps or
+    a minute after the last one), reset on a new RTC day; top bar + `get_status.daily_steps`.
+  - Top bar (PR #14): board temperature (QMI8658 die, every 2 s; amber > 55 °C, red > 65 °C)
+    replaces the battery % (the icon stays; the % is on the ANYA card and SET tab).
+  - Pick-up (PR #14): `PickupDetector` in `motion_detect.h`. Resting ≥ 2 s (0.95–1.05 g,
+    gyro < 15 dps), then within 600 ms a 1.15–1.95 g peak with gyro > 40 dps or > 20° tilt and
+    no > 2.2 g sample. 15 s cooldown, cleared when it rests flat again. Reaction: wake screen,
+    HAPPY 4 s, +1 AFF and a `[PICKED_UP]` greeting / `picked_up` clip (each at most once a
+    minute; the greeting only when idle, no music or clip playing, DND off).
+  - **Still open from the §8 Phase 2 list:** the `/sdcard/save/cyberdeck.sav` save file.
 - **Phase 3 — Planned:** `[ TAMA ]` pet and step rewards (needs the pedometer + save file above).
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 

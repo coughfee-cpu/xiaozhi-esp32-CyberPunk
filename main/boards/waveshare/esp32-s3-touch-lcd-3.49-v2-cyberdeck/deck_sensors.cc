@@ -56,7 +56,9 @@ namespace qmi {
 constexpr uint8_t kWhoAmI = 0x00;
 constexpr uint8_t kCtrl1 = 0x02;
 constexpr uint8_t kCtrl2 = 0x03;
+constexpr uint8_t kCtrl3 = 0x04;
 constexpr uint8_t kCtrl7 = 0x08;
+constexpr uint8_t kTempL = 0x33;  // TEMP_L, TEMP_H, then AX_L .. GZ_H
 constexpr uint8_t kAxL = 0x35;
 constexpr uint8_t kReset = 0x60;
 constexpr uint8_t kWhoAmIValue = 0x05;
@@ -72,28 +74,51 @@ bool Qmi8658::Initialize() {
     }
     WriteReg(qmi::kReset, 0xB0);
     vTaskDelay(pdMS_TO_TICKS(20));
-    ready_ = WriteReg(qmi::kCtrl1, 0x40)      // register address auto-increment
-             && WriteReg(qmi::kCtrl2, 0x16)   // accel +/-4 g, ~117 Hz ODR
-             && WriteReg(qmi::kCtrl7, 0x01);  // accelerometer enabled
-    ESP_LOGI(TAG, "QMI8658 %s", ready_ ? "ready" : "init failed");
+    ready_ = WriteReg(qmi::kCtrl1, 0x40)     // register address auto-increment
+             && WriteReg(qmi::kCtrl2, 0x16)  // accel +/-4 g, ~117 Hz ODR
+             && WriteReg(qmi::kCtrl3, 0x56); // gyro +/-512 dps, ~117 Hz ODR
+    // Accel + gyro on; fall back to accel only if the gyro write fails.
+    gyro_ok_ = ready_ && WriteReg(qmi::kCtrl7, 0x03);
+    if (ready_ && !gyro_ok_) {
+        ready_ = WriteReg(qmi::kCtrl7, 0x01);
+    }
+    ESP_LOGI(TAG, "QMI8658 %s (gyro %s)", ready_ ? "ready" : "init failed",
+             gyro_ok_ ? "on" : "off");
     return ready_;
 }
 
-bool Qmi8658::ReadAccel(int32_t& x_mg, int32_t& y_mg, int32_t& z_mg) {
+bool Qmi8658::ReadMotion(Motion& m) {
     if (!ready_) {
         return false;
     }
-    uint8_t raw[6];
+    uint8_t raw[12];
     if (!ReadRegs(qmi::kAxL, raw, sizeof(raw))) {
         return false;
     }
-    auto to_mg = [](uint8_t lo, uint8_t hi) {
-        int16_t v = static_cast<int16_t>((hi << 8) | lo);
-        return static_cast<int32_t>(v) * 4000 / 32768;  // +/-4 g full scale
+    auto s16 = [&raw](int i) {
+        return static_cast<int32_t>(static_cast<int16_t>((raw[i + 1] << 8) | raw[i]));
     };
-    x_mg = to_mg(raw[0], raw[1]);
-    y_mg = to_mg(raw[2], raw[3]);
-    z_mg = to_mg(raw[4], raw[5]);
+    m.ax_mg = s16(0) * 4000 / 32768;  // +/-4 g full scale
+    m.ay_mg = s16(2) * 4000 / 32768;
+    m.az_mg = s16(4) * 4000 / 32768;
+    // +/-512 dps: 64 LSB per dps -> centi-dps = raw * 100 / 64
+    m.gx_cdps = gyro_ok_ ? s16(6) * 100 / 64 : 0;
+    m.gy_cdps = gyro_ok_ ? s16(8) * 100 / 64 : 0;
+    m.gz_cdps = gyro_ok_ ? s16(10) * 100 / 64 : 0;
+    return true;
+}
+
+bool Qmi8658::ReadTemperature(int32_t& deci_c) {
+    if (!ready_) {
+        return false;
+    }
+    uint8_t raw[2];
+    if (!ReadRegs(qmi::kTempL, raw, sizeof(raw))) {
+        return false;
+    }
+    // TEMP_H is whole degrees, TEMP_L 1/256 degree.
+    int32_t v = static_cast<int16_t>((raw[1] << 8) | raw[0]);
+    deci_c = v * 10 / 256;
     return true;
 }
 

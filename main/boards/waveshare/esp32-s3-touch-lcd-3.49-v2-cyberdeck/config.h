@@ -125,7 +125,6 @@
 #define MUSIC_TASK_CORE       1      // AudioInput is pinned to core 0
 #define MUSIC_DECODE_PRIORITY 6      // above LVGL (2) and the AFE task (3)
 #define MUSIC_WRITER_PRIORITY 7      // below AudioInput (8)
-#define LYRICS_TASK_STACK     12288  // PSRAM (TLS handshake)
 
 // ---------------------------------------------------------------- MicroSD (SDMMC 1-bit)
 // The slot is wired CLK=41, CMD=39, D0=40, D3/CS=38. SDMMC 1-bit mode needs

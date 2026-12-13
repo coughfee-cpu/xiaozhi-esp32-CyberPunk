@@ -52,10 +52,6 @@ void ParseFileName(const std::string& path, std::string& artist, std::string& ti
 // single unspaced hyphen. False (outputs untouched) if no separator is found.
 bool SplitArtistTitle(const std::string& text, std::string& artist, std::string& title);
 
-// Title for a lyrics lookup: drops "(Official Video)", "[MV]", "(Lyrics)",
-// "(Remastered)"-style brackets.
-std::string CleanTitleForSearch(const std::string& title);
-
 // ISO-8859-1 / UTF-16LE/BE (with or without BOM) / UTF-8 -> UTF-8, trimmed.
 std::string DecodeText(uint8_t encoding, const uint8_t* data, size_t len);
 

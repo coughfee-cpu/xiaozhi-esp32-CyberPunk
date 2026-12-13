@@ -55,7 +55,8 @@ ES7210 reference channel. The Cyberdeck differences are:
 ## UI
 
 - Top bar (640 × 22): `[ ANYA | TAMA | RPG | MP3 | SET ]`, DND badge, Wi-Fi, BT,
-  battery icon + %, clock, steps. Tabs are 20 px tall but have a ~48 px touch area.
+  battery icon, board temperature (°C; amber above 55, red above 65), clock and
+  today's steps (QMI8658 pedometer, saved in NVS, reset each day). Tabs are 20 px tall but have a ~48 px touch area.
   The battery turns red below 15 %.
 - `[ ANYA ]`: 64 × 64 pixel-art portrait drawn at 2×, with blinking, idle fidgets,
   a Work/DND desk pose, an armored Henshin pose and lip-sync while XiaoZhi speaks.
@@ -78,6 +79,10 @@ ES7210 reference channel. The Cyberdeck differences are:
     - The cloud persona, through `set_mood`.
   - Shaking the deck (|a| > 2.2 g on 2+ samples within 400 ms, polled at 20 Hz)
     plays a 3 s DIZZY head-spin: `@_@` eyes, circling stars and a head wobble.
+  - Picking the deck up after it rested for 2 s (a smooth lift with a turn or tilt)
+    wakes the screen and makes her HAPPY for 4 s, with +1 AFF and a short greeting
+    (each at most once a minute; the greeting only when nothing is playing and DND
+    is off). Holding it in hand won't re-trigger for 15 s.
   - MCP tools for the cloud persona:
     - `self.cyberdeck.set_affinity` (delta -5..+5)
     - `self.cyberdeck.set_mood` (HAPPY, SHY, SURPRISED, BORED, SLEEPY, ANGRY, SAD,
@@ -122,7 +127,7 @@ ES7210 reference channel. The Cyberdeck differences are:
 - **Wake word during music:** while music is audible, wake-word / AFE
   inference is paused to free CPU, so say "Hi 小雯" only after pausing, or tap
   **TALK** on the ANYA tab. It comes back as soon as playback pauses or stops.
-- **Layout:** 96 × 96 cover, title, artist / album, current and next lyric line,
+- **Layout:** 96 × 96 cover, title, artist, album,
   seek bar (`mm:ss / mm:ss`, drag to seek), **PREV / PLAY / NEXT**,
   **RPT** (`OFF` → `ALL` → `ONE`, saved in NVS) and **VIZ** (also tap the
   visualizer).
@@ -132,7 +137,6 @@ ES7210 reference channel. The Cyberdeck differences are:
     split; otherwise the file name is parsed (`Artist - Title.mp3`).
   - File names may use ` - `, en/em dashes or underscores, and may start with a
     track number (`01 - `, `01. `).
-  - LRCLIB lookups drop "(Official Video)", "[MV]" or "(Remastered)"-style tails.
 - **Cover art:** the embedded JPEG `APIC` picture, else `cover.jpg` /
   `folder.jpg` in the track's folder, decoded in PSRAM and centre-cropped. PNG
   or progressive JPEG covers show the cassette icon instead.
@@ -141,14 +145,6 @@ ES7210 reference channel. The Cyberdeck differences are:
   neon signs, flying traffic, rooftop EQ towers). All follow the music's level
   and 8 spectrum bands, measured on the samples being played, and redraw at up
   to 15 FPS, only while the tab is visible and the screen is on.
-- **Lyrics:**
-  - A `<track>.lrc` file next to the track is used first, so lyrics work offline.
-  - Otherwise, with Wi-Fi connected, the deck asks [LRCLIB](https://lrclib.net)
-    (`/api/get`, then `/api/search` by track + artist, then free-text `q=`) with
-    `User-Agent: XiaoZhi-Cyberdeck/1.0`.
-  - Synced lyrics highlight the current line; plain lyrics scroll evenly over
-    the track.
-  - Downloaded lyrics are saved as `<track>.lrc` beside the track.
 
 ## Offline voice clips
 

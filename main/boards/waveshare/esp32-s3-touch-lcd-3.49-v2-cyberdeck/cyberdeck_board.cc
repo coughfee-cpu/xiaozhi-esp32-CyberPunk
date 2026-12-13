@@ -400,7 +400,10 @@ private:
                         cJSON_AddNumberToObject(mp3, "elapsed_s", player.elapsed_ms() / 1000);
                     }
                 }
-                cJSON_AddNumberToObject(root, "daily_steps", 0);
+                cJSON_AddNumberToObject(root, "daily_steps", behavior.daily_steps());
+                if (int32_t t = behavior.temperature_deci_c(); t != AnyaBehaviorManager::kNoTemp) {
+                    cJSON_AddNumberToObject(root, "board_temp_c", t / 10.0);
+                }
                 cJSON_AddStringToObject(root, "rpg", "not installed (Phase 4)");
                 cJSON_AddStringToObject(root, "tama_mood", "not installed (Phase 3)");
                 return root;

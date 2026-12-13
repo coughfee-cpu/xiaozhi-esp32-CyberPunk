@@ -6,11 +6,10 @@
 
 #include <lvgl.h>
 
-#include "lrc.h"
 #include "visualizer.h"
 
 // [ MP3 ] tab (640 x 150 viewport):
-//   cover 96x96 | title / artist / synced lyric / next line / seek bar | visualizer 200x100
+//   cover 96x96 | title / artist / album / seek bar | visualizer 200x100
 //   PREV  PLAY  NEXT  RPT                                              VIZ  RESCAN
 // Build() and Tick() run in the LVGL task with the display lock held.
 class Mp3Page {
@@ -25,7 +24,6 @@ public:
 private:
     void RefreshInfo();
     void RefreshCover();
-    void RefreshLyrics(uint32_t elapsed_ms, uint32_t duration_ms);
     void RefreshButtons();
     void CycleViz();
     static std::atomic<int> pending_viz_;
@@ -40,8 +38,7 @@ private:
     lv_obj_t* state_label_ = nullptr;
     lv_obj_t* title_label_ = nullptr;
     lv_obj_t* artist_label_ = nullptr;
-    lv_obj_t* lyric_label_ = nullptr;
-    lv_obj_t* next_lyric_label_ = nullptr;
+    lv_obj_t* album_label_ = nullptr;
     lv_obj_t* seek_slider_ = nullptr;
     lv_obj_t* time_label_ = nullptr;
     lv_obj_t* play_btn_ = nullptr;
@@ -56,13 +53,10 @@ private:
     lv_image_dsc_t cover_dsc_ = {};
     lv_image_dsc_t viz_dsc_ = {};
     Visualizer viz_;
-    Lyrics lyrics_;
     Visualizer::Mode viz_mode_ = Visualizer::Mode::kDrive;
 
     uint32_t seen_info_ = 0;
     uint32_t seen_cover_ = 0;
-    uint32_t seen_lyrics_ = 0;
-    int shown_line_ = -2;
     int shown_state_ = -1;
     int shown_repeat_ = -1;
     bool shown_held_ = false;

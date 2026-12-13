@@ -33,6 +33,7 @@ constexpr uint32_t kColorPanel = 0x0B0F1E;
 constexpr uint32_t kColorCyan = 0x00F0FF;
 constexpr uint32_t kColorMagenta = 0xFF2E97;
 constexpr uint32_t kColorYellow = 0xFFD23F;
+constexpr uint32_t kColorAmber = 0xFF9F1C;
 constexpr uint32_t kColorText = 0xE8F7FF;
 constexpr uint32_t kColorDim = 0x5A6A8A;
 constexpr uint32_t kColorRed = 0xFF3B3B;
@@ -401,7 +402,13 @@ void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
         lv_obj_set_style_text_font(mute_label_, icon_font, 0);
         lv_obj_set_style_text_font(battery_label_, icon_font, 0);
     }
-    battery_pct_label_ = MakeLabel(right, "--%", kColorText);
+    // Board temperature replaces the battery % (the ANYA tab's card shows it).
+    temp_label_ = MakeLabel(right, "--C", kColorText);
+    {
+        const lv_font_t* font = lv_obj_get_style_text_font(temp_label_, LV_PART_MAIN);
+        lv_font_glyph_dsc_t dsc;
+        degree_glyph_ = font != nullptr && lv_font_get_glyph_dsc(font, &dsc, 0x00B0, 0);
+    }
 
     // Clock / device status share one fixed slot so the bar never reflows.
     lv_obj_t* status_slot = lv_obj_create(right);
@@ -419,7 +426,7 @@ void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
     lv_obj_center(notification_label_);
     lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
 
-    // Steps: the QMI8658 pedometer task lands in Phase 2.
+    // Steps: QMI8658 pedometer (AnyaBehaviorManager), daily, saved in NVS.
     steps_label_ = MakeLabel(right, "0 stp", kColorDim);
 }
 
@@ -656,24 +663,21 @@ void CyberdeckDisplay::UpdateMp3TimerLocked() {
 // ============================================================== status bar
 
 void CyberdeckDisplay::UpdateBatteryWidgets() {
-    if (battery_ == nullptr || battery_pct_label_ == nullptr) {
+    if (battery_ == nullptr) {
         return;
     }
     auto r = battery_->Get();
     char buf[48];
     if (r.percent < 0) {
-        lv_label_set_text(battery_pct_label_, "--%");
         return;
     }
-    // The icon font draws the bolt (charging) glyph; the % sits beside it.
-    snprintf(buf, sizeof(buf), "%d%%", r.percent);
-    lv_label_set_text(battery_pct_label_, buf);
+    // Top bar: icon only (the icon font draws the level / bolt glyph); red
+    // when low, yellow while charging. The % is on the ANYA card and SET tab.
     bool low = r.percent < BATTERY_LOW_PERCENT && !r.charging;
     uint32_t color = low ? kColorRed : (r.charging ? kColorYellow : kColorGreen);
     if (battery_label_ != nullptr) {
         lv_obj_set_style_text_color(battery_label_, lv_color_hex(color), 0);
     }
-    lv_obj_set_style_text_color(battery_pct_label_, lv_color_hex(low ? kColorRed : kColorText), 0);
     last_low_battery_ = low;
 
     if (battery_chip_label_ != nullptr) {
@@ -689,6 +693,33 @@ void CyberdeckDisplay::UpdateBatteryWidgets() {
         snprintf(buf, sizeof(buf), "Li-Po %d.%02d V / %d%%%s", r.millivolts / 1000,
                  (r.millivolts % 1000) / 10, r.percent, r.charging ? " CHG" : "");
         lv_label_set_text(set_battery_label_, buf);
+    }
+}
+
+void CyberdeckDisplay::UpdateTempAndSteps() {
+    auto& behavior = AnyaBehaviorManager::GetInstance();
+    char buf[24];
+    int32_t temp = behavior.temperature_deci_c();
+    if (temp_label_ != nullptr && temp != shown_temp_) {
+        shown_temp_ = temp;
+        if (temp == AnyaBehaviorManager::kNoTemp) {
+            lv_label_set_text(temp_label_, degree_glyph_ ? "--\u00B0C" : "--C");
+            lv_obj_set_style_text_color(temp_label_, lv_color_hex(kColorDim), 0);
+        } else {
+            int whole = (temp >= 0 ? temp + 5 : temp - 5) / 10;  // round to 1 degree
+            snprintf(buf, sizeof(buf), degree_glyph_ ? "%d\u00B0C" : "%dC", static_cast<int>(whole));
+            lv_label_set_text(temp_label_, buf);
+            // Amber above 55 C, red above 65 C.
+            uint32_t color = temp > 650 ? kColorRed : (temp > 550 ? kColorAmber : kColorText);
+            lv_obj_set_style_text_color(temp_label_, lv_color_hex(color), 0);
+        }
+    }
+    int steps = behavior.daily_steps();
+    if (steps_label_ != nullptr && steps != shown_steps_) {
+        shown_steps_ = steps;
+        snprintf(buf, sizeof(buf), "%d stp", steps);
+        lv_label_set_text(steps_label_, buf);
+        lv_obj_set_style_text_color(steps_label_, lv_color_hex(steps > 0 ? kColorText : kColorDim), 0);
     }
 }
 
@@ -1003,6 +1034,9 @@ void CyberdeckDisplay::OnUiTick() {
 
     if (asleep_) {
         return;  // nothing visible to animate
+    }
+    if (ui_ticks_ % 10 == 0) {
+        UpdateTempAndSteps();  // 1 s: the values change every 2 s at most
     }
 
 

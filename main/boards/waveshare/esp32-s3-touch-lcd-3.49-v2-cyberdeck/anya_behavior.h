@@ -2,6 +2,7 @@
 #define CYBERDECK_ANYA_BEHAVIOR_H
 
 #include <atomic>
+#include <climits>
 #include <cstdint>
 #include <string>
 
@@ -9,6 +10,7 @@
 #include <freertos/task.h>
 
 #include "device_state.h"
+#include "motion_detect.h"
 
 class CyberdeckDisplay;
 class Qmi8658;
@@ -20,8 +22,12 @@ class BatteryMonitor;
 //     0-20 min   happy humming / blinking
 //     20-45 min  restless (taps the glass, sighs)
 //     45-75 min  (random threshold) wakes the screen and sends [IDLE_BORED]
-// - QMI8658 pick-up: an acceleration spike after a period of stillness sends
-//   [PICKED_UP] (DND off only).
+// - QMI8658 pick-up (accel + gyro, see PickupDetector): resting >= 2 s, then a
+//   smooth lift + tilt. Wakes the screen, HAPPY for 4 s, +1 AFF (at most once
+//   a minute); when nothing is playing and DND is off, a [PICKED_UP] greeting
+//   (online) or the picked_up clip (offline), also at most once a minute.
+// - Pedometer (StepDetector on |a|): daily steps, saved to NVS, reset each day.
+// - QMI8658 die temperature every 2 s for the top bar.
 // - Headpats (tapping the portrait): +1 affection (2 s anti-spam), hearts.
 // - Voice: entering Listening/Speaking grants +1 affection (2 min cooldown).
 // - Mood: HAPPY / LISTENING while active, BORED after 5 min idle, SLEEPY after
@@ -86,6 +92,10 @@ public:
     void OnDndChanged(bool dnd);
 
     int affection() const { return affection_; }
+    int daily_steps() const { return daily_steps_; }
+    // Board (QMI8658 die) temperature in tenths of a degree C, or kNoTemp.
+    static constexpr int32_t kNoTemp = INT32_MIN;
+    int32_t temperature_deci_c() const { return temp_deci_c_; }
     int boredom() const { return boredom_; }
     IdleStage idle_stage() const { return stage_; }
     Mood mood() const { return mood_; }
@@ -99,6 +109,10 @@ private:
     void Task();
     void TickSecond();
     void PollImu();
+    void OnPickedUp();
+    void LoadSteps();
+    void TickSteps(int64_t now_us);  // day rollover + throttled NVS save
+    static int32_t Today();          // yyyymmdd, 0 while the clock is unknown
     void CheckBattery();
     void SendSystemEvent(const char* event, const char* offline_clip);
     void AddAffection(int delta);
@@ -122,11 +136,17 @@ private:
     int bored_threshold_min_ = 60;
     bool low_battery_warned_ = false;
 
-    // IMU stillness / pick-up tracking
-    int32_t last_mag_mg_ = 1000;
-    int64_t still_since_us_ = 0;
-    int64_t last_pickup_us_ = 0;
-    int64_t pending_pickup_us_ = 0;  // pick-up waits briefly in case it is a shake
+    // IMU: pick-up, pedometer, temperature
+    PickupDetector pickup_;
+    StepDetector steps_;
+    int64_t last_pickup_affection_us_ = 0;
+    int64_t last_pickup_greeting_us_ = 0;
+    std::atomic<int> daily_steps_{0};
+    std::atomic<int32_t> temp_deci_c_{kNoTemp};
+    int32_t steps_day_ = 0;         // yyyymmdd the count belongs to (0: unknown)
+    int saved_steps_ = 0;           // value last written to NVS
+    int64_t steps_dirty_since_us_ = 0;
+    int temp_ticks_ = 1000;  // read the temperature on the first second
 
     // Shake detection: one bit per 50 ms sample, 1 = |a| above the threshold.
     uint8_t shake_bits_ = 0;

@@ -22,7 +22,7 @@ struct CyberdeckHooks {
 // 640 x 172 landscape Cyberdeck shell on the AXS15231B (portrait panel,
 // software-rotated). Replaces the stock LcdDisplay layout with:
 //   - a persistent 640 x 22 top status bar: [ ANYA | TAMA | RPG | MP3 | SET ],
-//     DND badge, Wi-Fi/BT, battery icon + %, clock, steps
+//     DND badge, Wi-Fi/BT, battery icon, board temperature, clock, steps
 //   - a 640 x 150 viewport with one page per tab
 //   - screen auto-timeout with first-touch consumption on wake
 class CyberdeckDisplay : public LcdDisplay {
@@ -80,6 +80,7 @@ private:
     void BuildPlaceholderPage(lv_obj_t* page, const char* title, const char* subtitle);
     void RefreshSettingsWidgets();
     void UpdateBatteryWidgets();
+    void UpdateTempAndSteps();  // LVGL lock held
     void ApplyThemeFonts();
     void OnUiTick();       // 100 ms, LVGL task
     void OnSleepCheck();   // 500 ms, LVGL task
@@ -115,8 +116,11 @@ private:
     // Status bar extras
     lv_obj_t* dnd_badge_ = nullptr;
     lv_obj_t* bt_label_ = nullptr;
-    lv_obj_t* battery_pct_label_ = nullptr;
+    lv_obj_t* temp_label_ = nullptr;   // QMI8658 die temperature (battery % is on the ANYA card)
     lv_obj_t* steps_label_ = nullptr;
+    int32_t shown_temp_ = 0x7FFFFFFF;
+    int shown_steps_ = -1;
+    bool degree_glyph_ = false;        // text font has U+00B0
 
     // ANYA page
     lv_obj_t* portrait_panel_ = nullptr;

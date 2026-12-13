@@ -4,7 +4,6 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -13,7 +12,6 @@
 #include <freertos/task.h>
 
 #include "id3_reader.h"
-#include "lrc.h"
 #include "pcm_ring.h"
 
 class AudioCodec;
@@ -35,8 +33,7 @@ class AudioCodec;
 //   connecting / listening / speaking, while an offline voice clip plays, or
 //   while the TTS queue is busy.
 // - Metadata, cover art (APIC or cover.jpg), level + 8 spectrum bands for the
-//   visualizers, and lyrics: <track>.lrc on the card, otherwise LRCLIB
-//   (lrclib.net) when Wi-Fi is up; downloads are cached back as <track>.lrc.
+//   visualizers. No lyrics and no network use: playback is SD-only.
 //
 // All public methods are non-blocking and safe to call from the LVGL task.
 class MusicPlayer {
@@ -51,7 +48,7 @@ public:
         return instance;
     }
 
-    // Starts the player + lyrics tasks and the first scan. Call once, after
+    // Starts the player tasks and the first scan. Call once, after
     // the SD card mount attempt.
     void Start();
 
@@ -90,18 +87,15 @@ public:
         std::string title;
         std::string artist;
         std::string album;
-        std::string lyrics_note;  // "", "LRC", "LRCLIB", "FETCHING", "NO LYRICS", "OFFLINE"
         int index = -1;
         int count = 0;
     };
     // Version counters change whenever the matching data changes.
     uint32_t info_version() const { return info_version_; }
     uint32_t cover_version() const { return cover_version_; }
-    uint32_t lyrics_version() const { return lyrics_version_; }
     Info GetInfo();
     // Copies the current cover (kCoverSize^2 RGB565). False: show the fallback.
     bool CopyCover(uint16_t* dst);
-    Lyrics GetLyrics();
 
 private:
     MusicPlayer() = default;
@@ -111,26 +105,14 @@ private:
         Cmd cmd;
         int32_t arg;
     };
-    struct LyricsJob {
-        uint32_t generation = 0;
-        std::string audio_path;
-        std::string artist;
-        std::string title;
-        std::string album;
-        uint32_t duration_ms = 0;
-    };
 
     void Send(Cmd cmd, int32_t arg = 0);
     void PlayerTask();
-    void LyricsTask();
     void Handle(const Command& c);
     void Scan();
     bool OpenTrack(int index);
     void CloseTrack();
     void LoadCover(const std::string& path, const TrackMeta& meta);
-    void LoadLyrics(const std::string& path, const TrackMeta& meta, const std::string& artist,
-                    const std::string& title);
-    void PublishLyrics(uint32_t generation, Lyrics lyrics, const char* note);
     bool PumpAudio(AudioCodec* codec);  // false at end of stream
     void Output(AudioCodec* codec, const int16_t* mono, size_t samples);  // -> ring
     void WriterTask();
@@ -140,12 +122,10 @@ private:
     void SeekTo(uint32_t ms);
     void OnTrackEnd();
     bool ShouldHold();
-    bool FetchLrclib(const LyricsJob& job, Lyrics& out, std::string& raw);
     void SetState(State s) { state_ = s; }
     void BumpInfo() { info_version_++; }
 
     QueueHandle_t queue_ = nullptr;
-    TaskHandle_t lyrics_task_ = nullptr;
     std::atomic<TaskHandle_t> writer_task_{nullptr};   // notified when the ring gains audio
     std::atomic<TaskHandle_t> decoder_task_{nullptr};  // notified when the ring gains room
     bool started_ = false;
@@ -163,13 +143,6 @@ private:
     std::string cover_dir_cache_;  // folder whose cover.jpg is in `cover_`
     std::atomic<uint32_t> cover_version_{1};
 
-    // Lyrics
-    std::mutex lyrics_mutex_;
-    Lyrics lyrics_;
-    LyricsJob lyrics_job_;
-    bool lyrics_job_pending_ = false;
-    std::set<std::string> lyrics_misses_;  // tracks LRCLIB had nothing for (this boot)
-    std::atomic<uint32_t> lyrics_version_{1};
     std::atomic<uint32_t> generation_{0};
 
     // Live playback state
