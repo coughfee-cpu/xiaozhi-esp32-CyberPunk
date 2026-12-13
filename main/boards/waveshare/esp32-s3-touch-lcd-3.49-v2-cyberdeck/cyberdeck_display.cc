@@ -68,17 +68,26 @@ esp_lcd_panel_handle_t g_flush_panel = nullptr;
 // Panel rows [y0, y0 + kFlushRows) of the native 172 x 640 portrait panel from
 // the 640 x 172 landscape frame, byte-swapped for the panel. LVGL's 90 degree
 // rotation maps logical (x, y) to panel (y, 639 - x), so these rows are logical
-// columns [640 - y0 - kFlushRows, 640 - y0). The inner loop reads 32
-// consecutive pixels (one 64-byte PSRAM cache line) per logical row.
+// columns [640 - y0 - kFlushRows, 640 - y0). Two logical rows are done at once:
+// their pixels are neighbours in a panel row, so each store writes 2 pixels
+// (one aligned uint32_t) into the internal DMA buffer. The inner loop reads 32
+// consecutive pixels (one 64-byte PSRAM cache line) from each of the two rows.
+static_assert(CYBERDECK_UI_HEIGHT % 2 == 0 && DISPLAY_WIDTH % 2 == 0, "paired pixel stores");
 void RotateChunk(const uint16_t* frame, uint16_t* dst, int y0) {
     const int x0 = CYBERDECK_UI_WIDTH - y0 - kFlushRows;
-    for (int y = 0; y < CYBERDECK_UI_HEIGHT; y++) {
-        const uint16_t* src = frame + y * CYBERDECK_UI_WIDTH + x0;
-        uint16_t* out = dst + (kFlushRows - 1) * DISPLAY_WIDTH + y;
+    uint32_t* out_base = reinterpret_cast<uint32_t*>(dst);
+    constexpr int kWordsPerRow = DISPLAY_WIDTH / 2;
+    for (int y = 0; y < CYBERDECK_UI_HEIGHT; y += 2) {
+        const uint16_t* a = frame + y * CYBERDECK_UI_WIDTH + x0;  // logical row y
+        const uint16_t* b = a + CYBERDECK_UI_WIDTH;               // logical row y + 1
+        uint32_t* out = out_base + (kFlushRows - 1) * kWordsPerRow + y / 2;
         for (int k = 0; k < kFlushRows; k++) {
-            uint16_t v = src[k];
-            *out = static_cast<uint16_t>((v >> 8) | (v << 8));
-            out -= DISPLAY_WIDTH;
+            uint32_t va = a[k];
+            uint32_t vb = b[k];
+            va = ((va >> 8) | (va << 8)) & 0xFFFFu;  // panel wants big-endian RGB565
+            vb = ((vb >> 8) | (vb << 8)) & 0xFFFFu;
+            *out = va | (vb << 16);  // little-endian: pixel y first, then y + 1
+            out -= kWordsPerRow;
         }
     }
 }
@@ -286,7 +295,7 @@ CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
     }
     if (frame2 != nullptr &&
         xTaskCreatePinnedToCore(FlushTask, "lcd_flush", LVGL_FLUSH_TASK_STACK, nullptr,
-                                LVGL_FLUSH_TASK_PRIORITY, &g_flush_task, LVGL_TASK_CORE) != pdPASS) {
+                                LVGL_FLUSH_TASK_PRIORITY, &g_flush_task, LVGL_FLUSH_TASK_CORE) != pdPASS) {
         g_flush_task = nullptr;
     }
     if (g_flush_task == nullptr && frame2 != nullptr) {
@@ -388,7 +397,10 @@ void CyberdeckDisplay::SetupUI() {
     }
     BuildAnyaPage(pages_[kTabAnya]);
     tama_page_.Build(pages_[kTabTama]);
-    tama_page_.SetScrollHook([this]() { UpdateTamaTimerLocked(); });
+    tama_page_.SetScrollHook([this]() {
+        UpdateTamaTimerLocked();
+        RefreshUiBusyLocked();  // top-bar updates wait from the first scroll frame
+    });
     tama_page_.SetChirp([]() {
         // Only when the speaker is free: idle, no music or SD clip, DND off.
         auto& app = Application::GetInstance();
@@ -748,6 +760,19 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
     UpdateMp3TimerLocked();
 }
 
+// A finger is on the screen, or something is scrolling (drag or throw).
+bool CyberdeckDisplay::RefreshUiBusyLocked() {
+    bool busy = tama_page_.scrolling();
+    for (lv_indev_t* i = lv_indev_get_next(nullptr); i != nullptr && !busy; i = lv_indev_get_next(i)) {
+        if (lv_indev_get_type(i) != LV_INDEV_TYPE_POINTER) {
+            continue;
+        }
+        busy = lv_indev_get_state(i) == LV_INDEV_STATE_PRESSED || lv_indev_get_scroll_obj(i) != nullptr;
+    }
+    ui_busy_.store(busy);
+    return busy;
+}
+
 void CyberdeckDisplay::UpdateTamaTimerLocked() {
     if (tama_timer_ == nullptr) {
         return;
@@ -843,7 +868,18 @@ void CyberdeckDisplay::UpdateTempAndSteps() {
     }
 }
 
+// Called by Application (main task) about once a second. While a finger is down
+// or a list scrolls, the clock / battery refresh waits: OnUiTick() replays it on
+// the main task as soon as the interaction ends, so no frame of a drag is spent
+// on the top bar.
 void CyberdeckDisplay::UpdateStatusBar(bool update_all) {
+    if (ui_busy_.load()) {
+        if (update_all) {
+            status_deferred_all_.store(true);
+        }
+        status_deferred_.store(true);
+        return;
+    }
     LvglDisplay::UpdateStatusBar(update_all);
     DisplayLockGuard lock(this);
     UpdateBatteryWidgets();
@@ -1153,10 +1189,21 @@ void CyberdeckDisplay::OnUiTick() {
     ui_ticks_++;
 
     if (asleep_) {
+        ui_busy_.store(false);  // no touch reaches the UI while asleep
         return;  // nothing visible to animate
     }
+    // Background telemetry waits while the user is touching / scrolling.
+    const bool busy = RefreshUiBusyLocked();
     if (ui_ticks_ % 10 == 0) {
-        UpdateTempAndSteps();  // 1 s: the values change every 2 s at most
+        temp_steps_due_ = true;  // 1 s: the values change every 2 s at most
+    }
+    if (temp_steps_due_ && !busy) {
+        temp_steps_due_ = false;
+        UpdateTempAndSteps();
+    }
+    if (!busy && status_deferred_.exchange(false)) {
+        bool all = status_deferred_all_.exchange(false);
+        Application::GetInstance().Schedule([this, all]() { UpdateStatusBar(all); });
     }
     if (active_tab_ == kTabTama) {
         tama_page_.PollScroll();  // resumes the habitat if a SCROLL_END was missed

@@ -92,7 +92,7 @@ private:
     uint16_t* sick_icon_ = nullptr;  // 10 x 10
     uint16_t* heart_icon_ = nullptr; // 10 x 10
     uint16_t* food_ = nullptr;       // kFoodIcons x 20 x 20 (kKey transparent, habitat)
-    uint8_t* food_ui_ = nullptr;     // kFoodIcons x RGB565A8 copies for the menu rows
+    uint8_t* food_ui_ = nullptr;     // kFoodIcons x RGB565 copies on kBg for the menu rows
     lv_image_dsc_t food_dsc_[tama::kFoodIcons] = {};
 
     tama::PetState st_ = {};

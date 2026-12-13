@@ -90,11 +90,14 @@
 #define LVGL_TICK_PERIOD_MS     5
 #define LVGL_REFRESH_PERIOD_MS  10   // display refresh timer (renders only when dirty)
 #define LVGL_TOUCH_READ_MS      10   // 100 Hz touch polling
-#define LVGL_SCROLL_LIMIT       4    // px of drag before a list starts scrolling
-#define LVGL_SCROLL_THROW       18   // % slow-down per step after a flick
+#define LVGL_SCROLL_LIMIT       3    // px of drag before a list starts scrolling
+#define LVGL_SCROLL_THROW       11   // % slow-down per step after a flick (lower = longer coast)
 #define LVGL_TASK_PRIORITY      3    // above anya_behavior (2) / battery (1), below audio_output (4)
 #define LVGL_TASK_CORE          1    // audio_input + AFE live on core 0
-#define LVGL_FLUSH_TASK_PRIORITY 4   // wakes on DMA completion; below the music tasks (6 / 7)
+#define LVGL_FLUSH_TASK_PRIORITY 4   // wakes on DMA completion; below audio_input (8)
+// Core 0: LVGL renders frame N+1 on core 1 while frame N is rotated + sent here.
+// It is mostly blocked on DMA; above the unpinned AFE task (3), which can move to core 1.
+#define LVGL_FLUSH_TASK_CORE    0
 #define LVGL_FLUSH_TASK_STACK   3072
 
 // Landscape logical resolution seen by the UI.

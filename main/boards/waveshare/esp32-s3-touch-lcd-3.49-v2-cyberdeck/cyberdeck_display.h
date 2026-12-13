@@ -92,6 +92,8 @@ private:
     // shown and the screen is awake (LVGL lock held).
     void UpdateMp3TimerLocked();
     void UpdateTamaTimerLocked();
+    // Touch pressed or a scroll in progress (LVGL task); also stored in ui_busy_.
+    bool RefreshUiBusyLocked();
     // Apply a volume off the LVGL task (coalesced); `commit` also saves it.
     void QueueVolume(int value, bool commit);
     void EnterSleep(const char* reason);
@@ -164,6 +166,10 @@ private:
     lv_timer_t* tama_timer_ = nullptr;
     bool tama_timer_running_ = true;  // lv_timer_create() starts it running
     lv_draw_buf_t draw_bufs_[2] = {};
+    std::atomic<bool> ui_busy_{false};             // read by UpdateStatusBar (main task)
+    std::atomic<bool> status_deferred_{false};
+    std::atomic<bool> status_deferred_all_{false};
+    bool temp_steps_due_ = false;
     int64_t last_volume_preview_us_ = 0;
     std::atomic<int> pending_volume_{70};
     std::atomic<bool> pending_volume_commit_{false};

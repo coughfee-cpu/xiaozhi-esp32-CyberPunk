@@ -140,20 +140,23 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Tap-to-pet: `TamaGame::PetTap()` (18 s happiness cooldown); the page always
       hops + shows a heart, and the chirp callback is set by `CyberdeckDisplay`
       (idle, no music / clip, DND off).
-16. **UI performance rules** (`config.h` "UI cadence"; host-tested flush, see PR #18):
+16. **UI performance rules** (`config.h` "UI cadence"; host-tested flush, see PRs #18 / #19):
     - **LVGL tick 5 ms** (`LVGL_TICK_PERIOD_MS`, esp_lvgl_port `timer_period_ms`). The old
       50 ms tick quantized every LVGL timer (touch reads, refresh) to 50 ms: that was most of
       the input lag. Display refresh timer 10 ms, touch read timer 10 ms (100 Hz).
-    - Touch scroll physics: `scroll_limit 4`, `scroll_throw 18` on the touch indev.
+    - Touch scroll physics: `scroll_limit 3`, `scroll_throw 11` on the touch indev (longer
+      flick coasting on the 172 px height).
     - LVGL task: priority 3, pinned to core 1 (above `anya_behavior` 2 / `battery_poll` 1,
       below `audio_output` 4 and the music tasks 6 / 7; `audio_input` + AFE are on core 0).
     - **Flush pipeline:** FULL render into two 640 × 172 PSRAM frames (`lv_draw_buf_init`
       with landscape shape: `lv_display_set_buffers()` would size them for the unrotated
-      172 × 640 panel). `FlushCallback` hands the frame to the `lcd_flush` task (core 1,
-      priority 4) and returns; `FlushWaitCallback` blocks on a semaphore (no busy-wait).
+      172 × 640 panel). `FlushCallback` hands the frame to the `lcd_flush` task (**core 0**,
+      `LVGL_FLUSH_TASK_CORE`, priority 4, so rotating / sending frame N runs in parallel with
+      LVGL rendering frame N + 1 on core 1) and returns; `FlushWaitCallback` blocks on a semaphore (no busy-wait).
       The task rotates + byte-swaps 32-row chunks straight into two internal DMA buffers
-      (ping-pong, a counting semaphore of 2 fed by `on_color_trans_done`). Never swap or
-      write LVGL's buffer in place.
+      (ping-pong, a counting semaphore of 2 fed by `on_color_trans_done`). `RotateChunk` handles
+      two source rows per pass and writes paired `uint32_t` stores (2 pixels per store). Never
+      swap or write LVGL's buffer in place.
     - **Do not use DIRECT render mode:** LVGL 9.5 leaves stale scrollbar pixels there (a
       host test showed it). The panel needs whole frames anyway (RAMWR at row 0, then RAMWRC).
     - QSPI stays at 40 MHz (Waveshare's V2 demo / stock board value; ~11 ms per frame).
@@ -171,6 +174,18 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
         the SD card is mounted, so it must never read the card itself.
     - The TAMA habitat timer is paused while a sub-menu list scrolls (`LV_EVENT_SCROLL_BEGIN`
       → `SCROLL_END`, with `PollScroll()` as a safety net), via `UpdateTamaTimerLocked()`.
+    - **TAMA list rows** (`FastRow()` in `tama_page.cc`): no theme style
+      (`lv_obj_remove_style_all`), opaque `kBg` fill, 1 px border, radius 3, no shadow /
+      outline, `anim_duration 0`. Rows drop `CLICK_FOCUSABLE` / `SCROLL_ON_FOCUS` /
+      `SCROLLABLE` and keep `SCROLL_CHAIN` + `GESTURE_BUBBLE`, so a drag that starts on a row
+      scrolls the list. The pressed state changes only border + text colour (no fill change).
+      Bars and their segments are not clickable. The list has no `SCROLL_ELASTIC`.
+    - Menu food icons are pre-composited onto `kBg` as plain `LV_COLOR_FORMAT_RGB565` (no
+      colour key, no alpha, no scaling), so LVGL blits them with plain copies.
+    - **Deferred top bar:** while a finger is down or anything scrolls (`ui_busy_`, set by
+      `RefreshUiBusyLocked()` from the UI tick and the TAMA scroll hook), `UpdateStatusBar`
+      only sets `status_deferred_`, and the 1 s temperature / step refresh waits. Both run
+      on the first UI tick after the finger lifts.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -223,6 +238,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 - **UI performance pass (PR #18):** 5 ms LVGL tick, 100 Hz touch, tuned scroll physics,
   double-buffered async panel flush, debounced NVS, off-thread volume, `TamaCache`, habitat
   paused while lists scroll (§0.2 rule 16). On-device check pending.
+- **Scroll fluidity pass (PR #19):** opaque `FastRow` TAMA rows that hand drags to the
+  list, `scroll_limit 3` / `throw 11`, no elastic, RGB565 menu icons, top bar deferred
+  during touch / scroll, flush task on core 0 with paired-pixel rotation. On-device check
+  pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
