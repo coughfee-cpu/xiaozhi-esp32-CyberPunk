@@ -14,6 +14,7 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_mp3_dec.h>
+#include <esp_timer.h>
 #include <wifi_manager.h>
 
 #include "application.h"
@@ -31,6 +32,10 @@ namespace {
 
 constexpr size_t kInBufSize = 16 * 1024;
 constexpr size_t kRefillBelow = 4096;       // keep >= 2 max-size MP3 frames buffered
+constexpr size_t kReadChunk = 8 * 1024;     // SD read size per refill
+constexpr size_t kRingSamples = 32 * 1024;  // 64 KB PSRAM ring, ~1.4 s at 24 kHz
+constexpr size_t kRingLowWater = 4096;      // decode only when this much room is free
+constexpr size_t kWriteChunk = 960;         // 40 ms at 24 kHz per codec write
 constexpr size_t kMaxTracks = 256;
 constexpr size_t kMaxCoverBytes = 2 * 1024 * 1024;
 constexpr size_t kMaxLrcBytes = 128 * 1024;
@@ -184,7 +189,7 @@ bool LyricsFromRecord(cJSON* rec, Lyrics& out, std::string& raw) {
 
 // Creates a task whose stack lives in PSRAM (TCB stays internal).
 bool CreatePsramTask(TaskFunction_t fn, const char* name, uint32_t stack, void* arg,
-                     UBaseType_t prio, TaskHandle_t* handle) {
+                     UBaseType_t prio, TaskHandle_t* handle, BaseType_t core = tskNO_AFFINITY) {
     auto* stack_mem = static_cast<StackType_t*>(heap_caps_malloc(stack, MALLOC_CAP_SPIRAM));
     auto* tcb = static_cast<StaticTask_t*>(
         heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -193,7 +198,7 @@ bool CreatePsramTask(TaskFunction_t fn, const char* name, uint32_t stack, void* 
         heap_caps_free(tcb);
         return false;
     }
-    TaskHandle_t h = xTaskCreateStatic(fn, name, stack, arg, prio, stack_mem, tcb);
+    TaskHandle_t h = xTaskCreateStaticPinnedToCore(fn, name, stack, arg, prio, stack_mem, tcb, core);
     if (handle != nullptr) {
         *handle = h;
     }
@@ -217,14 +222,29 @@ void MusicPlayer::Start() {
     pcm_cap_ = 1152 * 2 * sizeof(int16_t);
     pcm_buf_ = static_cast<uint8_t*>(heap_caps_malloc(pcm_cap_, MALLOC_CAP_SPIRAM));
     queue_ = xQueueCreate(8, sizeof(Command));
-    if (cover_ == nullptr || in_buf_ == nullptr || pcm_buf_ == nullptr || queue_ == nullptr) {
+    auto* ring = static_cast<int16_t*>(
+        heap_caps_malloc(kRingSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM));
+    ring_.Init(ring, kRingSamples);
+    for (int i = 0; i < kWindow; i++) {
+        hann_[i] = 0.5f - 0.5f * std::cos(2.0f * static_cast<float>(M_PI) * i / (kWindow - 1));
+    }
+    if (cover_ == nullptr || in_buf_ == nullptr || pcm_buf_ == nullptr || queue_ == nullptr ||
+        ring == nullptr) {
         ESP_LOGE(TAG, "Out of memory - MP3 player disabled");
         state_ = State::kNoCard;
         return;
     }
+    // Writer first (internal stack: it lives in the I2S path), then the decoder.
+    if (xTaskCreatePinnedToCore([](void* arg) { static_cast<MusicPlayer*>(arg)->WriterTask(); },
+                                "music_out", MUSIC_WRITER_TASK_STACK, this,
+                                MUSIC_WRITER_PRIORITY, nullptr, MUSIC_TASK_CORE) != pdPASS) {
+        ESP_LOGE(TAG, "Failed to start music writer task");
+        return;
+    }
     if (!CreatePsramTask([](void* arg) { static_cast<MusicPlayer*>(arg)->PlayerTask(); },
-                         "music", MUSIC_TASK_STACK, this, 3, nullptr)) {
-        ESP_LOGE(TAG, "Failed to start player task");
+                         "music_dec", MUSIC_TASK_STACK, this, MUSIC_DECODE_PRIORITY, nullptr,
+                         MUSIC_TASK_CORE)) {
+        ESP_LOGE(TAG, "Failed to start music decoder task");
         return;
     }
     if (!CreatePsramTask([](void* arg) { static_cast<MusicPlayer*>(arg)->LyricsTask(); },
@@ -281,16 +301,22 @@ Lyrics MusicPlayer::GetLyrics() {
 
 // ============================================================== player task
 
+bool MusicPlayer::WaitForCommand(uint32_t ms) {
+    Command c = {};
+    if (xQueueReceive(queue_, &c, pdMS_TO_TICKS(ms)) == pdTRUE) {
+        Handle(c);
+        return true;
+    }
+    return false;
+}
+
+// Decoder: file -> decode -> resample -> ring. Never touches the codec or LVGL.
 void MusicPlayer::PlayerTask() {
     Scan();
-    Command c;
+    Command c = {};
     while (true) {
         if (file_ == nullptr || state_ != State::kPlaying) {
-            held_ = false;
-            level_ = 0;
-            for (auto& b : bands_) {
-                b = 0;
-            }
+            // Stopped or paused: the ring keeps its audio for an instant resume.
             if (xQueueReceive(queue_, &c, portMAX_DELAY) == pdTRUE) {
                 Handle(c);
             }
@@ -302,30 +328,118 @@ void MusicPlayer::PlayerTask() {
         if (file_ == nullptr || state_ != State::kPlaying) {
             continue;
         }
-        if (ShouldHold()) {
-            if (!held_) {
-                ESP_LOGI(TAG, "Holding playback for voice / TTS");
-            }
-            held_ = true;
-            level_ = 0;
-            Command next;
-            if (xQueueReceive(queue_, &next, pdMS_TO_TICKS(60)) == pdTRUE) {
-                Handle(next);
+        if (draining_) {
+            // End of file: switch tracks only once the listener has heard the tail.
+            if (ring_.size() == 0) {
+                draining_ = false;
+                OnTrackEnd();
+            } else {
+                WaitForCommand(20);
             }
             continue;
         }
-        if (held_) {
-            ESP_LOGI(TAG, "Resuming playback");
-            held_ = false;
+        if (ring_.free_space() < kRingLowWater) {
+            WaitForCommand(10);  // ring full: let the writer catch up
+            continue;
         }
         auto codec = Board::GetInstance().GetAudioCodec();
         if (codec == nullptr) {
-            vTaskDelay(pdMS_TO_TICKS(100));
+            WaitForCommand(100);
             continue;
         }
         if (!PumpAudio(codec)) {
-            OnTrackEnd();
+            draining_ = true;
         }
+    }
+}
+
+// Writer: ring -> codec. Highest music priority; owns hold/resume, the level
+// meter and wake-word suppression. Never takes the LVGL lock.
+void MusicPlayer::WriterTask() {
+    std::vector<int16_t> mono(kWriteChunk);
+    std::vector<int16_t> out;
+    bool was_held = false;
+    while (true) {
+        const bool playing = state_ == State::kPlaying;
+        const bool hold = playing && ShouldHold();
+        SuppressWakeWord(playing && !hold);
+        if (hold != was_held) {
+            ESP_LOGI(TAG, hold ? "Holding playback for voice / TTS" : "Resuming playback");
+            was_held = hold;
+        }
+        held_ = hold;
+        if (!playing || hold) {
+            level_ = 0;
+            if (!playing) {
+                for (auto& b : bands_) {
+                    b = 0;
+                }
+            }
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        auto codec = Board::GetInstance().GetAudioCodec();
+        size_t n = codec != nullptr ? ring_.Read(mono.data(), mono.size()) : 0;
+        const int rate = std::max(out_rate_.load(), 8000);
+        if (n == 0) {
+            level_ = level_ > 16 ? level_ - 16 : 0;  // underrun / track gap
+            vTaskDelay(pdMS_TO_TICKS(5));
+            continue;
+        }
+        Analyze(mono.data(), n, rate);
+        Application::GetInstance().GetAudioService().NotifyExternalOutput();
+        const int out_ch = std::max(codec->output_channels(), 1);
+        out.resize(n * out_ch);
+        for (size_t i = 0; i < n; i++) {
+            for (int ch = 0; ch < out_ch; ch++) {
+                out[i * out_ch + ch] = mono[i];
+            }
+        }
+        if (codec->output_enabled()) {
+            codec->OutputData(out);  // blocks on I2S DMA: this paces playback
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(std::max<uint32_t>(1, n * 1000 / rate)));
+        }
+        // Elapsed = newest decoded position minus what is still queued.
+        uint32_t queued_ms = static_cast<uint32_t>(ring_.size() * 1000 / rate);
+        uint32_t decoded = decoded_ms_;
+        elapsed_ms_ = decoded > queued_ms ? decoded - queued_ms : 0;
+    }
+}
+
+void MusicPlayer::SuppressWakeWord(bool suppress) {
+    auto& app = Application::GetInstance();
+    if (suppress) {
+        // Only from idle: in any other state XiaoZhi owns the audio engine.
+        if (app.GetDeviceState() != kDeviceStateIdle ||
+            !app.GetAudioService().IsWakeWordRunning()) {
+            return;
+        }
+        int64_t now = esp_timer_get_time();
+        if (now - last_ww_request_us_ < 500000) {
+            return;  // a request is already queued on the main task
+        }
+        last_ww_request_us_ = now;
+        if (!ww_suppressed_) {
+            ESP_LOGI(TAG, "Pausing wake-word / AFE inference during playback");
+        }
+        ww_suppressed_ = true;
+        app.Schedule([]() {
+            auto& a = Application::GetInstance();
+            if (a.GetDeviceState() == kDeviceStateIdle) {
+                a.GetAudioService().EnableWakeWordDetection(false);
+            }
+        });
+    } else if (ww_suppressed_) {
+        ww_suppressed_ = false;
+        ESP_LOGI(TAG, "Restoring wake-word detection");
+        app.Schedule([]() {
+            auto& a = Application::GetInstance();
+            if (a.GetDeviceState() == kDeviceStateIdle &&
+                !a.GetAudioService().IsWakeWordRunning()) {
+                a.GetAudioService().EnableWakeWordDetection(true);
+            }
+        });
     }
 }
 
@@ -458,8 +572,9 @@ void MusicPlayer::CloseTrack() {
     }
     in_len_ = in_pos_ = 0;
     eof_ = false;
+    draining_ = false;
+    ring_.Clear();
     level_ = 0;
-    window_fill_ = 0;
 }
 
 bool MusicPlayer::OpenTrack(int index) {
@@ -504,6 +619,7 @@ bool MusicPlayer::OpenTrack(int index) {
     decode_errors_ = 0;
     current_ = index;
     elapsed_ms_ = 0;
+    decoded_ms_ = 0;
     duration_ms_ = meta.duration_ms;
 
     std::string artist = meta.artist;
@@ -643,7 +759,7 @@ void MusicPlayer::LoadLyrics(const std::string& path, const TrackMeta& meta,
         lyrics_job_.generation = gen;
         lyrics_job_.audio_path = path;
         lyrics_job_.artist = artist;
-        lyrics_job_.title = title;
+        lyrics_job_.title = id3::CleanTitleForSearch(title);
         lyrics_job_.album = meta.album;
         lyrics_job_.duration_ms = meta.duration_ms;
         lyrics_job_pending_ = true;
@@ -687,7 +803,7 @@ bool MusicPlayer::PumpAudio(AudioCodec* codec) {
         }
         size_t room = kInBufSize - in_len_;
         size_t left = meta_.audio_end > file_pos_ ? meta_.audio_end - file_pos_ : 0;
-        size_t want = std::min(room, left);
+        size_t want = std::min({room, left, kReadChunk});
         size_t got = want > 0 ? fread(in_buf_ + in_len_, 1, want, file_) : 0;
         in_len_ += got;
         file_pos_ += got;
@@ -761,12 +877,9 @@ void MusicPlayer::Output(AudioCodec* codec, const int16_t* mono, size_t samples)
     if (samples == 0 || src_rate_ == 0) {
         return;
     }
-    Analyze(mono, samples);
     frames_played_ += samples;
-    elapsed_ms_ = base_ms_ + static_cast<uint32_t>(frames_played_ * 1000 / src_rate_);
-
-    Application::GetInstance().GetAudioService().NotifyExternalOutput();
     const int dst_rate = codec->output_sample_rate();
+    out_rate_ = dst_rate;
     const int16_t* data = mono;
     size_t count = samples;
     if (static_cast<int>(src_rate_) != dst_rate) {
@@ -804,21 +917,24 @@ void MusicPlayer::Output(AudioCodec* codec, const int16_t* mono, size_t samples)
         data = resampled_.data();
         count = out_samples;
     }
-    const int out_ch = std::max(codec->output_channels(), 1);
-    out_.resize(count * out_ch);
-    for (size_t i = 0; i < count; i++) {
-        for (int c = 0; c < out_ch; c++) {
-            out_[i * out_ch + c] = data[i];
+    // Into the ring; if it is full, wait, but give way to new commands.
+    size_t done = 0;
+    while (done < count) {
+        done += ring_.Write(data + done, count - done);
+        if (done < count) {
+            if (uxQueueMessagesWaiting(queue_) > 0) {
+                break;  // seek / skip / pause pending: the rest is stale anyway
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
         }
     }
-    if (!codec->output_enabled()) {
-        vTaskDelay(pdMS_TO_TICKS(count * 1000 / dst_rate));  // keep time while muted
-        return;
-    }
-    codec->OutputData(out_);  // blocks on I2S DMA: this paces playback
+    decoded_ms_ = base_ms_ + static_cast<uint32_t>(frames_played_ * 1000 / src_rate_);
 }
 
-void MusicPlayer::Analyze(const int16_t* mono, size_t samples) {
+void MusicPlayer::Analyze(const int16_t* mono, size_t samples, int rate) {
+    if (samples == 0) {
+        return;
+    }
     // Level: RMS of this chunk, -48..0 dBFS -> 0..255.
     double sum = 0;
     for (size_t i = 0; i < samples; i++) {
@@ -841,17 +957,24 @@ void MusicPlayer::Analyze(const int16_t* mono, size_t samples) {
     if (window_fill_ < kWindow) {
         return;
     }
-    // Goertzel per band, Hann-windowed. -60..0 dB -> 0..255.
+    // Goertzel per band over a precomputed Hann window. -60..0 dB -> 0..255.
+    if (rate != coeff_rate_) {
+        coeff_rate_ = rate;
+        for (int b = 0; b < kBands; b++) {
+            coeff_[b] = kBandHz[b] * 2 < rate
+                            ? 2.0f * std::cos(2.0f * static_cast<float>(M_PI) * kBandHz[b] / rate)
+                            : 0.0f;
+        }
+    }
     for (int b = 0; b < kBands; b++) {
-        if (kBandHz[b] * 2 >= src_rate_) {
+        if (kBandHz[b] * 2 >= rate) {
             bands_[b] = 0;
             continue;
         }
-        float coeff = 2.0f * std::cos(2.0f * static_cast<float>(M_PI) * kBandHz[b] / src_rate_);
+        const float coeff = coeff_[b];
         float s1 = 0, s2 = 0;
         for (int i = 0; i < kWindow; i++) {
-            float w = 0.5f - 0.5f * std::cos(2.0f * static_cast<float>(M_PI) * i / (kWindow - 1));
-            float s0 = w * window_[i] / 32768.0f + coeff * s1 - s2;
+            float s0 = hann_[i] * window_[i] * (1.0f / 32768.0f) + coeff * s1 - s2;
             s2 = s1;
             s1 = s0;
         }
@@ -884,8 +1007,10 @@ void MusicPlayer::SeekTo(uint32_t ms) {
     fseek(file_, file_pos_, SEEK_SET);
     in_len_ = in_pos_ = 0;
     eof_ = false;
+    draining_ = false;
     decode_errors_ = 0;
-    window_fill_ = 0;
+    ring_.Clear();
+    decoded_ms_ = ms;
     if (!meta_.is_wav && mp3_ != nullptr) {
         esp_mp3_dec_reset(mp3_);
     }
@@ -1018,15 +1143,27 @@ bool MusicPlayer::FetchLrclib(const LyricsJob& job, Lyrics& out, std::string& ra
         }
     }
 
-    // 2) Search fallback.
-    std::string url = "https://lrclib.net/api/search?track_name=" + UrlEncode(job.title);
-    if (!job.artist.empty()) {
-        url += "&artist_name=" + UrlEncode(job.artist);
+    // 2) Search fallbacks: track + artist, then free text ("artist title").
+    std::vector<std::string> searches;
+    {
+        std::string url = "https://lrclib.net/api/search?track_name=" + UrlEncode(job.title);
+        if (!job.artist.empty()) {
+            url += "&artist_name=" + UrlEncode(job.artist);
+        }
+        searches.push_back(url);
+        std::string q = job.artist.empty() ? job.title : job.artist + " " + job.title;
+        searches.push_back("https://lrclib.net/api/search?q=" + UrlEncode(q));
     }
-    std::string body;
-    int code = get(url, body);
-    ESP_LOGI(TAG, "LRCLIB search -> %d (%u bytes)", code, static_cast<unsigned>(body.size()));
-    if (code == 200) {
+    for (const auto& url : searches) {
+        std::string body;
+        int code = get(url, body);
+        ESP_LOGI(TAG, "LRCLIB search -> %d (%u bytes)", code, static_cast<unsigned>(body.size()));
+        if (code < 0) {
+            return false;  // offline / TLS error: try again next play
+        }
+        if (code != 200) {
+            continue;
+        }
         cJSON* root = cJSON_Parse(body.c_str());
         cJSON* best = nullptr;
         int best_score = 0;

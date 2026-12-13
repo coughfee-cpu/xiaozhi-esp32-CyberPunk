@@ -389,24 +389,155 @@ int ParseFrameHeader(const uint8_t* h, uint32_t& sample_rate, uint32_t& bitrate,
     return static_cast<int>(coef * bitrate / sample_rate) + padding;
 }
 
+namespace {
+
+// Leading track numbers: "01 ", "01. ", "01 - ", "1-", "07) ", "(07) ". A bare
+// number + space only counts when zero-padded, so "50 Cent - X" survives.
+std::string StripTrackNumber(const std::string& name) {
+    size_t i = 0;
+    bool paren = false;
+    if (i < name.size() && name[i] == '(') {
+        paren = true;
+        i++;
+    }
+    size_t digits_start = i;
+    while (i < name.size() && isdigit(static_cast<unsigned char>(name[i]))) {
+        i++;
+    }
+    size_t digits = i - digits_start;
+    if (digits == 0 || digits > 3 || i >= name.size()) {
+        return name;
+    }
+    size_t rest = std::string::npos;
+    if (paren) {
+        if (name[i] == ')') {
+            rest = i + 1;
+        }
+    } else if (name[i] == '.' || name[i] == ')' || name[i] == '-') {
+        rest = i + 1;
+    } else if (name[i] == ' ') {
+        size_t j = i;
+        while (j < name.size() && name[j] == ' ') {
+            j++;
+        }
+        if (j < name.size() && name[j] == '-') {
+            rest = j + 1;  // "01 - Artist - Title"
+        } else if (name[digits_start] == '0') {
+            rest = j;      // "01 Artist - Title"
+        }
+    }
+    if (rest == std::string::npos) {
+        return name;
+    }
+    std::string out = Trim(name.substr(rest));
+    return out.empty() ? name : out;
+}
+
+}  // namespace
+
+bool SplitArtistTitle(const std::string& text, std::string& artist, std::string& title) {
+    // Spaced separators first (ASCII, en dash, em dash, "--", "~", "|"), then
+    // unspaced dashes, then a lone hyphen.
+    static const char* const kSpaced[] = {" - ", " \xE2\x80\x93 ", " \xE2\x80\x94 ", " -- ",
+                                          " ~ ", " | ", " \xE2\x80\x90 "};
+    static const char* const kTight[] = {"\xE2\x80\x93", "\xE2\x80\x94", " -", "- "};
+    auto try_split = [&](const char* sep) {
+        size_t pos = text.find(sep);
+        if (pos == std::string::npos) {
+            return false;
+        }
+        std::string a = Trim(text.substr(0, pos));
+        std::string t = Trim(text.substr(pos + strlen(sep)));
+        if (a.empty() || t.empty()) {
+            return false;
+        }
+        artist = a;
+        title = t;
+        return true;
+    };
+    for (const char* sep : kSpaced) {
+        if (try_split(sep)) {
+            return true;
+        }
+    }
+    for (const char* sep : kTight) {
+        if (try_split(sep)) {
+            return true;
+        }
+    }
+    // "Artist-Title": only for a single hyphen in a name without spaces, so
+    // titles like "Spider-Man Theme" are not split.
+    size_t first = text.find('-');
+    if (first != std::string::npos && text.find('-', first + 1) == std::string::npos &&
+        text.find(' ') == std::string::npos) {
+        return try_split("-");
+    }
+    return false;
+}
+
 void ParseFileName(const std::string& path, std::string& artist, std::string& title) {
     size_t slash = path.find_last_of('/');
     std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
     size_t dot = name.find_last_of('.');
-    if (dot != std::string::npos) {
+    if (dot != std::string::npos && dot > 0) {
         name = name.substr(0, dot);
     }
-    size_t sep = name.find(" - ");
-    if (sep != std::string::npos) {
-        artist = Trim(name.substr(0, sep));
-        title = Trim(name.substr(sep + 3));
-    } else {
-        artist.clear();
-        title = Trim(name);
+    for (auto& c : name) {
+        if (c == '_') {
+            c = ' ';
+        }
     }
-    for (auto& c : title) {
-        if (c == '_') c = ' ';
+    name = StripTrackNumber(Trim(name));
+    artist.clear();
+    if (!SplitArtistTitle(name, artist, title)) {
+        title = name;
     }
+}
+
+std::string CleanTitleForSearch(const std::string& title) {
+    // Drop "(Official Video)", "[MV]", "【Lyrics】"-style tails that stop LRCLIB matching.
+    static const char* const kJunk[] = {"official", "video", "audio", "lyric", "mv",  "m/v",
+                                        "hd",       "hq",    "4k",    "visualizer", "remaster",
+                                        "explicit", "clean", "128k",  "320k", "kbps"};
+    struct Pair {
+        const char* open;
+        const char* close;
+    };
+    static const Pair kPairs[] = {{"(", ")"}, {"[", "]"}, {"\xE3\x80\x90", "\xE3\x80\x91"}};
+    std::string out = title;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (const auto& p : kPairs) {
+            size_t open = out.find(p.open);
+            while (open != std::string::npos) {
+                size_t close = out.find(p.close, open + strlen(p.open));
+                if (close == std::string::npos) {
+                    break;
+                }
+                std::string inner = out.substr(open + strlen(p.open), close - open - strlen(p.open));
+                std::string lower = inner;
+                for (auto& c : lower) {
+                    c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+                }
+                bool junk = false;
+                for (const char* word : kJunk) {
+                    if (lower.find(word) != std::string::npos) {
+                        junk = true;
+                        break;
+                    }
+                }
+                if (junk) {
+                    out.erase(open, close + strlen(p.close) - open);
+                    changed = true;
+                    break;
+                }
+                open = out.find(p.open, close);
+            }
+        }
+    }
+    out = Trim(out);
+    return out.empty() ? title : out;
 }
 
 bool ReadTrack(const std::string& path, TrackMeta& meta) {
@@ -437,13 +568,22 @@ bool ReadTrack(const std::string& path, TrackMeta& meta) {
     }
     fclose(f);
 
+    // Fill what the tags left out:
+    //  - no artist, but the title tag reads "Artist - Title" -> split it
+    //  - otherwise take artist / title from "Artist - Title.mp3"
     std::string file_artist, file_title;
     ParseFileName(path, file_artist, file_title);
-    if (meta.title.empty()) {
-        meta.title = file_title;
-        if (meta.artist.empty()) {
+    if (meta.artist.empty()) {
+        std::string a, t;
+        if (!meta.title.empty() && SplitArtistTitle(meta.title, a, t)) {
+            meta.artist = a;
+            meta.title = t;
+        } else {
             meta.artist = file_artist;
         }
+    }
+    if (meta.title.empty()) {
+        meta.title = file_title;
     }
     return ok;
 }

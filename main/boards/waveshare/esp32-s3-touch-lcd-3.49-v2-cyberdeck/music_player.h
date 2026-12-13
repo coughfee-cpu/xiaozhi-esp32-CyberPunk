@@ -14,6 +14,7 @@
 
 #include "id3_reader.h"
 #include "lrc.h"
+#include "pcm_ring.h"
 
 class AudioCodec;
 
@@ -21,9 +22,13 @@ class AudioCodec;
 //
 // - Playlist: *.mp3 / *.wav in /sdcard/music (and its sub-folders, one level)
 //   plus the /sdcard root, sorted by path.
-// - Decoding: esp_audio_codec MP3 decoder / 16-bit PCM WAV, down-mixed to
-//   mono and resampled (esp_ae_rate_cvt) to the ES8311 output rate, written
-//   straight to the codec from a PSRAM-stack task.
+// - Decoding: a decoder task (core 1, priority above LVGL, PSRAM stack) reads
+//   the card in <= 8 KB chunks, decodes MP3 (esp_audio_codec) / 16-bit PCM WAV,
+//   mixes to mono, resamples (esp_ae_rate_cvt) to the ES8311 rate and fills a
+//   64 KB PSRAM PCM ring (~1.4 s). A separate writer task (core 1, highest)
+//   drains the ring into the codec, so SD or UI latency never starves I2S DMA.
+// - While music is actually audible, wake-word / AFE inference is paused to
+//   free CPU; it comes back when playback pauses, stops or yields to voice.
 // - Audio arbitration: playback holds (and resumes by itself) while XiaoZhi is
 //   connecting / listening / speaking, while an offline voice clip plays, or
 //   while the TTS queue is busy.
@@ -112,8 +117,11 @@ private:
                     const std::string& title);
     void PublishLyrics(uint32_t generation, Lyrics lyrics, const char* note);
     bool PumpAudio(AudioCodec* codec);  // false at end of stream
-    void Output(AudioCodec* codec, const int16_t* mono, size_t samples);
-    void Analyze(const int16_t* mono, size_t samples);
+    void Output(AudioCodec* codec, const int16_t* mono, size_t samples);  // -> ring
+    void WriterTask();
+    void Analyze(const int16_t* mono, size_t samples, int rate);  // writer task
+    void SuppressWakeWord(bool suppress);                          // writer task
+    bool WaitForCommand(uint32_t ms);  // decoder: true if a command arrived
     void SeekTo(uint32_t ms);
     void OnTrackEnd();
     bool ShouldHold();
@@ -173,16 +181,27 @@ private:
     size_t pcm_cap_ = 0;
     std::vector<int16_t> mono_;
     std::vector<int16_t> resampled_;
-    std::vector<int16_t> out_;
     uint32_t src_rate_ = 0;
     uint32_t base_ms_ = 0;        // elapsed at the last seek
     uint64_t frames_played_ = 0;  // source frames since the last seek
     int decode_errors_ = 0;
     int failed_opens_ = 0;
-    // Analysis window (source rate, mono)
+    bool draining_ = false;       // EOF reached; waiting for the ring to empty
+
+    // Decoder -> writer PCM ring (mono, codec output rate, PSRAM)
+    PcmRing ring_;
+    std::atomic<uint32_t> decoded_ms_{0};  // position of the newest sample in the ring
+    std::atomic<int> out_rate_{24000};
+
+    // Writer task only: analysis (output rate, mono) and wake-word suppression
     static constexpr int kWindow = 512;
     int16_t window_[kWindow] = {};
     int window_fill_ = 0;
+    float hann_[kWindow] = {};
+    float coeff_[kBands] = {};
+    int coeff_rate_ = 0;
+    bool ww_suppressed_ = false;
+    int64_t last_ww_request_us_ = 0;
 };
 
 #endif  // CYBERDECK_MUSIC_PLAYER_H

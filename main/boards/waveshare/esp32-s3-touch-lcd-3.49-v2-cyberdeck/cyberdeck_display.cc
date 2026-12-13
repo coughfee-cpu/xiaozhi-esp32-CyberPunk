@@ -256,6 +256,9 @@ CyberdeckDisplay::~CyberdeckDisplay() {
     if (sleep_timer_ != nullptr) {
         lv_timer_delete(sleep_timer_);
     }
+    if (mp3_timer_ != nullptr) {
+        lv_timer_delete(mp3_timer_);
+    }
 }
 
 // ============================================================== layout
@@ -325,6 +328,10 @@ void CyberdeckDisplay::SetupUI() {
     sleep_timer_ = lv_timer_create([](lv_timer_t* t) {
         static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnSleepCheck();
     }, 500, this);
+    // MP3 page + visualizer: capped at 20 FPS, only while the tab is visible.
+    mp3_timer_ = lv_timer_create([](lv_timer_t* t) {
+        static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnMp3Tick();
+    }, 50, this);
 }
 
 void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
@@ -972,13 +979,6 @@ void CyberdeckDisplay::OnUiTick() {
         return;  // nothing visible to animate
     }
 
-    if (active_tab_ == kTabMp3) {
-        int64_t dt_us = last_mp3_tick_us_ > 0 ? now - last_mp3_tick_us_ : 100000;
-        last_mp3_tick_us_ = now;
-        mp3_page_.Tick(static_cast<uint32_t>(std::clamp<int64_t>(dt_us / 1000, 1, 200)));
-    } else {
-        last_mp3_tick_us_ = 0;
-    }
 
     AnyaSprite::Frame frame;
     frame.pose = behavior.henshin_active() ? AnyaSprite::Pose::kHenshin
@@ -1143,6 +1143,17 @@ void CyberdeckDisplay::OnUiTick() {
         lv_label_set_text(anya_status_label_, line);
     }
     UpdateBatteryWidgets();
+}
+
+void CyberdeckDisplay::OnMp3Tick() {
+    if (asleep_ || active_tab_ != kTabMp3) {
+        last_mp3_tick_us_ = 0;
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    int64_t dt_us = last_mp3_tick_us_ > 0 ? now - last_mp3_tick_us_ : 50000;
+    last_mp3_tick_us_ = now;
+    mp3_page_.Tick(static_cast<uint32_t>(std::clamp<int64_t>(dt_us / 1000, 1, 200)));
 }
 
 void CyberdeckDisplay::OnSleepCheck() {

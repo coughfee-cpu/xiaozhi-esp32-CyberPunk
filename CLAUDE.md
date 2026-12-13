@@ -64,6 +64,16 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
    - yield while XiaoZhi is connecting / listening / speaking
    - call `AudioService::NotifyExternalOutput()`, so the 15 s power timer doesn't cut the
      speaker
+10. **MP3 pipeline:**
+    - Keep decoding off the I2S path: the decoder task (core 1, prio 6, PSRAM stack) fills a
+      64 KB PSRAM `PcmRing`, and the writer task (core 1, prio 7, internal stack) drains it into
+      the codec.
+    - A single task doing read + decode + write stuttered: I2S DMA holds only ~60 ms.
+    - Wake-word inference is paused while music is audible, via `Application::Schedule`, and
+      restored on pause or stop.
+    - Level and bands are atomics computed by the writer. The visualizer runs on its own 50 ms
+      (20 FPS) LVGL timer, only while the MP3 tab is visible.
+    - Never take the LVGL lock from audio tasks.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -78,7 +88,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - UI: repeat `OFF / ALL / ONE`, visualizers `DRIVE` / `MATRIX` / `CITY`.
   - Metadata: ID3v2/v1 + `APIC` / `cover.jpg` cover art, filename fallback.
   - Lyrics: LRCLIB synced/plain lyrics with a `.lrc` cache.
-  - Files: `music_player.*`, `mp3_page.*`, `visualizer.*`, `id3_reader.*`, `lrc.*`, `cover_art.*`.
+  - Files: `music_player.*`, `pcm_ring.h`, `mp3_page.*`, `visualizer.*`, `id3_reader.*`,
+    `lrc.*`, `cover_art.*`.
+  - Follow-up: decoder/writer split for stutter-free playback, plus "Artist - Title" fallback
+    from the filename or title tag for LRCLIB.
   - **Still open from the §8 Phase 2 list:** the `/sdcard/save/cyberdeck.sav` save file and the
     `QMI8658` pedometer task. `daily_steps` still reports 0 and the top-bar step count is a
     placeholder.
@@ -95,6 +108,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - PNG / progressive-JPEG covers fall back to the cassette icon
   - seeking in VBR files is approximate (byte-proportional)
   - output is mixed to mono for the single speaker
+  - the wake word is off while music is audible; use TALK, or pause first
 
 ## 1. Hardware, SDK & Zero-PC Build Constraints
 - **Target Board:** Waveshare `ESP32-S3-Touch-LCD-3.49B V2` (`Rev1.1` PCB revision — electrically identical to `ESP32-S3-Touch-LCD-3.49 V2`).

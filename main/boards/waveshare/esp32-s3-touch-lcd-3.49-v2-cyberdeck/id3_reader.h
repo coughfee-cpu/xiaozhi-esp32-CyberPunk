@@ -44,8 +44,17 @@ namespace id3 {
 // neither a playable MP3 nor a 16-bit PCM WAV.
 bool ReadTrack(const std::string& path, TrackMeta& meta);
 
-// "Artist - Title" (or just "Title") from a path; strips folders and extension.
+// "Artist - Title" (or just "Title") from a path; strips folders, extension,
+// underscores and leading track numbers ("01 - ", "01. ", "01 ").
 void ParseFileName(const std::string& path, std::string& artist, std::string& title);
+
+// Splits "Artist - Title" on " - ", en/em dashes, " -- ", " ~ ", " | ", or a
+// single unspaced hyphen. False (outputs untouched) if no separator is found.
+bool SplitArtistTitle(const std::string& text, std::string& artist, std::string& title);
+
+// Title for a lyrics lookup: drops "(Official Video)", "[MV]", "(Lyrics)",
+// "(Remastered)"-style brackets.
+std::string CleanTitleForSearch(const std::string& title);
 
 // ISO-8859-1 / UTF-16LE/BE (with or without BOM) / UTF-8 -> UTF-8, trimmed.
 std::string DecodeText(uint8_t encoding, const uint8_t* data, size_t len);

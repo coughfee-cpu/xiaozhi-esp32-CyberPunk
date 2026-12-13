@@ -119,7 +119,11 @@
 #define ANYA_TASK_STACK       8192
 #define SD_VOICE_TASK_STACK   8192
 #define LVGL_PORT_TASK_STACK  8192
-#define MUSIC_TASK_STACK      12288  // PSRAM
+#define MUSIC_TASK_STACK      12288  // PSRAM (decoder)
+#define MUSIC_WRITER_TASK_STACK 5120 // internal (ring -> I2S)
+#define MUSIC_TASK_CORE       1      // AudioInput is pinned to core 0
+#define MUSIC_DECODE_PRIORITY 6      // above LVGL (2) and the AFE task (3)
+#define MUSIC_WRITER_PRIORITY 7      // below AudioInput (8)
 #define LYRICS_TASK_STACK     12288  // PSRAM (TLS handshake)
 
 // ---------------------------------------------------------------- MicroSD (SDMMC 1-bit)
