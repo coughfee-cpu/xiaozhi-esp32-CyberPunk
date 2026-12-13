@@ -8,6 +8,7 @@
 
 #include "cover_art.h"
 #include "cyberdeck_settings.h"
+#include "application.h"
 #include "music_player.h"
 
 namespace {
@@ -420,6 +421,11 @@ void Mp3Page::OnButton(lv_event_t* e) {
             player.Prev();
             break;
         case kBtnPlay:
+            if (player.state() != MusicPlayer::State::kPlaying) {
+                // Starting music during a chat: hand the speaker over now
+                // instead of waiting for the session to time out to standby.
+                Application::GetInstance().EndConversationNow();
+            }
             player.TogglePlay();
             break;
         case kBtnNext:

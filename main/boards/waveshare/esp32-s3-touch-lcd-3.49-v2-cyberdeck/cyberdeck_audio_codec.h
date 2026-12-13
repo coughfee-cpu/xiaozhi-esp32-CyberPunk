@@ -1,0 +1,91 @@
+#ifndef CYBERDECK_AUDIO_CODEC_H
+#define CYBERDECK_AUDIO_CODEC_H
+
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
+
+#include "codecs/box_audio_codec.h"
+
+// Peak limiter for the small enclosure speaker. Every sample that reaches the
+// ES8311 (XiaoZhi TTS, MP3 player, SD voice clips) goes through OutputData(),
+// so this one place keeps all of them out of clipping.
+//
+// - Ceiling: kCeiling of digital full scale (~80 %, about -1.9 dBFS), the
+//   headroom that keeps loud TTS peaks from distorting the speaker.
+// - Attack is instant (gain drops on the very sample that would exceed the
+//   ceiling, so nothing ever clips), release is ~60 ms, so quiet passages
+//   come back to full level without pumping.
+// - Gain is Q15 fixed point; cost is a few integer ops per sample.
+class PeakLimiter {
+public:
+    static constexpr int32_t kCeiling = 26214;  // 0.80 * 32768
+
+    explicit PeakLimiter(int sample_rate = 24000) { SetSampleRate(sample_rate); }
+
+    void SetSampleRate(int sample_rate) {
+        // Recover ~1/e of the gap to unity every ~60 ms.
+        int samples = sample_rate > 0 ? sample_rate * 60 / 1000 : 1440;
+        release_step_ = samples > 0 ? 32768 / samples + 1 : 23;
+    }
+
+    void Process(int16_t* data, size_t count) {
+        for (size_t i = 0; i < count; i++) {
+            const int32_t x = data[i];
+            const int32_t mag = x < 0 ? -x : x;
+            // Instant attack: never let |x * gain| exceed the ceiling.
+            if (mag * gain_ > kCeiling * 32768) {
+                gain_ = (kCeiling * 32768) / mag;
+            }
+            data[i] = static_cast<int16_t>((x * gain_) >> 15);
+            // Release toward unity.
+            if (gain_ < 32768) {
+                gain_ += ((32768 - gain_) * release_step_) >> 15;
+                if (gain_ > 32768) {
+                    gain_ = 32768;
+                }
+                if (gain_ < 32768 && ((32768 - gain_) * release_step_) >> 15 == 0) {
+                    gain_++;  // make sure the release always finishes
+                }
+            }
+        }
+    }
+
+private:
+    int32_t gain_ = 32768;  // Q15, 32768 = unity
+    int32_t release_step_ = 23;
+};
+
+// BoxAudioCodec (ES8311 + ES7210) with the limiter on the output path.
+//
+// It is also built with pa_voltage = codec_dac_voltage = 3.3 V. With the stock
+// 5.0 V, esp_codec_dev adds 20*log10(5.0/3.3) = +3.6 dB of ES8311 DAC gain to
+// "match" the PA rail, so any setting above about -3.6 dB drove the DAC past
+// digital full scale and loud TTS peaks clipped ("blown speaker"). Without
+// that boost, 100 % volume is 0 dB at the DAC: one step (3.6 dB) below the old
+// maximum and never clipping.
+class CyberdeckAudioCodec : public BoxAudioCodec {
+public:
+    CyberdeckAudioCodec(void* i2c_master_handle, int input_sample_rate, int output_sample_rate,
+                        gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout,
+                        gpio_num_t din, gpio_num_t pa_pin, uint8_t es8311_addr,
+                        uint8_t es7210_addr, bool input_reference, float input_gain)
+        : BoxAudioCodec(i2c_master_handle, input_sample_rate, output_sample_rate, mclk, bclk, ws,
+                        dout, din, pa_pin, es8311_addr, es7210_addr, input_reference, input_gain,
+                        /*reference_gain_channel=*/-1, /*reference_gain=*/0.0f,
+                        /*pa_voltage=*/3.3f),
+          limiter_(output_sample_rate) {}
+
+    void OutputData(std::vector<int16_t>& data) override {
+        // Callers (AudioService output task, music writer, SD voice) never
+        // write at the same time: the music player and SD voice hold while
+        // XiaoZhi owns the speaker (CLAUDE.md 0.2 rule 9).
+        limiter_.Process(data.data(), data.size());
+        BoxAudioCodec::OutputData(data);
+    }
+
+private:
+    PeakLimiter limiter_;
+};
+
+#endif  // CYBERDECK_AUDIO_CODEC_H

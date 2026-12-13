@@ -80,7 +80,27 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     `vTaskDelay(0)` only yields to equal or higher priority. The writer's 5 ms underrun wait
     became a busy loop that starved the lower-priority decoder on the same core, and PLAY froze
     the device (fixed after `308ea98`). Use `Ticks(ms)` in `music_player.cc` (at least 1 tick).
-    The writer also paces itself to real time if a codec write returns without blocking.
+    The writer's real-time guard measures written audio against wall-clock time since the
+    stream started. Never measure it per write: that drifted and slept longer than the
+    60 ms DMA, which caused dropouts.
+12. **Speaker gain and limiter.** The board uses `CyberdeckAudioCodec`, a `BoxAudioCodec` with
+    `pa_voltage = 3.3`, plus a peak limiter in `OutputData()`.
+    - The stock 5.0 V made esp_codec_dev add +3.6 dB of ES8311 DAC gain, and loud TTS clipped.
+    - The limiter ceiling is ~80 % of full scale.
+    - Volume curve: 70 % = -2 dB, 85 % = -0.5 dB, 100 % = 0 dB.
+    - Keep the codec at 24 kHz. The ES7210 shares the TDM clock (AEC, wake word), so the music
+      player resamples instead of changing the codec rate.
+13. **Half duplex.** Device AEC means realtime listening, so the mic stays open while Anya
+    speaks. `AudioService::SetMuteInputDuringPlayback(true)` feeds silence to the voice pipeline
+    while the speaker plays and for the 350 ms tail after it. Without it, speaker leak caused
+    false barge-in mid-sentence.
+14. **Music vs. voice session.**
+    - `Application::EndConversationAfterSpeech()` (MCP `self.music.play` / resume / next /
+      prev) lets the confirmation TTS finish, then closes the session instead of reopening
+      listening.
+    - `EndConversationNow()` (the PLAY button) aborts the reply and goes idle at once.
+    - The music player holds while the device isn't idle, so ending the session is what
+      starts the music.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -119,6 +139,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - seeking in VBR files is approximate (byte-proportional)
   - output is mixed to mono for the single speaker
   - the wake word is off while music is audible; use TALK, or pause first
+- **Voice barge-in:** half-duplex muting means you can't interrupt Anya by talking over her.
+  Use TALK, or wait for the 350 ms after she stops.
 
 ## 1. Hardware, SDK & Zero-PC Build Constraints
 - **Target Board:** Waveshare `ESP32-S3-Touch-LCD-3.49B V2` (`Rev1.1` PCB revision — electrically identical to `ESP32-S3-Touch-LCD-3.49 V2`).

@@ -668,7 +668,14 @@ void Application::InitializeProtocol() {
             } else if (strcmp(state->valuestring, "stop") == 0) {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
-                        if (listening_mode_ == kListeningModeManualStop) {
+                        if (end_after_speech_) {
+                            // Local media asked for the speaker: finish this reply
+                            // (queued audio still drains) and skip the next listening turn.
+                            end_after_speech_ = false;
+                            ESP_LOGI(TAG, "Reply done: ending the session for local media");
+                            protocol_->CloseAudioChannel();
+                            SetDeviceState(kDeviceStateIdle);
+                        } else if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
                         } else {
                             SetDeviceState(kDeviceStateListening);
@@ -1054,6 +1061,7 @@ void Application::HandleStateChangedEvent() {
                 display->SetEmotion(
                     "neutral");  // Then set emotion (wechat mode checks child count)
             }
+            end_after_speech_ = false;
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
             break;
@@ -1288,6 +1296,39 @@ void Application::Schedule(std::function<void()>&& callback) {
         main_tasks_.push_back(std::move(callback));
     }
     xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
+}
+
+void Application::EndConversationAfterSpeech() {
+    Schedule([this]() {
+        auto state = GetDeviceState();
+        if (state == kDeviceStateConnecting || state == kDeviceStateListening ||
+            state == kDeviceStateSpeaking) {
+            end_after_speech_ = true;
+        }
+    });
+}
+
+void Application::EndConversationNow() {
+    Schedule([this]() {
+        auto state = GetDeviceState();
+        if (state == kDeviceStateConnecting) {
+            end_after_speech_ = true;  // don't tear down a half-open channel
+            return;
+        }
+        if (state != kDeviceStateListening && state != kDeviceStateSpeaking) {
+            return;
+        }
+        end_after_speech_ = false;
+        ESP_LOGI(TAG, "Ending the session now for local media");
+        if (state == kDeviceStateSpeaking) {
+            AbortSpeaking(kAbortReasonNone);
+            audio_service_.ResetDecoder();  // drop the rest of the reply
+        }
+        if (protocol_ && protocol_->IsAudioChannelOpened()) {
+            protocol_->CloseAudioChannel();
+        }
+        SetDeviceState(kDeviceStateIdle);
+    });
 }
 
 void Application::AbortSpeaking(AbortReason reason) {

@@ -85,7 +85,9 @@ ES7210 reference channel. The Cyberdeck differences are:
     - `self.cyberdeck.get_status`
     - `self.music.list_tracks`: up to 30 tracks with their number, title and artist
     - `self.music.play`: `query` (title / artist text) or `index` (1-based). It opens the
-      MP3 tab and starts playback.
+      MP3 tab. Anya finishes her short confirmation, then the voice session ends (no extra
+      listening turn) and the music starts. Tapping PLAY during a chat ends the session
+      straight away.
     - `self.music.control`: `pause`, `resume`, `stop`, `next`, `prev`, `repeat_off`,
       `repeat_all`, `repeat_one`, `viz_drive`, `viz_matrix`, `viz_city`
 - `[ SET ]`: brightness (10–100 %), volume (0–100 %), screen timeout
@@ -109,6 +111,13 @@ ES7210 reference channel. The Cyberdeck differences are:
 - **Voice chat comes first:** music holds while XiaoZhi is connecting,
   listening or speaking, while an offline voice clip plays, or while TTS is
   queued, then resumes by itself.
+- **Speaker:** every output (TTS, music, SD clips) goes through a peak limiter at
+  ~80 % of full scale. The ES8311 DAC no longer gets esp_codec_dev's +3.6 dB
+  boost, so loud replies don't clip. Music is resampled to the codec's 24 kHz,
+  so pitch and speed are exact.
+- **Half duplex:** while Anya speaks (and for 350 ms after), the mic feeds
+  silence to the voice pipeline. Her own voice can't cut her off, but you
+  can't talk over her either; use TALK.
 - **Wake word during music:** while music is audible, wake-word / AFE
   inference is paused to free CPU, so say "Hi 小雯" only after pausing, or tap
   **TALK** on the ANYA tab. It comes back as soon as playback pauses or stops.
