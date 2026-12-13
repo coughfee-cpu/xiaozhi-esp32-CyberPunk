@@ -88,6 +88,7 @@ ES7210 reference channel. The Cyberdeck differences are:
     - `self.cyberdeck.set_mood` (HAPPY, SHY, SURPRISED, BORED, SLEEPY, ANGRY, SAD,
       DISAPPOINTED, CURIOUS, DIZZY)
     - `self.cyberdeck.get_status`
+    - `self.tama.get_status` / `self.tama.care` (see the TAMA section)
     - `self.music.list_tracks`: up to 30 tracks with their number, title and artist
     - `self.music.play`: `query` (title / artist text) or `index` (1-based). It opens the
       MP3 tab. Anya finishes her short confirmation, then the voice session ends (no extra
@@ -98,7 +99,73 @@ ES7210 reference channel. The Cyberdeck differences are:
 - `[ SET ]`: brightness (10–100 %), volume (0–100 %), screen timeout
   (15 s / 30 s / 60 s / never), Wi-Fi, BLE and Work/DND toggles. These are saved in the
   NVS namespace `cyberdeck_cfg`.
-- `[ TAMA ]`, `[ RPG ]`: placeholders for later phases.
+- `[ TAMA ]`: Cyberpunk virtual pet (see below). The TAMA tab label blinks red
+  when the pet needs care.
+- `[ RPG ]`: placeholder for Phase 4.
+
+## Virtual pet (`[ TAMA ]`)
+
+- **Layout:** a 400 × 116 habitat (room, roaming pet with its wearable, poop,
+  sick / heart icons, a blinking `!` alert, credits), an 8-button icon bar
+  `STAT FEED WC ! EXPL ITEM LOVE CARE` (48 × 44 touch targets) and a 232 px
+  panel for the selected screen. The habitat animates at 8 FPS, only while the
+  tab is visible and the screen is on.
+- **Eggs and evolution:** pick **Neon Bio-Egg** or **Chrome Core-Egg** (on a new
+  save or after mating). Egg (3 min) → baby (1 h) → one of 3 teens (24 h,
+  chosen by care mistakes as a baby: 0 / 1-2 / 3+) → one of 8 adults (chosen by
+  care mistakes ≤ 2 and ≥ 3,000 QMI8658 steps during the teen stage). 2 eggs ×
+  (egg + baby + 3 teens + 8 adults) = 26 forms, 24 hatched characters:
+  - Neon: Bit-Slime → Volt-Kit / Byte-Pug / Static-Grub → Kitsune-Prime,
+    Neko-Runner, Oni-Striker, Raijin-Wolf, Cyber-Tengu, Plasma-Lynx,
+    Viper-Byte, Sludge-Byte
+  - Chrome: Micro-Bot → Drone-Pup / Servo-Cub / Rust-Cube → Valkyrie-X,
+    Chrono-Owl, Rex-Blaster, Aegis-Knight, Neon-Mantis, Orbit-Sphinx,
+    Giga-Gorilla, Scrap-Can
+- **Care rules:** the world advances in one-minute ticks. Hunger drops every
+  60 min (babies 30), happiness every 75 min (babies 45, twice as fast when
+  sick), and a poop appears every 3 h (babies 1 h, max 4). Hunger or happiness at 0
+  for 15 min is a care mistake (then one per hour). 3+ poops for 30 min makes the
+  pet sick. The `!` alert shows at hunger ≤ 1, happiness ≤ 1, poop ≥ 2 or sick.
+- **Offline aging:** the save keeps the last RTC (PCF85063) time. On boot the
+  missed minutes are replayed (up to 7 days), so the pet ages and gets hungry
+  while the deck is off. Before the clock is set it ticks from uptime.
+- **Screens:**
+  - **STAT:** species and stage, GEN, age, hunger / happiness segments, poop,
+    care mistakes, credits, stage steps, PLAY (+1 happiness and a small tip).
+  - **FEED:** Cyber-Ration (free), Synth-Noodles, Byte-Burger, Nano-Bento
+    (hunger); Neon-Boba, Plasma-Donut, Volt-Candy (happiness). Stocked items are
+    used first, otherwise they're bought on the spot.
+  - **WC:** CLEAN POOP (free) and DEEP CLEAN (20 credits, also cures sickness).
+  - **!:** what's wrong, with a one-tap fix for each.
+  - **EXPL (adults only):** Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire,
+    Undercity Sewer. A trip costs 1 hunger and has a 20 min cooldown: meet one of
+    the place's 2 NPCs (+1 heart), or find credits, food or a wearable.
+  - **ITEM:** SHOP (food, snacks, 30 wearables, 10 rooms) and BAG (eat, equip /
+    take off, move rooms).
+  - **LOVE:** hearts (0-5) for the 10 explore NPCs plus 2 hidden visitors:
+    Glitch-Phantom (lift or shake the deck between 22:00 and 04:00, once a night)
+    and Solar-Kitsune (3,000+ steps in a day). At 5/5 an adult can **MATE**: the
+    next generation (GEN + 1) starts as a new egg choice and inherits the
+    partner's accent colour.
+  - **CARE:** ANYA DAY CARE on / off. Anya feeds, plays, cleans and cures for
+    free on every tick, offline too, so no care mistakes happen.
+- **Credits:** 1 per 50 steps (100 to start), plus play tips and exploration finds.
+- **Saving:** NVS namespace `tama`, blob `pet` (versioned). Actions and events
+  are saved within a second; time-only changes every 5 min (lost minutes are
+  replayed from the saved time anyway).
+- **Art on the microSD card (optional):** the firmware draws every sprite,
+  wearable and room procedurally. `python3 tools/tama_assets.py --out <card>`
+  writes richer versions to `/sdcard/tama/` (`pet/pet_<egg>_<nn>.bin` 64 × 32
+  two-frame sheets, `wear/wear_01..30.bin` 32 × 32, `bg/bg_01..10.bin`
+  400 × 116), loaded into PSRAM when needed. `--from-png art.png --to file.bin`
+  converts your own art (alpha = transparent). The format is "TMA1", u16 width,
+  u16 height, then RGB565 little-endian, with 0xF81F as the transparent colour.
+- **Voice / MCP:**
+  - `self.tama.get_status`: species, stage, generation, hunger, happiness, poop,
+    sickness, credits, care mistakes, alert and reasons, day care, wearable and room
+    (also included in `self.cyberdeck.get_status` as `tama`).
+  - `self.tama.care`: `feed_food`, `feed_snack`, `clean_poop`, `clean_room`,
+    `play`, `daycare_on`, `daycare_off`, `explore`.
 
 ## MP3 player (`[ MP3 ]`)
 

@@ -261,6 +261,9 @@ CyberdeckDisplay::~CyberdeckDisplay() {
     if (mp3_timer_ != nullptr) {
         lv_timer_delete(mp3_timer_);
     }
+    if (tama_timer_ != nullptr) {
+        lv_timer_delete(tama_timer_);
+    }
 }
 
 // ============================================================== layout
@@ -302,7 +305,7 @@ void CyberdeckDisplay::SetupUI() {
         lv_obj_add_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
     }
     BuildAnyaPage(pages_[kTabAnya]);
-    BuildPlaceholderPage(pages_[kTabTama], "[ TAMA ]", "Synth-pet incubator boots in Phase 3");
+    tama_page_.Build(pages_[kTabTama]);
     BuildPlaceholderPage(pages_[kTabRpg], "[ RPG ]", "Neon Slums map loads in Phase 4");
     mp3_page_.Build(pages_[kTabMp3]);
     BuildSetPage(pages_[kTabSet]);
@@ -336,6 +339,10 @@ void CyberdeckDisplay::SetupUI() {
     mp3_timer_ = lv_timer_create([](lv_timer_t* t) {
         static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnMp3Tick();
     }, kMp3TickMs, this);
+    // TAMA habitat: 8 FPS pixel animation, same pause rule as the MP3 page.
+    tama_timer_ = lv_timer_create([](lv_timer_t* t) {
+        static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnTamaTick();
+    }, TamaPage::kTickMs, this);
     UpdateMp3TimerLocked();
 }
 
@@ -648,6 +655,14 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
 }
 
 void CyberdeckDisplay::UpdateMp3TimerLocked() {
+    if (tama_timer_ != nullptr) {
+        if (!asleep_ && active_tab_ == kTabTama) {
+            lv_timer_resume(tama_timer_);
+            lv_timer_ready(tama_timer_);
+        } else {
+            lv_timer_pause(tama_timer_);
+        }
+    }
     if (mp3_timer_ == nullptr) {
         return;
     }
@@ -1038,6 +1053,14 @@ void CyberdeckDisplay::OnUiTick() {
     if (ui_ticks_ % 10 == 0) {
         UpdateTempAndSteps();  // 1 s: the values change every 2 s at most
     }
+    // The TAMA tab label blinks red while the pet needs care (seen from any tab).
+    if (ui_ticks_ % 5 == 0 && tab_buttons_[kTabTama] != nullptr) {
+        bool blink = TamaPage::AlertActive() && (ui_ticks_ / 5) % 2 == 0;
+        if (blink != tama_tab_alert_) {
+            tama_tab_alert_ = blink;
+            lv_obj_set_style_text_color(tab_buttons_[kTabTama], lv_color_hex(blink ? kColorRed : kColorCyan), 0);
+        }
+    }
 
 
     AnyaSprite::Frame frame;
@@ -1214,6 +1237,13 @@ void CyberdeckDisplay::OnMp3Tick() {
     int64_t dt_us = last_mp3_tick_us_ > 0 ? now - last_mp3_tick_us_ : kMp3TickMs * 1000;
     last_mp3_tick_us_ = now;
     mp3_page_.Tick(static_cast<uint32_t>(std::clamp<int64_t>(dt_us / 1000, 1, 200)));
+}
+
+void CyberdeckDisplay::OnTamaTick() {
+    if (asleep_ || active_tab_ != kTabTama) {
+        return;
+    }
+    tama_page_.Tick();
 }
 
 void CyberdeckDisplay::OnSleepCheck() {

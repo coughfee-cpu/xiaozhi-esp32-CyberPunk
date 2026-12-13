@@ -20,6 +20,7 @@
 #include "music_player.h"
 #include "sd_voice.h"
 #include "settings.h"
+#include "tama_game.h"
 
 #define TAG "AnyaBehavior"
 
@@ -66,6 +67,7 @@ void AnyaBehaviorManager::Start(CyberdeckDisplay* display, Qmi8658* imu, Battery
         affection_ = std::clamp<int>(settings.GetInt(kKeyAffection, 50), 0, 100);
     }
     LoadSteps();
+    TamaGame::GetInstance().Load();  // NVS "tama" + offline catch-up from the RTC
     bored_threshold_min_ = RandomBoredThreshold();
     last_interaction_us_ = esp_timer_get_time();
     if (xTaskCreate([](void* arg) { static_cast<AnyaBehaviorManager*>(arg)->Task(); },
@@ -284,6 +286,8 @@ void AnyaBehaviorManager::TickSecond() {
 
     CheckBattery();
     TickSteps(now);
+    // [ TAMA ] care ticks (RTC minutes), steps -> credits, throttled NVS save.
+    TamaGame::GetInstance().Tick(static_cast<uint32_t>(daily_steps_.load()), Today());
     if (imu_ != nullptr && ++temp_ticks_ >= kTempPollSeconds) {
         temp_ticks_ = 0;
         int32_t deci_c = 0;
@@ -350,6 +354,7 @@ void AnyaBehaviorManager::PollImu() {
         shake_bits_ = 0;
         NotifyInteraction();
         TriggerDizzy();
+        TamaGame::GetInstance().OnMotionEvent();  // late-night Glitch-Phantom
     }
 
     // Pedometer (it ignores > 2.2 g shakes itself).
@@ -370,6 +375,7 @@ void AnyaBehaviorManager::OnPickedUp() {
     int64_t now = esp_timer_get_time();
     ESP_LOGI(TAG, "Picked up");
     NotifyInteraction();
+    TamaGame::GetInstance().OnMotionEvent();  // late-night Glitch-Phantom
     if (display_ != nullptr) {
         display_->WakeScreen();
     }
