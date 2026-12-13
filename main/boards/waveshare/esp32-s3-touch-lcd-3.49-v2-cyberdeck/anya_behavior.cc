@@ -129,7 +129,7 @@ void AnyaBehaviorManager::NotifyInteraction() {
 void AnyaBehaviorManager::AddAffection(int delta) {
     int value = std::clamp(affection_.load() + delta, 0, 100);
     affection_ = value;
-    Settings(CyberdeckSettings::kNamespace, true).SetInt(kKeyAffection, value);
+    CyberdeckSettings::GetInstance().SetAffection(value);  // debounced NVS write
 }
 
 bool AnyaBehaviorManager::OnHeadpat() {

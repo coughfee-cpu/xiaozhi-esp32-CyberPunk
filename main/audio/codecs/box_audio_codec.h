@@ -38,6 +38,9 @@ public:
     virtual ~BoxAudioCodec();
 
     virtual void SetOutputVolume(int volume) override;
+    // Set the DAC volume without saving it to NVS ("audio" namespace): for live
+    // previews while a slider is dragged. SetOutputVolume() saves it.
+    void ApplyOutputVolume(int volume);
     // Replace the 0-100 -> dB volume curve (esp_codec_dev defaults to a straight
     // line from -50 dB to 0 dB). Call before output is enabled.
     bool SetOutputVolumeCurve(const esp_codec_dev_vol_map_t* map, int count);

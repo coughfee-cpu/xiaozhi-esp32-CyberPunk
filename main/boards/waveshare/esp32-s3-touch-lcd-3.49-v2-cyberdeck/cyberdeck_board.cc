@@ -38,6 +38,7 @@
 #include "mp3_page.h"
 #include "music_player.h"
 #include "sd_voice.h"
+#include "tama_cache.h"
 #include "tama_game.h"
 #include "wifi_board.h"
 
@@ -133,7 +134,7 @@ private:
         io_config.cs_gpio_num = LCD_CS;
         io_config.dc_gpio_num = GPIO_NUM_NC;
         io_config.spi_mode = 3;
-        io_config.pclk_hz = 40 * 1000 * 1000;
+        io_config.pclk_hz = LCD_QSPI_PCLK_HZ;
         io_config.trans_queue_depth = 10;
         io_config.lcd_cmd_bits = 32;
         io_config.lcd_param_bits = 8;
@@ -219,6 +220,7 @@ private:
             if (pwr_control_enabled_) {
                 pwr_control_enabled_ = false;
                 ESP_LOGI(TAG, "PWR long press: releasing power latch (EXIO6)");
+                CyberdeckSettings::GetInstance().FlushNow();  // pending debounced writes
                 SetExio(EXIO_PWR_HOLD, 0, "EXIO6 low");  // power off (battery only)
             }
         });
@@ -276,6 +278,13 @@ private:
         lv_indev_set_type(touch_indev_, LV_INDEV_TYPE_POINTER);
         lv_indev_set_read_cb(touch_indev_, TouchReadCallback);
         lv_indev_set_user_data(touch_indev_, touch_dev_);
+        // 100 Hz polling (LVGL's default read period is 33 ms) and scroll physics
+        // tuned for the short TAMA / SET lists: start after 4 px, glide on a flick.
+        if (lv_timer_t* read = lv_indev_get_read_timer(touch_indev_); read != nullptr) {
+            lv_timer_set_period(read, LVGL_TOUCH_READ_MS);
+        }
+        lv_indev_set_scroll_limit(touch_indev_, LVGL_SCROLL_LIMIT);
+        lv_indev_set_scroll_throw(touch_indev_, LVGL_SCROLL_THROW);
         if (display_ != nullptr && display_->lvgl_display() != nullptr) {
             lv_indev_set_display(touch_indev_, display_->lvgl_display());
         }
@@ -689,6 +698,7 @@ private:
         // Feed the voice pipeline silence while the speaker plays + the tail.
         Application::GetInstance().GetAudioService().SetMuteInputDuringPlayback(true);
         SdVoice::GetInstance().Mount();
+        TamaCache::GetInstance().StartPreload();  // SD art -> PSRAM, off the LVGL task
         MusicPlayer::GetInstance().Start();  // scans the card; shows "NO SD" without one
         AnyaBehaviorManager::GetInstance().Start(display_, imu_, battery_);
     }

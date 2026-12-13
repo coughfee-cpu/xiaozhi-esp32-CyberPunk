@@ -70,10 +70,11 @@ public:
     bool screen_asleep() const { return asleep_; }
 
 private:
-    // Panel flush (software rotation + chunked DMA writes)
+    // Panel flush (FULL mode, 2 PSRAM frames; a flush task rotates into 2 DMA chunks)
     static bool FlushReadyCallback(esp_lcd_panel_io_handle_t panel_io,
                                    esp_lcd_panel_io_event_data_t* edata, void* user_ctx);
     static void FlushCallback(lv_display_t* drv, const lv_area_t* area, uint8_t* color_map);
+    static void FlushWaitCallback(lv_display_t* drv);
 
     void BuildStatusBar(lv_obj_t* screen);
     void BuildAnyaPage(lv_obj_t* page);
@@ -90,6 +91,9 @@ private:
     // Run the MP3 / visualizer and TAMA habitat timers only while their tab is
     // shown and the screen is awake (LVGL lock held).
     void UpdateMp3TimerLocked();
+    void UpdateTamaTimerLocked();
+    // Apply a volume off the LVGL task (coalesced); `commit` also saves it.
+    void QueueVolume(int value, bool commit);
     void EnterSleep(const char* reason);
     void ExitSleepLocked();
     void SetSubtitle(const char* text, uint32_t color);  // LVGL lock held
@@ -158,6 +162,12 @@ private:
     lv_timer_t* sleep_timer_ = nullptr;
     lv_timer_t* mp3_timer_ = nullptr;
     lv_timer_t* tama_timer_ = nullptr;
+    bool tama_timer_running_ = true;  // lv_timer_create() starts it running
+    lv_draw_buf_t draw_bufs_[2] = {};
+    int64_t last_volume_preview_us_ = 0;
+    std::atomic<int> pending_volume_{70};
+    std::atomic<bool> pending_volume_commit_{false};
+    std::atomic<bool> volume_apply_queued_{false};
     bool tama_tab_alert_ = false;  // TAMA tab label shows the pet's alert
 
     // Portrait animation state

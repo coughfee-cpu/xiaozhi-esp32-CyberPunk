@@ -4,8 +4,15 @@
 #include <cstdint>
 #include <mutex>
 
+#include <esp_timer.h>
+
 // Persistent [ SET ] tab configuration, stored in NVS namespace "cyberdeck_cfg".
 // NVS keys are persistent API: do not rename them without a migration.
+//
+// Setters update the in-memory value at once and are safe to call from LVGL
+// callbacks: the NVS write (a flash erase can stall both cores for
+// milliseconds) is coalesced and done 500 ms after the last change, on the
+// esp_timer task, in one commit. FlushNow() writes immediately (power-off).
 struct CyberdeckConfig {
     int32_t screen_timeout_s = 30;  // 15 / 30 / 60, 0 = never
     int32_t brightness = 75;        // 10..100 %
@@ -38,11 +45,36 @@ public:
     void SetDnd(bool enabled);
     void SetMp3Repeat(int32_t mode);
     void SetMp3Viz(int32_t mode);
+    // ANYA affection (0..100). The value lives in AnyaBehaviorManager; this only
+    // persists it (key "affection") through the same debounced writer.
+    void SetAffection(int32_t value);
+
+    void FlushNow();
+
+    static constexpr int kSaveDebounceMs = 500;
 
 private:
+    enum Dirty : uint32_t {
+        kDirtyTimeout = 1u << 0,
+        kDirtyBrightness = 1u << 1,
+        kDirtyVolume = 1u << 2,
+        kDirtyWifi = 1u << 3,
+        kDirtyBt = 1u << 4,
+        kDirtyDnd = 1u << 5,
+        kDirtyMp3Repeat = 1u << 6,
+        kDirtyMp3Viz = 1u << 7,
+        kDirtyAffection = 1u << 8,
+    };
+
     CyberdeckSettings() = default;
+    void MarkDirtyLocked(uint32_t bits);
+    static void OnSaveTimer(void* arg);
+
     std::mutex mutex_;
     CyberdeckConfig cfg_;
+    int32_t affection_ = 50;
+    uint32_t dirty_ = 0;
+    esp_timer_handle_t save_timer_ = nullptr;
 };
 
 #endif  // CYBERDECK_SETTINGS_H
