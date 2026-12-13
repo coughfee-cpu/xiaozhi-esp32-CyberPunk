@@ -364,7 +364,7 @@ void MusicPlayer::WriterTask() {
         const bool hold = playing && ShouldHold();
         SuppressWakeWord(playing && !hold);
         if (hold != was_held) {
-            ESP_LOGI(TAG, hold ? "Holding playback for voice / TTS" : "Resuming playback");
+            ESP_LOGI(TAG, "%s", hold ? "Holding playback for voice / TTS" : "Resuming playback");
             was_held = hold;
         }
         held_ = hold;
