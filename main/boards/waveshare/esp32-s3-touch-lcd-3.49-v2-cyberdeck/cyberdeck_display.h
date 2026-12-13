@@ -51,6 +51,9 @@ public:
 
     // Thread-safe helpers (take the LVGL lock).
     void WakeScreen();
+    // PWR click: backlight off now (screen sleep, visualizer paused). The saved
+    // brightness is untouched; touch, PWR or the wake word wakes it again.
+    void LockScreen();
     // Set and persist the user brightness (10..100 %) from [ SET ] or MCP, apply it
     // unless the screen is asleep, and refresh the slider.
     void SetUserBrightness(int percent);
@@ -80,8 +83,11 @@ private:
     void ApplyThemeFonts();
     void OnUiTick();       // 100 ms, LVGL task
     void OnSleepCheck();   // 500 ms, LVGL task
-    void OnMp3Tick();      // 50 ms (20 FPS cap), LVGL task
-    void EnterSleep();
+    void OnMp3Tick();      // 66 ms (15 FPS cap), LVGL task
+    // Run the MP3 / visualizer timer only while the MP3 tab is shown and the
+    // screen is awake (LVGL lock held).
+    void UpdateMp3TimerLocked();
+    void EnterSleep(const char* reason);
     void ExitSleepLocked();
     void SetSubtitle(const char* text, uint32_t color);  // LVGL lock held
 
@@ -139,6 +145,7 @@ private:
     // Sleep / wake
     lv_obj_t* wake_catcher_ = nullptr;
     std::atomic<bool> asleep_{false};
+    bool was_in_chat_ = false;  // OnSleepCheck: last state was listening / speaking
     bool system_message_shown_ = false;  // an alert is in the subtitle box
     lv_timer_t* ui_timer_ = nullptr;
     lv_timer_t* sleep_timer_ = nullptr;

@@ -55,6 +55,7 @@
 // ---------------------------------------------------------------- Buttons
 #define BOOT_BUTTON_GPIO GPIO_NUM_0
 #define PWR_BUTTON_GPIO  GPIO_NUM_16
+#define PWR_LONG_PRESS_MS 2000  // hold PWR this long to power off (battery only)
 
 // ---------------------------------------------------------------- AXS15231B QSPI panel
 #define LCD_CS   GPIO_NUM_9

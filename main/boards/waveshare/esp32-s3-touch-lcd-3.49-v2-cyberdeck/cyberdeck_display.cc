@@ -37,6 +37,7 @@ constexpr uint32_t kColorText = 0xE8F7FF;
 constexpr uint32_t kColorDim = 0x5A6A8A;
 constexpr uint32_t kColorRed = 0xFF3B3B;
 constexpr uint32_t kColorGreen = 0x39FF14;
+constexpr uint32_t kMp3TickMs = 66;  // MP3 page + visualizer: 15 FPS
 
 constexpr int kTabWidth = 58;
 constexpr int kTouchMin = 44;  // minimum touch hitbox
@@ -328,10 +329,13 @@ void CyberdeckDisplay::SetupUI() {
     sleep_timer_ = lv_timer_create([](lv_timer_t* t) {
         static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnSleepCheck();
     }, 500, this);
-    // MP3 page + visualizer: capped at 20 FPS, only while the tab is visible.
+    // MP3 page + visualizer: capped at 15 FPS, and paused unless the MP3 tab is
+    // visible with the screen awake, so rendering never competes with the
+    // music decoder for PSRAM bandwidth when nobody can see it.
     mp3_timer_ = lv_timer_create([](lv_timer_t* t) {
         static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnMp3Tick();
-    }, 50, this);
+    }, kMp3TickMs, this);
+    UpdateMp3TimerLocked();
 }
 
 void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
@@ -633,6 +637,20 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
             lv_obj_remove_state(tab_buttons_[i], LV_STATE_CHECKED);
         }
     }
+    UpdateMp3TimerLocked();
+}
+
+void CyberdeckDisplay::UpdateMp3TimerLocked() {
+    if (mp3_timer_ == nullptr) {
+        return;
+    }
+    last_mp3_tick_us_ = 0;
+    if (!asleep_ && active_tab_ == kTabMp3) {
+        lv_timer_resume(mp3_timer_);
+        lv_timer_ready(mp3_timer_);  // first frame right away
+    } else {
+        lv_timer_pause(mp3_timer_);
+    }
 }
 
 // ============================================================== status bar
@@ -852,6 +870,14 @@ void CyberdeckDisplay::WakeScreen() {
             lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
         }
     }
+}
+
+void CyberdeckDisplay::LockScreen() {
+    DisplayLockGuard lock(this);
+    if (display_ == nullptr || asleep_) {
+        return;
+    }
+    EnterSleep("PWR lock");
 }
 
 void CyberdeckDisplay::ShowHearts() {
@@ -1151,7 +1177,7 @@ void CyberdeckDisplay::OnMp3Tick() {
         return;
     }
     int64_t now = esp_timer_get_time();
-    int64_t dt_us = last_mp3_tick_us_ > 0 ? now - last_mp3_tick_us_ : 50000;
+    int64_t dt_us = last_mp3_tick_us_ > 0 ? now - last_mp3_tick_us_ : kMp3TickMs * 1000;
     last_mp3_tick_us_ = now;
     mp3_page_.Tick(static_cast<uint32_t>(std::clamp<int64_t>(dt_us / 1000, 1, 200)));
 }
@@ -1186,16 +1212,21 @@ void CyberdeckDisplay::OnSleepCheck() {
 
     auto cfg = CyberdeckSettings::GetInstance().Get();
 
-    // Wake word / listening / speaking wakes a sleeping screen (no tap needed).
+    // The wake word (entering listening / speaking) wakes a sleeping screen.
+    // Only on entry, so a PWR lock during a reply isn't undone at once.
     auto state = app.GetDeviceState();
-    if (asleep_ && (state == kDeviceStateListening || state == kDeviceStateSpeaking)) {
+    bool in_chat = state == kDeviceStateListening || state == kDeviceStateSpeaking;
+    bool entered_chat = in_chat && !was_in_chat_;
+    was_in_chat_ = in_chat;
+    if (asleep_ && entered_chat) {
         ExitSleepLocked();
         if (wake_catcher_ != nullptr) {
             lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
         }
         lv_display_trigger_activity(display_);
     }
-    // Keep the screen awake while XiaoZhi or an offline clip is active.
+    // Keep the screen awake while XiaoZhi or an offline clip is active
+    // (doesn't wake a locked screen: only the inactivity timer is reset).
     if (state != kDeviceStateIdle || SdVoice::GetInstance().IsPlaying()) {
         if (!asleep_) {
             lv_display_trigger_activity(display_);
@@ -1208,13 +1239,14 @@ void CyberdeckDisplay::OnSleepCheck() {
     }
     if (!asleep_ && cfg.screen_timeout_s > 0 &&
         inactive_ms >= static_cast<uint32_t>(cfg.screen_timeout_s) * 1000u) {
-        EnterSleep();
+        EnterSleep("auto-timeout");
     }
 }
 
-void CyberdeckDisplay::EnterSleep() {
-    ESP_LOGI(TAG, "Screen auto-timeout: backlight off");
+void CyberdeckDisplay::EnterSleep(const char* reason) {
+    ESP_LOGI(TAG, "Screen sleep (%s): backlight off", reason);
     asleep_ = true;
+    UpdateMp3TimerLocked();
     if (wake_catcher_ != nullptr) {
         lv_obj_remove_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(wake_catcher_);
@@ -1226,6 +1258,7 @@ void CyberdeckDisplay::EnterSleep() {
 
 void CyberdeckDisplay::ExitSleepLocked() {
     asleep_ = false;
+    UpdateMp3TimerLocked();
     if (backlight_ != nullptr) {
         // Always the saved user brightness, never a fixed level.
         backlight_->SetLevel(static_cast<uint8_t>(CyberdeckSettings::GetInstance().Get().brightness));
