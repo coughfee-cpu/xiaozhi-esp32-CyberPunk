@@ -104,6 +104,9 @@ public:
     void EndConversationAfterSpeech();
     void EndConversationNow();
 
+    // True while a voice session's audio channel is open (any task).
+    bool IsAudioChannelOpened() const;
+
     /**
      * Start listening (event-based, thread-safe)
      * Sends MAIN_EVENT_START_LISTENING to be handled in Run()
@@ -161,6 +164,12 @@ private:
     bool pending_startup_wake_word_hint_ = false;
     bool aborted_ = false;
     bool end_after_speech_ = false;  // main loop only, see EndConversationAfterSpeech()
+    // Early-close guard for a wake-word session (main loop only): if the
+    // channel closes within kMinListeningWindowUs of the first listening turns,
+    // it is reopened once and listening continues (see TryReopenAfterEarlyClose).
+    int64_t listening_since_us_ = 0;
+    int wake_listen_turns_ = 0;          // Listening entries since the wake word
+    bool wake_reopen_available_ = false;
     bool assets_version_checked_ = false;
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
@@ -180,6 +189,9 @@ private:
     void ContinueOpenAudioChannel(ListeningMode mode);
     void BeginWakeWordInvoke(const std::string& wake_word);
     void ContinueWakeWordInvoke(const std::string& wake_word);
+    // Every return to idle goes through here so the log says why.
+    void GoIdle(const char* reason);
+    bool TryReopenAfterEarlyClose();
     void StartListeningAudio();
     void ConfigureWakeWordForListening();
     void ShowStartupWakeWordHint();

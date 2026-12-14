@@ -17,7 +17,9 @@
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_lvgl_port.h>
+#include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_system.h>
 #include <esp_timer.h>
 #include <wifi_manager.h>
 
@@ -48,7 +50,7 @@
 #define TAG "CyberdeckBoard"
 
 static const axs15231b_lcd_init_cmd_t kLcdInitCmds[] = {
-    {0x11, (uint8_t[]){0x00}, 0, 100},
+    {0x11, (uint8_t[]){0x00}, 0, 150},  // SLPOUT: >= 120 ms before the next sleep command
     {0x29, (uint8_t[]){0x00}, 0, 100},
 };
 
@@ -163,7 +165,13 @@ private:
         SetExio(EXIO_LCD_RESET, 1, "EXIO5 high");
         vTaskDelay(pdMS_TO_TICKS(30));
         if (panel != nullptr) {
-            esp_lcd_panel_init(panel);
+            // Also a software reset (SWRESET + 120 ms, the driver's reset with no
+            // reset GPIO): after esp_restart() / a reflash the panel keeps its
+            // power, so start it from a known state even if the EXIO5 pulse was
+            // lost on the I2C bus. Then SLPOUT + DISPON (kLcdInitCmds).
+            LogIfError(esp_lcd_panel_reset(panel), "AXS15231B software reset");
+            LogIfError(esp_lcd_panel_init(panel), "AXS15231B init");
+            ESP_LOGI(TAG, "AXS15231B ready (reset cause %d)", static_cast<int>(esp_reset_reason()));
         }
 
         CyberdeckHooks hooks;
@@ -206,6 +214,13 @@ private:
         // Driven from press-down / press-up rather than OnClick, because the
         // click callback only fires for presses shorter than the click window.
         pwr_button_.OnPressDown([this]() {
+            // Only a real press (the pin is low): the power-save driver wakes
+            // on GPIO edges, and a glitch must never count as a click.
+            pwr_down_seen_ = gpio_get_level(PWR_BUTTON_GPIO) == 0;
+            if (!pwr_down_seen_) {
+                ESP_LOGW(TAG, "PWR down event with the pin high: ignored");
+                return;
+            }
             pwr_long_fired_ = false;
             pwr_press_woke_ = display_ != nullptr && display_->screen_asleep();
             ESP_LOGI(TAG, "PWR down (screen %s)", pwr_press_woke_ ? "asleep" : "awake");
@@ -227,9 +242,17 @@ private:
             }
         });
         pwr_button_.OnPressUp([this]() {
+            bool matched = pwr_down_seen_;
+            pwr_down_seen_ = false;
             if (!pwr_control_enabled_) {
                 // The release of the press that switched the board on.
                 pwr_control_enabled_ = true;
+                return;
+            }
+            if (!matched) {
+                // A release without its press (e.g. a spurious event at boot)
+                // must never lock the screen.
+                ESP_LOGW(TAG, "PWR up without a press-down: ignored");
                 return;
             }
             if (pwr_long_fired_ || pwr_press_woke_) {
@@ -717,6 +740,8 @@ private:
     }
 
     bool late_init_done_ = false;
+    PowerSaveLevel wifi_ps_level_ = PowerSaveLevel::BALANCED;  // last applied (for the log)
+    bool pwr_down_seen_ = false;  // a press-down came first (a lone press-up is ignored)
 
 public:
     // Same order as the stock V2 board (I2C -> TCA9554 -> QSPI -> panel ->
@@ -740,9 +765,15 @@ public:
         InitializeButtons();
         InitializeTouch();
         GetPwrCurrentState();
-        // Saved user brightness (NVS, default 75 %), mapped onto the 40-100 % duty floor.
-        deck_backlight()->SetLevel(
-            static_cast<uint8_t>(CyberdeckSettings::GetInstance().Get().brightness));
+        // The backlight comes on with the saved brightness (NVS, clamped 10..100 %,
+        // so never 0) once the first boot frame is on the panel; see
+        // CyberdeckDisplay::StartBootBacklight(). Never tied to the lock state.
+        if (display_ != nullptr) {
+            display_->StartBootBacklight();
+        } else {
+            deck_backlight()->SetLevel(
+                static_cast<uint8_t>(CyberdeckSettings::GetInstance().Get().brightness));
+        }
         RegisterMcpTools();
     }
 
@@ -763,9 +794,30 @@ public:
     // the screen is locked with LOCK VOICE WAKE on, keep MIN_MODEM instead so a
     // wake-word session connects quickly; CyberdeckPower re-applies the idle
     // level at every lock / wake.
+    // While a voice session's channel is open (listening / speaking), Wi-Fi
+    // stays at PERFORMANCE (WIFI_PS_NONE) whatever is asked: modem sleep drops
+    // uplink audio and the UDP probe's pongs, and the server then closes the
+    // session right after the wake greeting. The application sets PERFORMANCE
+    // itself before it opens the channel and LOW_POWER once it is closed.
     void SetPowerSaveLevel(PowerSaveLevel level) override {
-        if (level == PowerSaveLevel::LOW_POWER && CyberdeckPower::GetInstance().locked_listening()) {
+        auto& app = Application::GetInstance();
+        DeviceState state = app.GetDeviceState();
+        bool in_session = (state == kDeviceStateConnecting || state == kDeviceStateListening ||
+                           state == kDeviceStateSpeaking) &&
+                          app.IsAudioChannelOpened();
+        if (in_session && level != PowerSaveLevel::PERFORMANCE) {
+            ESP_LOGI(TAG, "Wi-Fi power save kept off: voice session open");
+            level = PowerSaveLevel::PERFORMANCE;
+        } else if (level == PowerSaveLevel::LOW_POWER &&
+                   CyberdeckPower::GetInstance().locked_listening()) {
             level = PowerSaveLevel::BALANCED;
+        }
+        if (level != wifi_ps_level_) {
+            ESP_LOGI(TAG, "Wi-Fi power save: %s",
+                     level == PowerSaveLevel::PERFORMANCE ? "off (PS_NONE)"
+                     : level == PowerSaveLevel::BALANCED  ? "MIN_MODEM"
+                                                          : "MAX_MODEM");
+            wifi_ps_level_ = level;
         }
         WifiBoard::SetPowerSaveLevel(level);
     }

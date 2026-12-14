@@ -142,6 +142,16 @@ ES7210 reference channel. The Cyberdeck differences are:
   15 minutes (at once on power-off).
 - Shakes and lifts aren't detected while locked.
 
+### Boot and voice sessions
+
+- The screen always starts unlocked. The backlight comes on at your saved brightness
+  as soon as the first frame is drawn (within 1.5 s at the latest, even if nothing is
+  drawn), and never at 0 %.
+- During a voice session Wi-Fi power saving is off, so audio isn't dropped. If the
+  server closes the session within 6 s of Anya starting to listen after her greeting,
+  the deck reopens it once and keeps listening instead of going back to standby.
+- The serial log says why every session ends (`listening -> idle: <reason>`).
+
 ## Virtual pet (`[ TAMA ]`)
 
 - **Layout:** a 400 × 116 habitat (room, roaming pet with its wearable, poop,

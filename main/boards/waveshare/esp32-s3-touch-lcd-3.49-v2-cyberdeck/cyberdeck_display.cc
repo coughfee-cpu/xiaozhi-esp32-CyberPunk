@@ -84,6 +84,18 @@ int64_t g_panel_slept_us = 0;                 // last SLPIN (SLPOUT must wait 12
 CyberdeckBacklight* g_backlight = nullptr;
 std::atomic<int> g_wake_level{-1};
 std::atomic<int64_t> g_wake_deadline_us{0};  // OnSleepCheck fallback if no frame comes
+// Boot: the saved brightness, applied after the first boot frame (or by the
+// fallback timer). Separate from the wake path. -1 = nothing pending.
+std::atomic<int> g_boot_level{-1};
+esp_timer_handle_t g_boot_backlight_timer = nullptr;
+
+void ApplyBootBacklight(const char* how) {
+    int level = g_boot_level.exchange(-1);
+    if (level >= 0 && g_backlight != nullptr) {
+        ESP_LOGI("CyberdeckDisplay", "Boot backlight %d%% (%s)", level, how);
+        g_backlight->SetLevel(static_cast<uint8_t>(level));  // non-blocking fade
+    }
+}
 constexpr uint8_t kLcdCmdSlpIn = 0x10;
 constexpr uint8_t kLcdCmdSlpOut = 0x11;
 constexpr uint8_t kLcdCmdDispOff = 0x28;
@@ -165,6 +177,7 @@ void SendFrameGuarded(const uint16_t* frame) {
     if (int level = g_wake_level.exchange(-1); level >= 0 && g_backlight != nullptr) {
         g_backlight->SetLevel(static_cast<uint8_t>(level));  // non-blocking fade (esp_timer)
     }
+    ApplyBootBacklight("first frame");
     if (g_panel_mutex != nullptr) {
         xSemaphoreGive(g_panel_mutex);
     }
@@ -1161,6 +1174,33 @@ void CyberdeckDisplay::ShowAnyaLine(const char* text) {
     SetChatMessage("assistant", text);
 }
 
+void CyberdeckDisplay::StartBootBacklight() {
+    {
+        DisplayLockGuard lock(this);
+        asleep_ = false;  // explicit: boot is always unlocked
+        ESP_LOGI(TAG, "Display boot: unlocked, LVGL + flush task running");
+        if (display_ != nullptr) {
+            lv_display_trigger_activity(display_);  // the auto-timeout starts now
+        }
+    }
+    int level = static_cast<int>(
+        std::clamp<int32_t>(CyberdeckSettings::GetInstance().Get().brightness, 10, 100));
+    g_boot_level = level;
+    // Fallback independent of LVGL: light the panel even if no frame comes.
+    esp_timer_create_args_t args = {};
+    args.callback = [](void*) { ApplyBootBacklight("fallback timer, no frame yet"); };
+    args.dispatch_method = ESP_TIMER_TASK;
+    args.name = "boot_bl";
+    if (g_boot_backlight_timer == nullptr &&
+        esp_timer_create(&args, &g_boot_backlight_timer) != ESP_OK) {
+        g_boot_backlight_timer = nullptr;
+    }
+    if (g_boot_backlight_timer == nullptr ||
+        esp_timer_start_once(g_boot_backlight_timer, LCD_BOOT_BACKLIGHT_MS * 1000ULL) != ESP_OK) {
+        ApplyBootBacklight("no fallback timer");  // never leave it dark
+    }
+}
+
 void CyberdeckDisplay::WakeScreen() {
     DisplayLockGuard lock(this);
     if (display_ == nullptr) {
@@ -1617,6 +1657,7 @@ void CyberdeckDisplay::EnterSleep(const char* reason) {
         xSemaphoreTake(g_panel_mutex, portMAX_DELAY);
     }
     g_wake_level = -1;
+    g_boot_level = -1;
     if (g_panel_mutex != nullptr) {
         xSemaphoreGive(g_panel_mutex);
     }

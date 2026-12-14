@@ -85,9 +85,11 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
                    to == kDeviceStateListening;
 
         case kDeviceStateListening:
-            // Can go to speaking or idle
+            // Can go to speaking or idle, or back to connecting when the
+            // application reopens a channel the server closed early
             return to == kDeviceStateSpeaking ||
-                   to == kDeviceStateIdle;
+                   to == kDeviceStateIdle ||
+                   to == kDeviceStateConnecting;
 
         case kDeviceStateSpeaking:
             // Can go to listening or idle

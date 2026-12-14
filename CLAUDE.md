@@ -266,6 +266,40 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       software `StepDetector` keeps polling at 20 Hz (accel only). No temperature reads.
       TAMA ticks once a minute and saves every 15 min (`TamaGame::SetLowPower`); evolutions
       and power-off still save at once.
+18. **Boot screen and voice sessions** (PR #23, from the PR #22 device test: black screen after
+    a flash / boot with audio working; the session dropping to idle right after the wake
+    greeting):
+    - **Boot display:** the screen always starts unlocked (`StartBootBacklight()` sets
+      `asleep_ = false` and restarts the auto-timeout). The backlight comes on with the
+      saved brightness (clamped 10..100 %, so never 0; the 40 % duty floor applies) right
+      after the **first boot frame** reaches the panel (`g_boot_level`, applied in
+      `SendFrameGuarded`), or after `LCD_BOOT_BACKLIGHT_MS` 1.5 s from an esp_timer if no
+      frame came. It never uses the lock-wake path (`g_wake_level`). LVGL's tick, refresh
+      timer and the core 0 flush task run from startup; only `EnterSleep` stops them.
+    - **Panel init:** EXIO5 hardware reset (stock timing) → `esp_lcd_panel_reset()`
+      (SWRESET + 120 ms: after `esp_restart()` / a reflash the panel keeps its power) →
+      `esp_lcd_panel_init()` (SLPOUT 150 ms, DISPON 100 ms). Errors are logged, not fatal.
+    - **PWR glitches:** a press-down counts only if GPIO16 reads low, and a press-up locks
+      only after a matching press-down (`pwr_down_seen_`). A lone release (e.g. from the
+      power-save GPIO wakeup at boot) logs `PWR up without a press-down: ignored`.
+    - **Wi-Fi during a voice session:** `CyberdeckBoard::SetPowerSaveLevel` forces
+      `PERFORMANCE` (`WIFI_PS_NONE`) while the state is connecting / listening / speaking
+      and the audio channel is open, whatever is asked. Modem sleep dropped uplink audio
+      and the MQTT+UDP probe's pongs, and the server closed the session. The application
+      sets `PERFORMANCE` before opening the channel (wake word or TALK) and `LOW_POWER`
+      once it closes (then MIN_MODEM locked with LOCK VOICE WAKE, else MAX_MODEM).
+    - **Every return to idle is logged with its reason:** `Application::GoIdle(reason)`
+      (`<state> -> idle: <reason>`) is the only place that sets idle in `application.cc`
+      (a unit test checks this).
+    - **Early-close reopen:** if the channel closes while **listening** within 6 s of
+      entering one of the first two listening turns after a wake word (the greeting's
+      follow-up), and the session wasn't ended on purpose (TALK, StopListening, local
+      media) or by an error, it is reopened **once** (`TryReopenAfterEarlyClose`,
+      listening → connecting is allowed for this) and listening continues; the log says
+      `Channel closed N ms into listening turn T: reopening`. A close while speaking is
+      never reopened (the server may be ending the conversation).
+    - The 350 ms echo-tail guard, half-duplex mute and 24 dB mic gain are unchanged: the
+      ES7210 keeps running through the greeting (realtime listening with device AEC).
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -336,6 +370,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   (`LCD_SLEEP_ON_LOCK 0`; SLPIN broke the charge pump and the touch), wake backlight only
   after the first fresh frame, double tap counted on release with a 50 ms bounce filter,
   500 ms / 45 px, touch polled at 35 ms while locked, tap logs. On-device check pending.
+- **Boot screen + voice-session fixes (PR #23), from the PR #22 device test:** boot
+  backlight after the first frame (1.5 s fallback, never 0, never tied to the lock state),
+  SWRESET in the panel init, lone PWR releases ignored, Wi-Fi PS off for the whole voice
+  session, idle reasons logged, one reopen when the server closes the channel early after
+  the wake greeting (§0.2 rule 18). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
