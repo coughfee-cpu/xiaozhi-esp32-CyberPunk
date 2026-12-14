@@ -93,9 +93,10 @@ void AnyaBehaviorManager::Task() {
             SetLowPower(locked);
         }
         // Awake: 20 Hz software IMU (shake, pick-up, steps). Locked: the QMI8658
-        // counts steps itself and this task wakes at 2 Hz (unless the hardware
-        // pedometer is unavailable: then steps are still polled at 20 Hz).
-        bool slow = low_power_ && hw_pedometer_;
+        // buffers 62.5 Hz accel samples in its FIFO, drained once a second, and
+        // this task wakes at 2 Hz (unless the FIFO is unavailable: then steps
+        // are still polled at 20 Hz).
+        bool slow = low_power_ && fifo_steps_;
         if (!slow) {
             PollImu();
         }
@@ -114,16 +115,24 @@ void AnyaBehaviorManager::SetLowPower(bool low_power) {
     slow_ticks_ = 0;
     TamaGame::GetInstance().SetLowPower(low_power);
     if (low_power) {
-        // Gyro off, accel 62.5 Hz, the chip's own pedometer counts the steps.
-        hw_pedometer_ = imu_ != nullptr && imu_->EnterLowPower();
-        hw_steps_base_ = 0;
-        ESP_LOGI(TAG, "Screen locked: IMU %s", hw_pedometer_ ? "hardware pedometer, 2 Hz loop"
-                                                            : "accel only, 20 Hz software steps");
+        // Gyro off, accel 62.5 Hz into the FIFO; the same StepDetector counts
+        // every sample, drained once a second.
+        fifo_steps_ = imu_ != nullptr && imu_->EnterLowPower();
+        locked_steps_ = StepDetector();
+        fifo_last_ms_ = 0;
+        locked_step_total_ = 0;
+        ESP_LOGI(TAG, "Screen locked: IMU %s",
+                 fifo_steps_ ? "accel 62.5 Hz FIFO, steps drained every 1 s, 2 Hz loop"
+                             : "accel only, 20 Hz software steps");
         return;
     }
-    // Unlocked: credit the steps walked while locked, then back to 20 Hz.
-    SyncHardwareSteps();
-    hw_pedometer_ = false;
+    // Unlocked: count what is still in the FIFO, then back to 20 Hz.
+    DrainStepFifo();
+    if (fifo_steps_) {
+        ESP_LOGI(TAG, "Unlocked: %lld steps counted while locked",
+                 static_cast<long long>(locked_step_total_));
+    }
+    fifo_steps_ = false;
     if (imu_ != nullptr) {
         imu_->ExitLowPower();
     }
@@ -134,24 +143,39 @@ void AnyaBehaviorManager::SetLowPower(bool low_power) {
     tama_due_ = true;    // and a TAMA tick (steps -> credits) right away
 }
 
-void AnyaBehaviorManager::SyncHardwareSteps() {
-    if (!hw_pedometer_ || imu_ == nullptr) {
+void AnyaBehaviorManager::AddSteps(int added, int64_t now_us) {
+    if (added <= 0) {
         return;
-    }
-    uint32_t count = 0;
-    if (!imu_->ReadStepCounter(count)) {
-        return;
-    }
-    uint32_t added = (count - hw_steps_base_) & 0xFFFFFFu;  // 24-bit counter
-    hw_steps_base_ = count;
-    if (added == 0 || added > 100000) {
-        return;  // nothing new (or a bogus read)
     }
     if (daily_steps_ == saved_steps_) {
-        steps_dirty_since_us_ = esp_timer_get_time();
+        steps_dirty_since_us_ = now_us;
     }
-    daily_steps_ += static_cast<int>(added);
-    ESP_LOGI(TAG, "Hardware pedometer: +%lu steps while locked", static_cast<unsigned long>(added));
+    daily_steps_ += added;
+}
+
+void AnyaBehaviorManager::DrainStepFifo() {
+    if (!fifo_steps_ || imu_ == nullptr) {
+        return;
+    }
+    int n = imu_->ReadFifoMagnitudes(fifo_mag_, Qmi8658::kFifoSamples);
+    if (n <= 0) {
+        return;
+    }
+    // The newest sample was taken about now; the others are 16 ms apart before
+    // it. Timestamps never go backwards (the detector measures step intervals).
+    int64_t now_us = esp_timer_get_time();
+    int64_t newest_ms = now_us / 1000;
+    int64_t t = newest_ms - static_cast<int64_t>(n - 1) * Qmi8658::kLowPowerSampleMs;
+    if (t <= fifo_last_ms_) {
+        t = fifo_last_ms_ + Qmi8658::kLowPowerSampleMs;
+    }
+    int added = 0;
+    for (int i = 0; i < n; i++, t += Qmi8658::kLowPowerSampleMs) {
+        added += locked_steps_.Feed(fifo_mag_[i], t);
+    }
+    fifo_last_ms_ = t - Qmi8658::kLowPowerSampleMs;
+    locked_step_total_ += added;
+    AddSteps(added, now_us);
 }
 
 bool AnyaBehaviorManager::IsQuietHours() const {
@@ -342,12 +366,15 @@ void AnyaBehaviorManager::TickSecond() {
     }
 
     CheckBattery();
-    // Locked: hardware steps and the TAMA simulation once a minute (the pet's
-    // engine works in whole minutes anyway; offline replay covers any gap).
+    // Locked: drain the step FIFO every second (it holds ~2 s), the TAMA
+    // simulation once a minute (the pet's engine works in whole minutes anyway;
+    // offline replay covers any gap).
+    if (low_power_) {
+        DrainStepFifo();
+    }
     bool slow_due = !low_power_ || ++slow_ticks_ >= LOCK_SLOW_TICK_S;
     if (low_power_ && slow_due) {
         slow_ticks_ = 0;
-        SyncHardwareSteps();
     }
     TickSteps(now);
     if (slow_due || tama_due_) {
@@ -403,26 +430,16 @@ void AnyaBehaviorManager::PollImu() {
     if (!imu_->ReadMotion(m)) {
         return;
     }
-    // |a| without float: integer sqrt is fine at mg scale.
-    int64_t sq = static_cast<int64_t>(m.ax_mg) * m.ax_mg + static_cast<int64_t>(m.ay_mg) * m.ay_mg +
-                 static_cast<int64_t>(m.az_mg) * m.az_mg;
-    int32_t mag = 0;
-    while (static_cast<int64_t>(mag + 64) * (mag + 64) <= sq) mag += 64;
-    while (static_cast<int64_t>(mag + 1) * (mag + 1) <= sq) mag++;
+    int32_t mag = AccelMagnitudeMg(m.ax_mg, m.ay_mg, m.az_mg);
     // |gyro|: the largest axis is close enough for thresholds.
     int32_t gyro = std::max({std::abs(m.gx_cdps), std::abs(m.gy_cdps), std::abs(m.gz_cdps)});
 
     int64_t now = esp_timer_get_time();
     int64_t now_ms = now / 1000;
     if (low_power_) {
-        // Locked without the hardware pedometer: steps only (gyro off, no
-        // reactions, nothing wakes the screen).
-        if (int added = steps_.Feed(mag, now_ms); added > 0) {
-            if (daily_steps_ == saved_steps_) {
-                steps_dirty_since_us_ = now;
-            }
-            daily_steps_ += added;
-        }
+        // Locked without the FIFO: steps only (gyro off, no reactions,
+        // nothing wakes the screen).
+        AddSteps(steps_.Feed(mag, now_ms), now);
         return;
     }
 

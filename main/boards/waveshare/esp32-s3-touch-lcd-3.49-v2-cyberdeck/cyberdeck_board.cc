@@ -35,7 +35,7 @@
 #include "cyberdeck_power.h"
 #include "cyberdeck_settings.h"
 #include "deck_sensors.h"
-#include "esp_io_expander_tca9554.h"
+#include "tca9554_latch.h"
 #include "esp_lcd_axs15231b.h"
 #include "mcp_server.h"
 #include "online_audio.h"
@@ -60,7 +60,7 @@ private:
     Button boot_button_;
     Button pwr_button_;
     i2c_master_bus_handle_t i2c_bus_ = nullptr;
-    esp_io_expander_handle_t io_expander_ = nullptr;
+    Tca9554Latch io_expander_;
     CyberdeckDisplay* display_ = nullptr;
     i2c_master_dev_handle_t touch_dev_ = nullptr;
     lv_indev_t* touch_indev_ = nullptr;
@@ -84,26 +84,16 @@ private:
     }
 
     void InitializeTca9554() {
-        esp_err_t ret = esp_io_expander_new_i2c_tca9554(
-            i2c_bus_, ESP_IO_EXPANDER_I2C_TCA9554_ADDRESS_000, &io_expander_);
-        if (ret != ESP_OK || io_expander_ == nullptr) {
-            ESP_LOGE(TAG, "TCA9554 create returned error: %s", esp_err_to_name(ret));
-            io_expander_ = nullptr;
-            return;
+        // The first thing the board does: EXIO6 (power hold latch) output high,
+        // plus EXIO5 (LCD reset) / EXIO7 high and EXIO1 (backlight enable) low,
+        // like the stock V2 board. Tca9554Latch never resets the chip: on a warm
+        // reboot (RESET button, esp_restart()) EXIO6 is still driving high, and
+        // the stock driver's reset (direction 0xFF) released it, so RESET on
+        // battery powered the board off. Errors are logged, never fatal.
+        if (!io_expander_.Init(i2c_bus_, TCA9554_I2C_ADDR,
+                               EXIO_LCD_RESET | EXIO_PWR_HOLD | EXIO_AUX, EXIO_LCD_BL_EN)) {
+            ESP_LOGE(TAG, "TCA9554 not reachable: power latch not set");
         }
-        // Same sequence as the stock V2 board: EXIO1 (backlight enable) low,
-        // EXIO5 (LCD reset), EXIO6 (power hold latch) and EXIO7 high. EXIO6 must
-        // go high as early as possible or the board drops power on battery when
-        // PWR is released. Logged instead of aborting so a bus glitch cannot
-        // turn into a reboot loop.
-        ret = esp_io_expander_set_dir(io_expander_,
-                                      EXIO_LCD_BL_EN | EXIO_LCD_RESET | EXIO_PWR_HOLD | EXIO_AUX,
-                                      IO_EXPANDER_OUTPUT);
-        LogIfError(ret, "TCA9554 set_dir");
-        LogIfError(esp_io_expander_set_level(io_expander_, EXIO_LCD_BL_EN, 0), "EXIO1 low");
-        LogIfError(esp_io_expander_set_level(io_expander_, EXIO_LCD_RESET | EXIO_PWR_HOLD | EXIO_AUX,
-                                             1),
-                   "EXIO5/6/7 high");
     }
 
     static void LogIfError(esp_err_t err, const char* what) {
@@ -113,10 +103,10 @@ private:
     }
 
     void SetExio(uint32_t pins, uint32_t level, const char* what) {
-        if (io_expander_ == nullptr) {
+        if (!io_expander_.ok()) {
             return;
         }
-        LogIfError(esp_io_expander_set_level(io_expander_, pins, level), what);
+        LogIfError(io_expander_.Set(static_cast<uint8_t>(pins), level != 0), what);
     }
 
     void InitializeSpi() {

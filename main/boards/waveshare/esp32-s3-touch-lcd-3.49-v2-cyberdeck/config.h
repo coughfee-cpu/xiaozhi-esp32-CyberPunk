@@ -40,11 +40,14 @@
 #define PCF85063_I2C_ADDR  0x51
 #define QMI8658_I2C_ADDR   0x6B
 
-// TCA9554 pins (V2)
-#define EXIO_LCD_BL_EN  IO_EXPANDER_PIN_NUM_1
-#define EXIO_LCD_RESET  IO_EXPANDER_PIN_NUM_5
-#define EXIO_PWR_HOLD   IO_EXPANDER_PIN_NUM_6
-#define EXIO_AUX        IO_EXPANDER_PIN_NUM_7
+// TCA9554 pins (V2), as bit masks. Driven by Tca9554Latch (tca9554_latch.*),
+// which never resets the chip: EXIO6 holds the power on battery, see
+// CLAUDE.md rule 20.
+#define TCA9554_I2C_ADDR 0x20
+#define EXIO_LCD_BL_EN  (1u << 1)
+#define EXIO_LCD_RESET  (1u << 5)
+#define EXIO_PWR_HOLD   (1u << 6)
+#define EXIO_AUX        (1u << 7)
 #define EXIO_INT_GPIO   GPIO_NUM_8
 
 // ---------------------------------------------------------------- Touch I2C bus (I2C_NUM_1)
@@ -102,12 +105,13 @@
 
 // Screen lock power (see CLAUDE.md "Screen-lock power"). While locked the
 // backlight is off (the panel controller stays on, see LCD_SLEEP_ON_LOCK), LVGL
-// stops rendering and its 5 ms tick esp_timer, touch is polled at ~29 Hz for
+// stops rendering and its 5 ms tick esp_timer, touch is polled at 12.5 Hz for
 // the double-tap unlock, and the chip may enter automatic light sleep.
 #define LCD_SLEEP_ON_LOCK          0    // 1 = DISPOFF + SLPIN on lock: breaks the panel's charge
                                         // pump on wake (distorted, fading, black), keep 0
 #define LCD_SLPOUT_DELAY_MS        20   // after SLPOUT before the first frame
-#define LOCK_TOUCH_READ_MS         35   // touch polling while locked (~29 Hz)
+#define LOCK_TOUCH_READ_MS         80   // touch polling while locked (12.5 Hz): long idle gaps
+                                        // for light sleep; a touch must last >= 80 ms to be seen
 #define LOCK_DOUBLE_TAP_MS         500  // max time between the two unlock taps (release to release)
 #define LOCK_DOUBLE_TAP_PX         45   // max distance between their press points
 #define LOCK_TAP_DEBOUNCE_MS       50   // a re-press this soon after a release is the same touch

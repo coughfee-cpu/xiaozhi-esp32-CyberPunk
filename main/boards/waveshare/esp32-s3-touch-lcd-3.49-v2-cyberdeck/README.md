@@ -132,19 +132,24 @@ ES7210 reference channel. The Cyberdeck differences are:
   sleep broke it on wake), and on unlock the backlight comes on only after a fresh
   frame is drawn.
 - **Unlock** with a PWR press or a **double tap** (two quick taps, lifted within
-  0.5 s of each other and close together; neither tap presses anything
+  0.5 s of each other and close together, each held at least ~0.1 s; neither tap presses anything
   underneath). The serial log shows `Lock: first tap` / `Lock: second tap`. A single tap, picking the
   deck up, a low battery or Anya getting bored never wakes it.
-- **LOCK VOICE WAKE** (SET tab, off by default): off means the microphones and the
-  wake word stop while locked (best battery). On keeps "Hi 小雯" / "Anya" working
+- **LOCK VOICE WAKE** (SET tab, off by default): off means the microphones, the
+  wake word and the speaker codec power down right after locking (best battery). On keeps "Hi 小雯" / "Anya" working
   with the screen off (and wakes it), at the cost of the chip staying awake.
 - **Music keeps playing** while locked at full quality; only the screen and the
   visualizer are off.
-- **Steps keep counting** while locked: the motion sensor's own step counter runs
-  with the gyroscope off, and the steps (and TAMA credits) catch up every minute and
-  when you unlock. The pet keeps living on a once-a-minute tick and is saved every
+- **Steps keep counting** while locked: with the gyroscope off, the motion sensor
+  buffers its readings (62.5 a second) and the deck counts them once a second with
+  the same step filter it uses when unlocked. The pet keeps living on a once-a-minute tick and is saved every
   15 minutes (at once on power-off).
 - Shakes and lifts aren't detected while locked.
+- **RESET button:** a clean reboot, also on battery (the power-hold line is never
+  released during boot).
+- **Checking the locked current:** the serial log prints a `Locked N s:` line and the
+  list of power-management locks 3 s, 20 s and 60 s after each lock. Locked and idle,
+  nothing should hold the CPU or the audio path.
 
 ### Boot and voice sessions
 

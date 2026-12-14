@@ -154,6 +154,12 @@ public:
     // player): powers the speaker path on if needed and resets the idle
     // power-down timer, as if this service had just played a sample.
     void NotifyExternalOutput();
+    // Close the ES7210 / ES8311 now instead of after AUDIO_POWER_TIMEOUT_MS, when
+    // nothing captures (no wake word, voice processing or test) and playback is
+    // drained. Closing both codec devices disables both I2S channels, which
+    // releases the I2S driver's PM lock so the chip can light-sleep. Main task
+    // only. Returns false when something still uses the audio path.
+    bool PowerDownIdleAudio();
 
     void SetCallbacks(AudioServiceCallbacks& callbacks);
 

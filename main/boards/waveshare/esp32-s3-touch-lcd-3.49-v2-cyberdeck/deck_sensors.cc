@@ -60,16 +60,20 @@ constexpr uint8_t kCtrl3 = 0x04;
 constexpr uint8_t kCtrl7 = 0x08;
 constexpr uint8_t kCtrl8 = 0x09;
 constexpr uint8_t kCtrl9 = 0x0A;
-constexpr uint8_t kCal1L = 0x0B;      // CAL1_L .. CAL4_H: 8 consecutive registers
+constexpr uint8_t kFifoWtmTh = 0x13;
+constexpr uint8_t kFifoCtrl = 0x14;     // [3:2] size (3 = 128 samples), [1:0] mode (2 = stream)
+constexpr uint8_t kFifoSmplCntL = 0x15; // FIFO bytes = 2 * ((CNT_H[1:0] << 8) | CNT_L)
+constexpr uint8_t kFifoData = 0x17;
 constexpr uint8_t kStatusInt = 0x2D;  // bit 7: CTRL9 command done
-constexpr uint8_t kStepCntL = 0x5A;   // STEP_CNT_LOW / MID / HIGH
 constexpr uint8_t kCtrl2Normal = 0x16;    // accel +/-4 g, ~117 Hz ODR
-constexpr uint8_t kCtrl2LowPower = 0x17;  // accel +/-4 g, 62.5 Hz ODR (pedometer timing below)
+constexpr uint8_t kCtrl2LowPower = 0x17;  // accel +/-4 g, 62.5 Hz ODR (accel only)
 constexpr uint8_t kCtrl8Handshake = 0x80; // CTRL9 handshake on STATUSINT.bit7
-constexpr uint8_t kCtrl8Pedometer = 0x10;
+constexpr uint8_t kFifoStream128 = (0x03 << 2) | 0x02;
+constexpr uint8_t kFifoBypass = 0x00;
 constexpr uint8_t kCmdAck = 0x00;
-constexpr uint8_t kCmdConfigurePedometer = 0x0D;
-constexpr uint8_t kCmdResetPedometer = 0x0F;
+constexpr uint8_t kCmdResetFifo = 0x04;
+constexpr uint8_t kCmdRequestFifo = 0x05;
+constexpr int kFifoReadChunk = 240;     // bytes per I2C read
 constexpr uint8_t kTempL = 0x33;  // TEMP_L, TEMP_H, then AX_L .. GZ_H
 constexpr uint8_t kAxL = 0x35;
 constexpr uint8_t kReset = 0x60;
@@ -154,60 +158,33 @@ bool Qmi8658::Ctrl9Command(uint8_t cmd) {
     return WriteReg(qmi::kCtrl9, qmi::kCmdAck) && wait_bit7(false);
 }
 
-bool Qmi8658::WriteCal(const uint8_t (&values)[8]) {
-    // CAL1_L .. CAL3_H, then CAL4_H before CAL4_L (SensorLib's order).
-    static constexpr int kOrder[8] = {0, 1, 2, 3, 4, 5, 7, 6};
-    for (int i : kOrder) {
-        if (!WriteReg(static_cast<uint8_t>(qmi::kCal1L + i), values[i])) {
-            return false;
-        }
-    }
-    return true;
-}
-
 bool Qmi8658::EnterLowPower() {
     if (!ready_) {
         return false;
     }
-    // Pedometer timing is in samples at the accelerometer ODR (62.5 Hz here):
-    //   window 50 (0.8 s), peak-to-peak 200 mg, peak 100 mg, a step must come
-    //   within 200 samples (3.2 s) and 20 samples (0.32 s) after the last one,
-    //   4 steps in a row start a walk (as the software StepDetector does), and
-    //   the count register updates on every step.
-    constexpr uint16_t kSampleCnt = 50, kPeak2Peak = 200, kPeak = 100, kTimeUp = 200;
-    constexpr uint8_t kTimeLow = 20, kEntry = 4, kPrecision = 0, kSigCount = 1;
-    const uint8_t first[8] = {
-        kSampleCnt & 0xFF, kSampleCnt >> 8, kPeak2Peak & 0xFF, kPeak2Peak >> 8,
-        kPeak & 0xFF,      kPeak >> 8,      0x02 /* CAL4_L */, 0x01 /* CAL4_H: part 1 */};
-    const uint8_t second[8] = {
-        kTimeUp & 0xFF, kTimeUp >> 8, kTimeLow,   kEntry,
-        kPrecision,     kSigCount,    0x02 /* CAL4_L */, 0x02 /* CAL4_H: part 2 */};
-
-    // Sensors off while the engine is configured (SensorLib does the same).
+    // Sensors off while the FIFO is set up (SensorLib's order), then the
+    // accelerometer alone at 62.5 Hz: 128 samples hold ~2 s.
     bool ok = WriteReg(qmi::kCtrl7, 0x00) && WriteReg(qmi::kCtrl8, qmi::kCtrl8Handshake) &&
-              WriteReg(qmi::kCtrl2, qmi::kCtrl2LowPower) && WriteCal(first) &&
-              Ctrl9Command(qmi::kCmdConfigurePedometer) && WriteCal(second) &&
-              Ctrl9Command(qmi::kCmdConfigurePedometer);
-    // Accelerometer only (no SyncSample: the pedometer needs it off).
+              WriteReg(qmi::kCtrl2, qmi::kCtrl2LowPower) && Ctrl9Command(qmi::kCmdResetFifo) &&
+              WriteReg(qmi::kFifoWtmTh, 64) && WriteReg(qmi::kFifoCtrl, qmi::kFifoStream128);
     bool accel = WriteReg(qmi::kCtrl7, 0x01);
-    ok = ok && accel && WriteReg(qmi::kCtrl8, qmi::kCtrl8Handshake | qmi::kCtrl8Pedometer) &&
-         Ctrl9Command(qmi::kCmdResetPedometer);
-    pedometer_on_ = ok;
-    if (!ok) {
-        // Leave a working 62.5 Hz accelerometer for the software detector.
-        WriteReg(qmi::kCtrl8, qmi::kCtrl8Handshake);
-        ESP_LOGW(TAG, "QMI8658 hardware pedometer unavailable: software step polling");
+    fifo_on_ = ok && accel;
+    if (!fifo_on_) {
+        WriteReg(qmi::kFifoCtrl, qmi::kFifoBypass);
+        ESP_LOGW(TAG, "QMI8658 FIFO unavailable: 20 Hz software step polling");
     }
     gyro_ok_ = false;  // ReadMotion() reports 0 dps while the gyro is off
-    return ok;
+    return fifo_on_;
 }
 
 void Qmi8658::ExitLowPower() {
     if (!ready_) {
         return;
     }
-    pedometer_on_ = false;
+    fifo_on_ = false;
     WriteReg(qmi::kCtrl7, 0x00);
+    WriteReg(qmi::kFifoCtrl, qmi::kFifoBypass);
+    Ctrl9Command(qmi::kCmdResetFifo);
     WriteReg(qmi::kCtrl8, qmi::kCtrl8Handshake);
     WriteReg(qmi::kCtrl2, qmi::kCtrl2Normal);
     gyro_ok_ = WriteReg(qmi::kCtrl7, 0x03);
@@ -216,13 +193,58 @@ void Qmi8658::ExitLowPower() {
     }
 }
 
-bool Qmi8658::ReadStepCounter(uint32_t& steps) {
-    uint8_t raw[3];
-    if (!ready_ || !pedometer_on_ || !ReadRegs(qmi::kStepCntL, raw, sizeof(raw))) {
-        return false;
+int Qmi8658::ReadFifoMagnitudes(int32_t* mag_mg, int max) {
+    if (!ready_ || !fifo_on_ || mag_mg == nullptr || max <= 0) {
+        return -1;
     }
-    steps = (static_cast<uint32_t>(raw[2]) << 16) | (static_cast<uint32_t>(raw[1]) << 8) | raw[0];
-    return true;
+    uint8_t cnt[2];
+    if (!ReadRegs(qmi::kFifoSmplCntL, cnt, sizeof(cnt))) {
+        return -1;
+    }
+    int bytes = 2 * (((cnt[1] & 0x03) << 8) | cnt[0]);
+    int samples = bytes / 6;  // accel only: 6 bytes per sample
+    if (samples > kFifoSamples) {
+        samples = kFifoSamples;
+    }
+    if (samples > max) {
+        samples = max;
+    }
+    if (samples <= 0) {
+        return 0;
+    }
+    // Request FIFO read mode, read the payload in chunks, then write FIFO_CTRL
+    // again to leave read mode (SensorLib's sequence).
+    if (!Ctrl9Command(qmi::kCmdRequestFifo)) {
+        return -1;
+    }
+    const int total = samples * 6;
+    bool ok = true;
+    for (int off = 0; ok && off < total; off += qmi::kFifoReadChunk) {
+        int chunk = total - off < qmi::kFifoReadChunk ? total - off : qmi::kFifoReadChunk;
+        ok = ReadRegs(qmi::kFifoData, fifo_raw_ + off, static_cast<size_t>(chunk));
+    }
+    WriteReg(qmi::kFifoCtrl, qmi::kFifoStream128);
+    if (!ok) {
+        return -1;
+    }
+    for (int i = 0; i < samples; i++) {
+        const uint8_t* p = fifo_raw_ + i * 6;
+        auto s16 = [p](int k) {
+            return static_cast<int32_t>(static_cast<int16_t>((p[k + 1] << 8) | p[k]));
+        };
+        mag_mg[i] = AccelMagnitudeMg(s16(0) * 4000 / 32768, s16(2) * 4000 / 32768,
+                                     s16(4) * 4000 / 32768);
+    }
+    return samples;
+}
+
+int32_t AccelMagnitudeMg(int32_t ax_mg, int32_t ay_mg, int32_t az_mg) {
+    int64_t sq = static_cast<int64_t>(ax_mg) * ax_mg + static_cast<int64_t>(ay_mg) * ay_mg +
+                 static_cast<int64_t>(az_mg) * az_mg;
+    int32_t mag = 0;
+    while (static_cast<int64_t>(mag + 64) * (mag + 64) <= sq) mag += 64;
+    while (static_cast<int64_t>(mag + 1) * (mag + 1) <= sq) mag++;
+    return mag;
 }
 
 // ------------------------------------------------------------------ PCF85063
