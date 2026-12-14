@@ -14,6 +14,7 @@
 
 #include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
 #include <algorithm>
@@ -211,7 +212,7 @@ void Application::Run() {
             if (GetDeviceState() == kDeviceStateNotifying) {
                 StopNotification();
             }
-            SetDeviceState(kDeviceStateIdle);
+            GoIdle(("error: " + last_error_message_).c_str());
             Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "cancel",
                   Lang::Sounds::OGG_EXCLAMATION);
         }
@@ -362,7 +363,7 @@ void Application::HandleActivationDoneEvent() {
     ESP_LOGI(TAG, "Activation done");
 
     SystemInfo::PrintHeapStats();
-    SetDeviceState(kDeviceStateIdle);
+    GoIdle("activation done");
 
     has_server_time_ = ota_->HasServerTime();
 
@@ -611,7 +612,11 @@ void Application::InitializeProtocol() {
         Schedule([this]() {
             auto display = Board::GetInstance().GetDisplay();
             display->SetChatMessage("system", "");
-            SetDeviceState(kDeviceStateIdle);
+            if (TryReopenAfterEarlyClose()) {
+                return;
+            }
+            GoIdle("audio channel closed (server goodbye, UDP probe timeout or disconnect; "
+                   "see the protocol log above)");
         });
     });
 
@@ -673,10 +678,11 @@ void Application::InitializeProtocol() {
                             // (queued audio still drains) and skip the next listening turn.
                             end_after_speech_ = false;
                             ESP_LOGI(TAG, "Reply done: ending the session for local media");
+                            wake_reopen_available_ = false;
                             protocol_->CloseAudioChannel();
-                            SetDeviceState(kDeviceStateIdle);
+                            GoIdle("reply done, local media takes the speaker");
                         } else if (listening_mode_ == kListeningModeManualStop) {
-                            SetDeviceState(kDeviceStateIdle);
+                            GoIdle("reply done (manual-stop listening mode)");
                         } else {
                             SetDeviceState(kDeviceStateListening);
                         }
@@ -831,7 +837,7 @@ void Application::HandleToggleChatEvent() {
     }
 
     if (state == kDeviceStateActivating) {
-        SetDeviceState(kDeviceStateIdle);
+        GoIdle("chat requested during activation: restarting the check");
         return;
     } else if (state == kDeviceStateWifiConfiguring) {
         audio_service_.EnableAudioTesting(true);
@@ -860,6 +866,7 @@ void Application::HandleToggleChatEvent() {
     } else if (state == kDeviceStateSpeaking) {
         AbortSpeaking(kAbortReasonNone);
     } else if (state == kDeviceStateListening) {
+        wake_reopen_available_ = false;  // the user ended it: don't reopen
         protocol_->CloseAudioChannel();
     }
 }
@@ -878,7 +885,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
         if (!protocol_->OpenAudioChannel()) {
             // Return to idle so the device is not stuck in the connecting
             // state (not every failure path reports a network error)
-            SetDeviceState(kDeviceStateIdle);
+            GoIdle("audio channel failed to open");
             return;
         }
     }
@@ -895,7 +902,7 @@ void Application::HandleStartListeningEvent() {
     }
 
     if (state == kDeviceStateActivating) {
-        SetDeviceState(kDeviceStateIdle);
+        GoIdle("chat requested during activation: restarting the check");
         return;
     } else if (state == kDeviceStateWifiConfiguring) {
         audio_service_.EnableAudioTesting(true);
@@ -935,7 +942,8 @@ void Application::HandleStopListeningEvent() {
         if (protocol_) {
             protocol_->SendStopListening();
         }
-        SetDeviceState(kDeviceStateIdle);
+        wake_reopen_available_ = false;
+        GoIdle("listening stopped (StopListening)");
     }
 }
 
@@ -972,13 +980,15 @@ void Application::HandleWakeWordDetectedEvent() {
         }
     } else if (state == kDeviceStateActivating) {
         // Restart the activation check if the wake word is detected during activation
-        SetDeviceState(kDeviceStateIdle);
+        GoIdle("wake word during activation: restarting the check");
     }
 }
 
 void Application::BeginWakeWordInvoke(const std::string& wake_word) {
     // Must run in the main task with the device in idle state
     audio_service_.EncodeWakeWord();
+    wake_reopen_available_ = true;
+    wake_listen_turns_ = 0;
 
     // Always pass through the connecting state, even if the audio channel is
     // already opened. ContinueWakeWordInvoke() rejects any other state, so
@@ -1015,7 +1025,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
             // Return to idle so the device is not stuck in the connecting
             // state (not every failure path reports a network error), and
             // wake word detection is re-enabled by the idle state handler.
-            SetDeviceState(kDeviceStateIdle);
+            GoIdle("audio channel failed to open (wake word)");
             return;
         }
     }
@@ -1062,6 +1072,7 @@ void Application::HandleStateChangedEvent() {
                     "neutral");  // Then set emotion (wechat mode checks child count)
             }
             end_after_speech_ = false;
+            wake_reopen_available_ = false;
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
             break;
@@ -1071,6 +1082,8 @@ void Application::HandleStateChangedEvent() {
             display->SetChatMessage("system", "");
             break;
         case kDeviceStateListening:
+            listening_since_us_ = esp_timer_get_time();
+            wake_listen_turns_++;
             display->SetStatus(Lang::Strings::LISTENING);
             display->SetEmotion("neutral");
 
@@ -1277,7 +1290,7 @@ void Application::StopNotification() {
     board.GetDisplay()->SetChatMessage("assistant", "");
     board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
     if (GetDeviceState() == kDeviceStateNotifying) {
-        SetDeviceState(kDeviceStateIdle);
+        GoIdle("notification finished");
     }
 }
 
@@ -1324,10 +1337,11 @@ void Application::EndConversationNow() {
             AbortSpeaking(kAbortReasonNone);
             audio_service_.ResetDecoder();  // drop the rest of the reply
         }
+        wake_reopen_available_ = false;
         if (protocol_ && protocol_->IsAudioChannelOpened()) {
             protocol_->CloseAudioChannel();
         }
-        SetDeviceState(kDeviceStateIdle);
+        GoIdle("ended now for local media (EndConversationNow)");
     });
 }
 
@@ -1342,6 +1356,47 @@ void Application::AbortSpeaking(AbortReason reason) {
 void Application::SetListeningMode(ListeningMode mode) {
     listening_mode_ = mode;
     SetDeviceState(kDeviceStateListening);
+}
+
+bool Application::IsAudioChannelOpened() const {
+    return protocol_ && protocol_->IsAudioChannelOpened();
+}
+
+void Application::GoIdle(const char* reason) {
+    DeviceState state = GetDeviceState();
+    if (state != kDeviceStateIdle) {
+        ESP_LOGI(TAG, "%s -> idle: %s", DeviceStateMachine::GetStateName(state),
+                 reason != nullptr ? reason : "?");
+    }
+    SetDeviceState(kDeviceStateIdle);
+}
+
+// A wake-word session whose channel the server closes right after the
+// greeting (within kMinListeningWindowUs of entering one of the first two
+// listening turns) is reopened once and listening continues, instead of
+// dropping to idle so the user has to call again. Only from listening (a
+// close during a reply may be the server ending the conversation), not after
+// an error (that path already went idle), nor when the session was ended on
+// purpose (TALK / StopListening / local media clear wake_reopen_available_).
+bool Application::TryReopenAfterEarlyClose() {
+    constexpr int64_t kMinListeningWindowUs = 6 * 1000 * 1000;
+    if (!wake_reopen_available_ || !protocol_ || wake_listen_turns_ > 2 ||
+        GetDeviceState() != kDeviceStateListening) {
+        return false;
+    }
+    int64_t listened_us = esp_timer_get_time() - listening_since_us_;
+    if (listened_us >= kMinListeningWindowUs) {
+        return false;
+    }
+    wake_reopen_available_ = false;
+    ESP_LOGW(TAG, "Channel closed %d ms into listening turn %d: reopening to keep listening",
+             static_cast<int>(listened_us / 1000), wake_listen_turns_);
+    if (!SetDeviceState(kDeviceStateConnecting)) {
+        return false;
+    }
+    ListeningMode mode = GetDefaultListeningMode();
+    Schedule([this, mode]() { ContinueOpenAudioChannel(mode); });
+    return true;
 }
 
 ListeningMode Application::GetDefaultListeningMode() const {

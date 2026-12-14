@@ -113,6 +113,7 @@
 #define LOCK_TAP_DEBOUNCE_MS       50   // a re-press this soon after a release is the same touch
 #define LOCK_TAP_MAX_HOLD_MS       800  // longer touches are not taps
 #define LOCK_WAKE_BACKLIGHT_MS     300  // backlight fallback if no frame follows a wake
+#define LCD_BOOT_BACKLIGHT_MS      1500 // boot backlight fallback if no frame has reached the panel
 #define PM_MIN_CPU_FREQ_MHZ        40   // DFS floor (XTAL) when nothing holds a PM lock
 #define PM_MAX_CPU_FREQ_MHZ        240
 #define LOCK_TICK_MS               500  // anya_behavior loop while locked (2 Hz)

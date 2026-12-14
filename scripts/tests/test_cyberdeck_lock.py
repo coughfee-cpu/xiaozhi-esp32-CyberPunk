@@ -163,5 +163,52 @@ class LockPowerConfigTest(unittest.TestCase):
         self.assertNotIn("WakeScreen", body)
 
 
+
+class BootAndVoiceSessionTest(unittest.TestCase):
+    """Source checks for the PR #23 fixes (boot screen, cold-wake voice drop)."""
+
+    def test_boot_backlight_not_tied_to_lock_wake(self):
+        board = (BOARD / "cyberdeck_board.cc").read_text()
+        ctor = board.split("    CyberdeckBoard()", 1)[1].split("\n    }\n", 1)[0]
+        self.assertIn("StartBootBacklight()", ctor)
+        display = (BOARD / "cyberdeck_display.cc").read_text()
+        body = display.split("void CyberdeckDisplay::StartBootBacklight()", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("asleep_ = false", body)
+        self.assertIn("std::clamp<int32_t>", body)  # never 0 from a bad NVS value
+        self.assertNotIn("g_wake_level", body)
+        self.assertIn('ApplyBootBacklight("first frame")', display)
+
+    def test_lone_pwr_release_never_locks(self):
+        board = (BOARD / "cyberdeck_board.cc").read_text()
+        up = board.split("pwr_button_.OnPressUp(", 1)[1].split("        });", 1)[0]
+        self.assertIn("pwr_down_seen_", up)
+        self.assertLess(up.index("if (!matched)"), up.index("LockScreen()"))
+
+    def test_wifi_stays_awake_during_a_voice_session(self):
+        board = (BOARD / "cyberdeck_board.cc").read_text()
+        body = board.split("void SetPowerSaveLevel(PowerSaveLevel level) override {", 1)[1].split(
+            "\n    }\n", 1)[0]
+        self.assertIn("IsAudioChannelOpened()", body)
+        self.assertIn("level = PowerSaveLevel::PERFORMANCE", body)
+
+    def test_idle_transitions_are_logged_with_a_reason(self):
+        app = (ROOT / "main" / "application.cc").read_text()
+        # The only direct idle transition left is inside GoIdle() itself.
+        self.assertEqual(app.count("SetDeviceState(kDeviceStateIdle)"), 1)
+        go_idle = app.split("void Application::GoIdle(const char* reason)", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("SetDeviceState(kDeviceStateIdle)", go_idle)
+        self.assertIn("-> idle: %s", go_idle)
+
+    def test_early_close_reopen_is_bounded(self):
+        app = (ROOT / "main" / "application.cc").read_text()
+        body = app.split("bool Application::TryReopenAfterEarlyClose()", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("6 * 1000 * 1000", body)
+        self.assertIn("wake_reopen_available_ = false", body)  # once per wake word
+        self.assertIn("GetDeviceState() != kDeviceStateListening", body)
+        sm = (ROOT / "main" / "device_state_machine.cc").read_text()
+        listening = sm.split("case kDeviceStateListening:", 1)[1].split("case ", 1)[0]
+        self.assertIn("kDeviceStateConnecting", listening)
+
+
 if __name__ == "__main__":
     unittest.main()

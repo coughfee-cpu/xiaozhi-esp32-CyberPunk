@@ -55,7 +55,12 @@ public:
 
     // Thread-safe helpers (take the LVGL lock).
     void WakeScreen();
-    // PWR click: lock now (backlight + panel off, LVGL paused, light sleep
+    // Boot: the screen starts unlocked; the backlight comes on at the saved
+    // brightness (10..100 %, never 0) right after the first frame reaches the
+    // panel, or after LCD_BOOT_BACKLIGHT_MS if no frame came. Independent of
+    // the lock / wake state. Called once by the board constructor.
+    void StartBootBacklight();
+    // PWR click: lock now (backlight off, LVGL paused, light sleep
     // allowed). The saved brightness is untouched; PWR, a double tap or (with
     // LOCK VOICE WAKE on) the wake word wakes it again.
     void LockScreen();
