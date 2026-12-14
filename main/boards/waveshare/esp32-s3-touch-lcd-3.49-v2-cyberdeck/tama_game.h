@@ -64,6 +64,20 @@ public:
     // daycare_on, daycare_off, explore, lights_off, lights_on. Returns the
     // result message.
     tama::Result Care(const std::string& action);
+    // Voice control (self.tama.care): the same actions plus pet and mate, with
+    // an optional `item`: a meal / snack name for feed_*, a destination for
+    // explore, a partner for mate.
+    tama::Result Care(const std::string& action, const std::string& item);
+    // self.tama.select_egg: "neon_bio" / "chrome_core". `restart` replaces a
+    // living pet with a new egg (generation 1, credits and items reset).
+    tama::Result SelectEgg(const std::string& egg, bool restart);
+    // self.tama.shop_equip: action buy / equip / unequip; category food,
+    // snack, wear, room (guessed from the item when empty); item by name or a
+    // 1-based index.
+    tama::Result ShopEquip(const std::string& action, const std::string& category,
+                           const std::string& item, int index);
+    // self.tama.shop_equip action "list": prices and what is owned.
+    cJSON* ShopJson(const std::string& category) const;
     // Tap on the pet in the habitat: +1 happiness at most once per
     // kPetCooldownUs; taps inside the cooldown only show affection.
     tama::Result PetTap();

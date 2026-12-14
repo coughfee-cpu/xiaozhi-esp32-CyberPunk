@@ -1247,6 +1247,7 @@ idf_component_register(SRCS ${SOURCES}
                         esp_app_format
                         app_update
                         http_parser
+                        esp_http_client  # Cyberdeck streams; CONFIG_ is unset when IDF expands requirements
                         spi_flash
                         mbedtls
                         console

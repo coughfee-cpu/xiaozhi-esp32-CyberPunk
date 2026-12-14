@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -12,6 +13,7 @@
 #include <freertos/task.h>
 
 #include "id3_reader.h"
+#include "net_stream.h"
 #include "pcm_ring.h"
 
 class AudioCodec;
@@ -33,7 +35,11 @@ class AudioCodec;
 //   connecting / listening / speaking, while an offline voice clip plays, or
 //   while the TTS queue is busy.
 // - Metadata, cover art (APIC or cover.jpg), level + 8 spectrum bands for the
-//   visualizers. No lyrics and no network use: playback is SD-only.
+//   visualizers. No lyrics.
+// - Online audio (PlayStream): the same decoder reads an HTTP(S) MP3 / AAC
+//   stream from a NetStream (fetched on core 0) instead of a file. Live radio
+//   shows its ICY StreamTitle; after a voice-chat hold it skips the stale
+//   buffer so it is live again. Online lookups live in OnlineAudio.
 //
 // All public methods are non-blocking and safe to call from the LVGL task.
 class MusicPlayer {
@@ -62,6 +68,29 @@ public:
     void Pause();   // no-op unless playing
     void Resume();  // resumes, or starts the current / first track
 
+    // ---- online audio (online_audio.h resolves the URL)
+    struct StreamRequest {
+        std::string url;
+        std::string title;   // shown until ICY metadata arrives
+        std::string artist;
+        std::string album;   // station / podcast / album name
+        std::string source;  // "RADIO", "PODCAST", "ONLINE"
+        bool live = false;   // radio: no duration, no seek
+    };
+    void PlayStream(const StreamRequest& request);
+    bool streaming() const { return streaming_; }
+    bool buffering() const { return buffering_; }
+    bool stream_live() const { return stream_live_; }
+    // ICY StreamTitle of the current live stream (DJ radio commentary).
+    uint32_t stream_meta_version() const { return stream_meta_version_; }
+    // Called on the player task: NEXT / PREV while a stream plays (dir +1 / -1),
+    // and at the end of a track (true: the handler started something else).
+    void SetStreamSkipHandler(std::function<void(int dir)> handler);
+    void SetTrackEndHandler(std::function<bool(bool was_stream)> handler);
+    // Holds the next playback until a voice session has come and gone (a DJ
+    // intro), or `timeout_ms` passes without one starting.
+    void ArmVoiceGate(uint32_t timeout_ms);
+
     // For the MCP tools (call from a normal task, not LVGL: may read the card).
     struct TrackLabel {
         std::string path;
@@ -87,8 +116,11 @@ public:
         std::string title;
         std::string artist;
         std::string album;
-        int index = -1;
-        int count = 0;
+        std::string source;  // "" = microSD, else "RADIO" / "PODCAST" / "ONLINE"
+        std::string error;   // last stream error, shown on the MP3 tab
+        bool live = false;
+        int index = -1;      // SD track, -1 when none (or streaming)
+        int count = 0;       // SD tracks
     };
     // Version counters change whenever the matching data changes.
     uint32_t info_version() const { return info_version_; }
@@ -100,7 +132,7 @@ public:
 private:
     MusicPlayer() = default;
 
-    enum class Cmd : uint8_t { kPlay, kToggle, kNext, kPrev, kSeek, kRescan, kStop, kPause, kResume };
+    enum class Cmd : uint8_t { kPlay, kToggle, kNext, kPrev, kSeek, kRescan, kStop, kPause, kResume, kPlayStream };
     struct Command {
         Cmd cmd;
         int32_t arg;
@@ -111,7 +143,12 @@ private:
     void Handle(const Command& c);
     void Scan();
     bool OpenTrack(int index);
+    void OpenStream();
     void CloseTrack();
+    bool StreamGate();                          // decoder: false = wait for data
+    void PollStreamMeta();
+    void FlushLiveStream();
+    void SetStreamError(const std::string& error);
     void LoadCover(const std::string& path, const TrackMeta& meta);
     bool PumpAudio(AudioCodec* codec);  // false at end of stream
     void Output(AudioCodec* codec, const int16_t* mono, size_t samples);  // -> ring
@@ -153,6 +190,24 @@ private:
     std::atomic<uint32_t> duration_ms_{0};
     std::atomic<uint8_t> level_{0};
     std::atomic<uint8_t> bands_[kBands] = {};
+
+    // Online stream
+    std::mutex hook_mutex_;
+    std::function<void(int)> skip_handler_;
+    std::function<bool(bool)> end_handler_;
+    StreamRequest pending_stream_;  // info_mutex_
+    NetStream stream_;              // player task
+    std::atomic<bool> streaming_{false};
+    std::atomic<bool> buffering_{false};
+    std::atomic<bool> stream_live_{false};
+    std::atomic<bool> flush_live_{false};  // writer -> decoder: skip stale live audio
+    std::atomic<uint32_t> stream_meta_version_{0};
+    uint32_t stream_meta_seen_ = 0;
+    bool use_aac_ = false;
+    void* aac_ = nullptr;
+    bool duration_known_ = false;
+    std::atomic<int64_t> gate_deadline_us_{0};
+    std::atomic<bool> gate_saw_session_{false};
 
     // Player task only
     int current_ = -1;

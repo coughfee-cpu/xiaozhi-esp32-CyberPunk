@@ -1,0 +1,32 @@
+#ifndef CYBERDECK_TAMA_VOICE_H
+#define CYBERDECK_TAMA_VOICE_H
+
+#include <string>
+
+// Name matching for the self.tama.* voice tools: what the assistant says
+// ("synth noodles", "the gold crown", "akiba", "Byte Neko", "3") -> table
+// indices in tama_data.h. Pure C++ (no ESP-IDF / LVGL), host-tested by
+// scripts/tests/test_cyberdeck_tama.py.
+namespace tama_voice {
+
+// Lowercase letters / digits only ("Synth-Noodles" -> "synthnoodles");
+// non-ASCII bytes are kept.
+std::string Key(const std::string& s);
+// Index of `query` in `names` (exact key, then one key containing the other,
+// at least 3 characters), or a 1-based number ("2" -> 1); -1 if none.
+int MatchName(const std::string& query, const char* const* names, int count);
+
+int MatchFood(const std::string& query);         // kFoodTable
+int MatchSnack(const std::string& query);        // kSnackTable
+int MatchBackground(const std::string& query);   // kBackgroundNames
+int MatchDestination(const std::string& query);  // kDestinationNames
+int MatchNpc(const std::string& query);          // kNpcTable
+// "neon_bio" / "neon" / "bio" -> 0, "chrome_core" / "chrome" / "core" -> 1, else -1.
+int MatchEgg(const std::string& query);
+// "neon visor", "gold crown", "headphones", "7" (1-based index of the 30).
+// kind 0..9 (-1: none); color 0 Neon / 1 Chrome / 2 Gold, -1 when not said.
+bool MatchWear(const std::string& query, int& kind, int& color);
+
+}  // namespace tama_voice
+
+#endif  // CYBERDECK_TAMA_VOICE_H

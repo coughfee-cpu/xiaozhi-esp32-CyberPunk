@@ -32,8 +32,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   `GPIO0` `BOOT`. Both buttons use iot_button power-save mode (GPIO interrupt + light-sleep
   wakeup, no 5 ms polling timer); see rule 17.
 - **Memory:** 8 MB OPI PSRAM. Large buffers (the two 220 KB LVGL frames, cover art,
-  visualizer, MP3 I/O, the `TamaCache` SD art) and the music / decoder task stacks live in
-  PSRAM. Internal SRAM holds only the two 11 KB QSPI DMA chunk buffers for the display.
+  visualizer, MP3 I/O, the `TamaCache` SD art, the 128 KB network stream `ByteRing`) and the
+  music / decoder / `net_audio` / `online_audio` task stacks live in PSRAM. Internal SRAM
+  holds only the two 11 KB QSPI DMA chunk buffers for the display.
 
 ### 0.2 Solved gotchas — do NOT regress
 1. **No duplicate `self.screen.set_brightness`.** `McpServer::AddCommonTools()` already
@@ -118,8 +119,14 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - The music player holds while the device isn't idle, so ending the session is what
       starts the music.
 15. **TAMA pet architecture** (`tama_*`):
-    - `tama_engine.*` + `tama_data.h` + `tama_art.*` are pure C++ (no ESP-IDF / LVGL) and are
-      host-tested by `scripts/tests/test_cyberdeck_tama.py`. Keep them that way.
+    - `tama_engine.*` + `tama_data.h` + `tama_art.*` + `tama_voice.*` (voice name matching for
+      meals, snacks, wearables, rooms, places, NPCs, eggs) are pure C++ (no ESP-IDF / LVGL) and
+      are host-tested by `scripts/tests/test_cyberdeck_tama.py`. Keep them that way.
+    - Voice control (PR #24): `self.tama.care` (`action` + optional `item`: a meal / snack /
+      place / partner name), `self.tama.select_egg` (`egg`, `restart` must be true to drop a
+      living pet), `self.tama.shop_equip` (`list` / `buy` / `equip` / `unequip` on `room`,
+      `wear`, `food`, `snack`; `item` is a name or a 1-based number). They all go through
+      `TamaGame`, never the page. `get_status` adds `evolution`, `inventory`, `relationships`.
     - The simulation advances only in one-minute ticks (`TickMinute(minute_of_day)`, -1 when
       the clock is unknown); offline time is replayed from the saved RTC epoch by `CatchUpTo`
       (cap 7 days), minute by minute in order with each minute's local time of day, so bedtimes,
@@ -300,6 +307,29 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       never reopened (the server may be ending the conversation).
     - The 350 ms echo-tail guard, half-duplex mute and 24 dB mic gain are unchanged: the
       ES7210 keeps running through the greeting (realtime listening with device AEC).
+19. **Online audio and DJ mode** (PR #24; `stream_util.*`, `net_stream.*`, `online_audio.*`):
+    - Streams use the SD pipeline (decoder core 1 prio 6 → `PcmRing` → writer core 1 prio 7,
+      24 kHz, high-pass + limiter, voice-chat holds). The network is on **core 0**: the
+      `net_audio` fetch task (prio 4) fills a 128 KB PSRAM SPSC `ByteRing`, and the
+      `online_audio` lookup worker (prio 2) runs searches. Neither ever takes the LVGL lock;
+      MCP tools and UI buttons only queue work and return.
+    - Formats: MP3 and AAC / AAC+ ADTS (`esp_audio_codec`), chunked or not, `.m3u` / `.pls`,
+      redirects, ICY metadata. No HLS, MP4 / M4A, Ogg or FLAC.
+    - `stream_util.*` (URL / ICY / playlist / RSS / JSON pick / music-API URL builders, the
+      station table, `DjPrompt`) is pure C++, host-tested by `test_cyberdeck_stream.py`
+      (which also fails on any `lrclib` reference). Keep it that way.
+    - No music API is built in: the user sets it (`self.audio.set_music_api` or
+      `/sdcard/music_api.txt`), stored in `cyberdeck_cfg` as `music_api`, `music_api_t`,
+      `music_src`. The SET tab has no editor for it.
+    - DJ cues (`[DJ_START]` / `[DJ_NEXT]` / `[DJ_RADIO]`) use `WakeWordInvoke` +
+      `EndConversationAfterSpeech()`; the player waits for the reply behind a 20 s voice gate
+      (`ArmVoiceGate`). Cues are skipped with DND on, Wi-Fi off or a chat open; radio comments
+      at most every 10 min.
+    - MCP registration is split into `noinline` functions (`RegisterMusicTools`,
+      `RegisterTamaTools` / `RegisterTamaShopTools`, `RegisterAudioTools`): each big
+      `PropertyList` set needs its own frame under `-Werror=frame-larger-than=1536`.
+    - ANYA tab (same PR): the boredom bar is gone; mood is a bordered badge; the subtitle is a
+      482 × 74 `LONG_WRAP` label in a scroll container that auto-scrolls when it overflows.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -375,6 +405,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   SWRESET in the panel init, lone PWR releases ignored, Wi-Fi PS off for the whole voice
   session, idle reasons logged, one reopen when the server closes the channel early after
   the wake greeting (§0.2 rule 18). On-device check pending.
+- **ANYA layout + TAMA voice + online audio (PR #24):** mood badge, wrapping auto-scrolling
+  subtitles, full `self.tama.*` voice control (eggs, named food, shop / equip, explore, mate),
+  internet radio (curated + Radio Browser), iTunes podcasts, a user-configured music API,
+  RADIO / DJ buttons on the MP3 tab and Radio DJ Host Mode (§0.2 rule 19). On-device check
+  pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -388,6 +423,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - seeking in VBR files is approximate (byte-proportional)
   - output is mixed to mono for the single speaker
   - the wake word is off while music is audible; use TALK, or pause first
+- **Online audio:**
+  - no HLS (`.m3u8`), MP4 / M4A, Ogg or FLAC streams
+  - no music API is built in, and the SET tab can't edit it (MCP or `/sdcard/music_api.txt`)
+  - some curated station URLs may move; the Radio Browser lookup is the fallback
+  - DJ transitions need the `[DJ_*]` lines in the xiaozhi.me role prompt (§4)
 - **Voice barge-in:** half-duplex muting means you can't interrupt Anya by talking over her.
   Use TALK, or wait for the 350 ms after she stops.
 - **TAMA:**
@@ -486,6 +526,7 @@ All settings persist across reboots in NVS (`cyberdeck_cfg` namespace):
   > `## 系统触发事件反应（重要）`
   > `- 当收到 [IDLE_BORED] 时：表示你被一个人留在暗暗的屏幕里太久啦！用委屈巴巴又带点撒娇的台湾腔抱怨被冷落、好无聊（例如：“蛤～主人怎么把我丢在这里发呆这么久啦，人家快长蘑菇了欸……”），然后主动找个轻松的话题，或问问用户的电子宠物和赛博 RPG 进度。`
   > `- 当收到 [PICKED_UP] 时：表示用户把你拿起来啦！开心地惊呼一声（例如：“哇！Coughfee 你终于回来找我玩了吗～”），表现出超级期待和粘人的开心情绪。`
+  > `- 当收到 [DJ_START]、[DJ_NEXT] 或 [DJ_RADIO] 时：你正在主持深夜赛博电台节目！用台湾腔的深夜电台 DJ 口吻，说 1–2 句简短的开场或过场（可提到时间、电量、步数或一个音乐小知识，[DJ_NEXT] 要报出下一首歌名），说完就停，不要提问，让音乐接着播。`
   >
   > `## 语言风格`
   > `参考表达：“哈哈～我跟你说欸……”“真的假的啦？”“蛤，怎么会这样喔？”“好啦，先不要难过喔。”“主人今天有没有帮我准备数据零食呀？”`

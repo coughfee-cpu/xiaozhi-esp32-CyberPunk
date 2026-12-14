@@ -373,5 +373,64 @@ class TamaAssetsScriptTest(unittest.TestCase):
                 off += 400
 
 
+VOICE_TEST = textwrap.dedent(
+    r"""
+    #include <cassert>
+    #include <cstdio>
+    #include "tama_voice.h"
+    using namespace tama_voice;
+
+    int main() {
+        assert(MatchFood("Synth Noodles") == 1);
+        assert(MatchFood("cyber-ration") == 0);
+        assert(MatchFood("wagyu") == 9);
+        assert(MatchFood("katsu don") == 5);
+        assert(MatchFood("3") == 2);
+        assert(MatchFood("pizza") == -1);
+        assert(MatchSnack("Neon-Boba") == 0);
+        assert(MatchSnack("yuzu fizz") == 9);
+        assert(MatchSnack("mochi") == 4);
+        assert(MatchBackground("server garden") == 8);
+        assert(MatchBackground("Neon Loft") == 0);
+        assert(MatchDestination("akiba") == 1);
+        assert(MatchDestination("the undercity sewer") == 4);
+        assert(MatchNpc("Byte Neko") == 0);
+        assert(MatchNpc("slime king") == 9);
+        assert(MatchNpc("solar kitsune") == 11);
+        assert(MatchEgg("neon_bio") == 0 && MatchEgg("Chrome Core-Egg") == 1);
+        assert(MatchEgg("bio egg") == 0 && MatchEgg("core") == 1 && MatchEgg("pizza") == -1);
+        int k, c;
+        assert(MatchWear("neon visor", k, c) && k == 0 && c == 0);
+        assert(MatchWear("Gold Crown", k, c) && k == 6 && c == 2);
+        assert(MatchWear("chrome cyber ears", k, c) && k == 1 && c == 1);
+        assert(MatchWear("headphones", k, c) && k == 7 && c == -1);
+        assert(MatchWear("the holo badge", k, c) && k == 5 && c == -1);
+        assert(MatchWear("7", k, c) && k == 2 && c == 0);
+        assert(!MatchWear("sword", k, c));
+        std::puts("tama voice ok");
+        return 0;
+    }
+    """
+)
+
+
+class TamaVoiceTest(unittest.TestCase):
+    def test_name_matching(self):
+        compiler = shlex.split(os.environ.get("CXX", "c++"))
+        if not compiler or shutil.which(compiler[0]) is None:
+            raise unittest.SkipTest("requires a host C++17 compiler")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "v.cc"
+            src.write_text(VOICE_TEST)
+            exe = Path(tmp) / "v"
+            subprocess.run(
+                compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
+                            str(BOARD / "tama_voice.cc"), "-o", str(exe)],
+                check=True,
+            )
+            out = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+            self.assertIn("tama voice ok", out.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

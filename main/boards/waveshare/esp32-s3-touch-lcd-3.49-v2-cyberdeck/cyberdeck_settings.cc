@@ -20,6 +20,9 @@ constexpr const char* kKeyMp3Repeat = "mp3_repeat";
 constexpr const char* kKeyMp3Viz = "mp3_viz";
 constexpr const char* kKeyAffection = "affection";
 constexpr const char* kKeyLockVoice = "lock_voice";
+constexpr const char* kKeyMusicApi = "music_api";
+constexpr const char* kKeyMusicApiType = "music_api_t";
+constexpr const char* kKeyMusicSource = "music_src";
 
 int32_t NormalizeTimeout(int32_t seconds) {
     for (int32_t choice : CyberdeckSettings::kTimeoutChoices) {
@@ -43,6 +46,9 @@ void CyberdeckSettings::Load() {
     cfg_.mp3_repeat = std::clamp<int32_t>(settings.GetInt(kKeyMp3Repeat, 0), 0, 2);
     cfg_.mp3_viz = std::clamp<int32_t>(settings.GetInt(kKeyMp3Viz, 0), 0, 2);
     cfg_.lock_voice_wake = settings.GetBool(kKeyLockVoice, false);
+    cfg_.music_api_url = settings.GetString(kKeyMusicApi, "");
+    cfg_.music_api_type = settings.GetString(kKeyMusicApiType, "auto");
+    cfg_.music_source = settings.GetString(kKeyMusicSource, "netease");
 }
 
 CyberdeckConfig CyberdeckSettings::Get() {
@@ -104,6 +110,15 @@ void CyberdeckSettings::SetLockVoiceWake(bool enabled) {
     MarkDirtyLocked(kDirtyLockVoice);
 }
 
+void CyberdeckSettings::SetMusicApi(const std::string& url, const std::string& type,
+                                    const std::string& source) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cfg_.music_api_url = url;
+    cfg_.music_api_type = type.empty() ? "auto" : type;
+    cfg_.music_source = source.empty() ? "netease" : source;
+    MarkDirtyLocked(kDirtyMusicApi);
+}
+
 void CyberdeckSettings::SetAffection(int32_t value) {
     std::lock_guard<std::mutex> lock(mutex_);
     affection_ = std::clamp<int32_t>(value, 0, 100);
@@ -154,5 +169,10 @@ void CyberdeckSettings::FlushNow() {
     if (dirty_ & kDirtyMp3Viz) settings.SetInt(kKeyMp3Viz, cfg_.mp3_viz);
     if (dirty_ & kDirtyAffection) settings.SetInt(kKeyAffection, affection_);
     if (dirty_ & kDirtyLockVoice) settings.SetBool(kKeyLockVoice, cfg_.lock_voice_wake);
+    if (dirty_ & kDirtyMusicApi) {
+        settings.SetString(kKeyMusicApi, cfg_.music_api_url);
+        settings.SetString(kKeyMusicApiType, cfg_.music_api_type);
+        settings.SetString(kKeyMusicSource, cfg_.music_source);
+    }
     dirty_ = 0;
 }

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 
+#include <esp_aac_dec.h>
 #include <esp_ae_rate_cvt.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -37,6 +38,9 @@ constexpr size_t kWriteChunk = 1024;        // ~43 ms at 24 kHz per write (I2S D
 constexpr size_t kMaxTracks = 256;
 constexpr size_t kMaxCoverBytes = 2 * 1024 * 1024;
 constexpr int kMaxDecodeErrors = 4000;      // consecutive bad bytes/frames before skipping
+constexpr size_t kStreamPrebuffer = 24 * 1024;      // compressed bytes before (re)starting a stream
+constexpr size_t kLivePrebuffer = 16 * 1024;        // live radio: start sooner
+constexpr int64_t kLiveStaleAfterUs = 3000000;      // a hold longer than this makes live audio stale
 const float kBandHz[MusicPlayer::kBands] = {60, 150, 400, 1000, 2500, 5000, 8000, 11000};
 
 // pdMS_TO_TICKS() rounds down: at the default 100 Hz tick, anything under
@@ -201,6 +205,29 @@ void MusicPlayer::Stop() { Send(Cmd::kStop); }
 void MusicPlayer::Pause() { Send(Cmd::kPause); }
 void MusicPlayer::Resume() { Send(Cmd::kResume); }
 
+void MusicPlayer::PlayStream(const StreamRequest& request) {
+    {
+        std::lock_guard<std::mutex> lock(info_mutex_);
+        pending_stream_ = request;
+    }
+    Send(Cmd::kPlayStream);
+}
+
+void MusicPlayer::SetStreamSkipHandler(std::function<void(int dir)> handler) {
+    std::lock_guard<std::mutex> lock(hook_mutex_);
+    skip_handler_ = std::move(handler);
+}
+
+void MusicPlayer::SetTrackEndHandler(std::function<bool(bool was_stream)> handler) {
+    std::lock_guard<std::mutex> lock(hook_mutex_);
+    end_handler_ = std::move(handler);
+}
+
+void MusicPlayer::ArmVoiceGate(uint32_t timeout_ms) {
+    gate_saw_session_ = false;
+    gate_deadline_us_ = esp_timer_get_time() + static_cast<int64_t>(timeout_ms) * 1000;
+}
+
 std::vector<std::string> MusicPlayer::GetTrackPaths() {
     std::lock_guard<std::mutex> lock(info_mutex_);
     return tracks_;
@@ -280,7 +307,8 @@ void MusicPlayer::PlayerTask() {
     Scan();
     Command c = {};
     while (true) {
-        if (file_ == nullptr || state_ != State::kPlaying) {
+        const bool have_source = file_ != nullptr || streaming_;
+        if (!have_source || state_ != State::kPlaying) {
             // Stopped or paused: the ring keeps its audio for an instant resume.
             if (xQueueReceive(queue_, &c, portMAX_DELAY) == pdTRUE) {
                 Handle(c);
@@ -290,7 +318,7 @@ void MusicPlayer::PlayerTask() {
         while (xQueueReceive(queue_, &c, 0) == pdTRUE) {
             Handle(c);
         }
-        if (file_ == nullptr || state_ != State::kPlaying) {
+        if ((file_ == nullptr && !streaming_) || state_ != State::kPlaying) {
             continue;
         }
         if (draining_) {
@@ -311,6 +339,9 @@ void MusicPlayer::PlayerTask() {
             }
             continue;
         }
+        if (streaming_ && !StreamGate()) {
+            continue;  // buffering: StreamGate waited for data or a command
+        }
         auto codec = Board::GetInstance().GetAudioCodec();
         if (codec == nullptr) {
             WaitForCommand(100);
@@ -320,6 +351,103 @@ void MusicPlayer::PlayerTask() {
             draining_ = true;
         }
     }
+}
+
+// Decoder, while a stream plays: buffering, live refresh after a hold, ICY
+// titles and errors. False: nothing to decode yet (already waited).
+bool MusicPlayer::StreamGate() {
+    if (flush_live_.exchange(false) && stream_live_) {
+        FlushLiveStream();
+    }
+    PollStreamMeta();
+    if (stream_.failed() && stream_.available() == 0 && in_len_ - in_pos_ < 64) {
+        SetStreamError(stream_.error());
+        draining_ = true;  // ends like a track: the end handler may play something else
+        return false;
+    }
+    if (buffering_) {
+        const size_t need = stream_live_ ? kLivePrebuffer : kStreamPrebuffer;
+        if (!stream_.finished() && (!stream_.ready() || stream_.available() < need)) {
+            WaitForCommand(50);
+            return false;
+        }
+        if (!stream_.ready()) {
+            SetStreamError(stream_.error().empty() ? "stream ended" : stream_.error());
+            draining_ = true;
+            return false;
+        }
+        if (buffering_) {
+            ESP_LOGI(TAG, "Stream buffered (%u bytes, %s)", static_cast<unsigned>(stream_.available()),
+                     stream_util::FormatName(stream_.format()));
+        }
+        buffering_ = false;
+        const bool aac = stream_.format() == stream_util::Format::kAac;
+        if (aac != use_aac_ || (aac ? aac_ == nullptr : mp3_ == nullptr)) {
+            use_aac_ = aac;
+        }
+        void*& dec = use_aac_ ? aac_ : mp3_;
+        if (dec == nullptr) {
+            esp_audio_err_t err;
+            if (use_aac_) {
+                esp_aac_dec_cfg_t cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
+                cfg.aac_plus_enable = true;  // HE-AAC ("aacp") radio
+                err = esp_aac_dec_open(&cfg, sizeof(cfg), &dec);
+            } else {
+                err = esp_mp3_dec_open(nullptr, 0, &dec);
+            }
+            if (err != ESP_AUDIO_ERR_OK) {
+                dec = nullptr;
+                SetStreamError(use_aac_ ? "AAC decoder open failed" : "MP3 decoder open failed");
+                draining_ = true;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void MusicPlayer::PollStreamMeta() {
+    uint32_t v = stream_.meta_version();
+    if (v == stream_meta_seen_) {
+        return;
+    }
+    stream_meta_seen_ = v;
+    std::string meta = stream_.meta_title();
+    if (meta.empty()) {
+        return;
+    }
+    std::string artist, title;
+    stream_util::SplitArtistTitle(meta, artist, title);
+    {
+        std::lock_guard<std::mutex> lock(info_mutex_);
+        info_.title = title;
+        info_.artist = artist;
+    }
+    stream_meta_version_++;
+    BumpInfo();
+}
+
+// Live radio after a long hold / pause: drop the stale audio and re-buffer.
+void MusicPlayer::FlushLiveStream() {
+    ESP_LOGI(TAG, "Live stream: skipping stale audio");
+    stream_.DropBuffered();
+    ring_.Clear();
+    in_len_ = in_pos_ = 0;
+    if (use_aac_ && aac_ != nullptr) {
+        esp_aac_dec_reset(aac_);
+    } else if (mp3_ != nullptr) {
+        esp_mp3_dec_reset(mp3_);
+    }
+    buffering_ = true;
+}
+
+void MusicPlayer::SetStreamError(const std::string& error) {
+    ESP_LOGW(TAG, "Stream: %s", error.c_str());
+    {
+        std::lock_guard<std::mutex> lock(info_mutex_);
+        info_.error = error.empty() ? "stream error" : error;
+    }
+    BumpInfo();
 }
 
 // Writer: ring -> codec. Highest music priority; owns hold/resume, the level
@@ -335,6 +463,7 @@ void MusicPlayer::WriterTask() {
     // every few seconds: longer than the 60 ms DMA, i.e. audible dropouts).
     int64_t stream_start_us = 0;
     int64_t written_us = 0;
+    int64_t hold_since_us = 0;
     while (true) {
         const bool playing = state_ == State::kPlaying;
         const bool hold = playing && ShouldHold();
@@ -348,6 +477,14 @@ void MusicPlayer::WriterTask() {
         if (hold != was_held) {
             ESP_LOGI(TAG, "%s", hold ? "Holding playback for voice / TTS" : "Resuming playback");
             was_held = hold;
+            if (hold) {
+                hold_since_us = esp_timer_get_time();
+            } else if (stream_live_ && esp_timer_get_time() - hold_since_us > kLiveStaleAfterUs) {
+                flush_live_ = true;  // the decoder skips what queued up meanwhile
+                if (TaskHandle_t dec = decoder_task_.load(); dec != nullptr) {
+                    xTaskNotifyGive(dec);
+                }
+            }
         }
         held_ = hold;
         if (!playing || hold) {
@@ -451,7 +588,23 @@ void MusicPlayer::SuppressWakeWord(bool suppress) {
 
 bool MusicPlayer::ShouldHold() {
     auto& app = Application::GetInstance();
-    switch (app.GetDeviceState()) {
+    const DeviceState device_state = app.GetDeviceState();
+    if (int64_t gate = gate_deadline_us_; gate != 0) {
+        // DJ intro: wait for the voice session to start and finish.
+        const bool session = device_state == kDeviceStateConnecting ||
+                             device_state == kDeviceStateListening ||
+                             device_state == kDeviceStateSpeaking;
+        if (session) {
+            gate_saw_session_ = true;
+            return true;
+        }
+        if (gate_saw_session_ || esp_timer_get_time() > gate) {
+            gate_deadline_us_ = 0;
+        } else {
+            return true;
+        }
+    }
+    switch (device_state) {
         case kDeviceStateConnecting:
         case kDeviceStateListening:
         case kDeviceStateSpeaking:
@@ -483,14 +636,33 @@ void MusicPlayer::Handle(const Command& c) {
         CloseTrack();
         state_ = State::kStopped;
     };
+    auto skip_stream = [&](int dir) {
+        std::function<void(int)> handler;
+        {
+            std::lock_guard<std::mutex> lock(hook_mutex_);
+            handler = skip_handler_;
+        }
+        if (handler) {
+            handler(dir);  // posts a job to OnlineAudio; never blocks here
+        }
+    };
     switch (c.cmd) {
         case Cmd::kPlay:
             if (count > 0) {
                 open_from(std::clamp<int>(c.arg, 0, count - 1), 1);
             }
             break;
+        case Cmd::kPlayStream:
+            OpenStream();
+            break;
         case Cmd::kToggle:
-            if (file_ == nullptr) {
+            if (streaming_) {
+                const bool resume = state_ != State::kPlaying;
+                state_ = resume ? State::kPlaying : State::kPaused;
+                if (resume && stream_live_) {
+                    FlushLiveStream();
+                }
+            } else if (file_ == nullptr) {
                 if (count > 0) {
                     open_from(current_ >= 0 ? current_ : 0, 1);
                 }
@@ -499,33 +671,46 @@ void MusicPlayer::Handle(const Command& c) {
             }
             break;
         case Cmd::kNext:
-            if (count > 0) {
+            if (streaming_) {
+                skip_stream(1);
+            } else if (count > 0) {
                 open_from(current_ + 1, 1);
             }
             break;
         case Cmd::kPrev:
-            if (file_ != nullptr && elapsed_ms_ > 3000) {
+            if (streaming_) {
+                skip_stream(-1);
+            } else if (file_ != nullptr && elapsed_ms_ > 3000) {
                 SeekTo(0);
             } else if (count > 0) {
                 open_from(current_ - 1, -1);
             }
             break;
         case Cmd::kSeek:
-            if (file_ != nullptr && duration_ms_ > 0) {
+            if (!streaming_ && file_ != nullptr && duration_ms_ > 0) {
                 SeekTo(static_cast<uint32_t>(static_cast<uint64_t>(duration_ms_) * c.arg / 1000));
             }
             break;
         case Cmd::kRescan:
-            CloseTrack();
+            if (!streaming_) {
+                CloseTrack();
+            }
             Scan();
             break;
         case Cmd::kPause:
-            if (file_ != nullptr && state_ == State::kPlaying) {
+            if ((file_ != nullptr || streaming_) && state_ == State::kPlaying) {
                 state_ = State::kPaused;
             }
             break;
         case Cmd::kResume:
-            if (file_ == nullptr) {
+            if (streaming_) {
+                if (state_ == State::kPaused) {
+                    state_ = State::kPlaying;
+                    if (stream_live_) {
+                        FlushLiveStream();
+                    }
+                }
+            } else if (file_ == nullptr) {
                 if (count > 0) {
                     open_from(current_ >= 0 ? current_ : 0, 1);
                 }
@@ -543,7 +728,9 @@ void MusicPlayer::Handle(const Command& c) {
 }
 
 void MusicPlayer::Scan() {
-    state_ = State::kScanning;
+    if (!streaming_) {
+        state_ = State::kScanning;
+    }
     BumpInfo();
     auto& sd = SdVoice::GetInstance();
     if (!sd.mounted()) {
@@ -560,13 +747,20 @@ void MusicPlayer::Scan() {
     }
     ESP_LOGI(TAG, "Scan: %u track(s)%s", static_cast<unsigned>(found.size()),
              sd.mounted() ? "" : " (no SD card)");
+    const bool keep_stream = streaming_;  // a rescan never interrupts online audio
     {
         std::lock_guard<std::mutex> lock(info_mutex_);
         tracks_ = std::move(found);
-        info_ = Info();
+        if (!keep_stream) {
+            info_ = Info();
+        }
         info_.count = static_cast<int>(tracks_.size());
     }
     current_ = -1;
+    if (keep_stream) {
+        BumpInfo();
+        return;
+    }
     elapsed_ms_ = 0;
     duration_ms_ = 0;
     {
@@ -585,11 +779,73 @@ void MusicPlayer::CloseTrack() {
         fclose(file_);
         file_ = nullptr;
     }
+    use_aac_ = false;
+    if (streaming_) {
+        stream_.Stop();
+        streaming_ = false;
+        buffering_ = false;
+        stream_live_ = false;
+        std::lock_guard<std::mutex> lock(info_mutex_);
+        info_.source.clear();
+        info_.live = false;
+    }
     in_len_ = in_pos_ = 0;
     eof_ = false;
     draining_ = false;
     ring_.Clear();
     level_ = 0;
+}
+
+void MusicPlayer::OpenStream() {
+    StreamRequest req;
+    {
+        std::lock_guard<std::mutex> lock(info_mutex_);
+        req = pending_stream_;
+    }
+    CloseTrack();
+    if (req.url.empty()) {
+        return;
+    }
+    meta_ = TrackMeta();
+    src_rate_ = 0;
+    base_ms_ = 0;
+    frames_played_ = 0;
+    decode_errors_ = 0;
+    elapsed_ms_ = 0;
+    decoded_ms_ = 0;
+    duration_ms_ = 0;
+    duration_known_ = false;
+    use_aac_ = false;
+    stream_meta_seen_ = 0;
+    if (!stream_.Start(req.url, req.live)) {
+        SetStreamError("could not start the stream");
+        state_ = State::kStopped;
+        return;
+    }
+    streaming_ = true;
+    stream_live_ = req.live;
+    buffering_ = true;
+    flush_live_ = false;
+    {
+        std::lock_guard<std::mutex> lock(info_mutex_);
+        info_.title = req.title;
+        info_.artist = req.artist;
+        info_.album = req.album;
+        info_.source = req.source.empty() ? "ONLINE" : req.source;
+        info_.live = req.live;
+        info_.error.clear();
+        info_.index = -1;
+    }
+    {
+        std::lock_guard<std::mutex> lock(cover_mutex_);
+        has_cover_ = false;
+        cover_dir_cache_.clear();
+    }
+    cover_version_++;
+    generation_++;
+    BumpInfo();
+    ESP_LOGI(TAG, "Stream %s: %s - %s", req.source.c_str(), req.artist.c_str(), req.title.c_str());
+    state_ = State::kPlaying;
 }
 
 bool MusicPlayer::OpenTrack(int index) {
@@ -654,6 +910,7 @@ bool MusicPlayer::OpenTrack(int index) {
         info_.title = title;
         info_.artist = artist;
         info_.album = meta.album;
+        info_.error.clear();
         info_.index = index;
         info_.count = count;
     }
@@ -748,7 +1005,8 @@ bool MusicPlayer::PumpAudio(AudioCodec* codec) {
         return true;
     }
 
-    // MP3: keep the input buffer topped up.
+    // MP3 / AAC: keep the input buffer topped up (file or stream).
+    bool starving = false;
     if (!eof_ && in_len_ - in_pos_ < kRefillBelow) {
         if (in_pos_ > 0) {
             memmove(in_buf_, in_buf_ + in_pos_, in_len_ - in_pos_);
@@ -756,17 +1014,36 @@ bool MusicPlayer::PumpAudio(AudioCodec* codec) {
             in_pos_ = 0;
         }
         size_t room = kInBufSize - in_len_;
-        size_t left = meta_.audio_end > file_pos_ ? meta_.audio_end - file_pos_ : 0;
-        size_t want = std::min({room, left, kReadChunk});
-        size_t got = want > 0 ? fread(in_buf_ + in_len_, 1, want, file_) : 0;
-        in_len_ += got;
-        file_pos_ += got;
-        if (got == 0) {
-            eof_ = true;
+        size_t got = 0;
+        if (streaming_) {
+            got = stream_.Read(in_buf_ + in_len_, std::min(room, kReadChunk));
+            if (got == 0) {
+                if (stream_.finished()) {
+                    eof_ = true;
+                } else {
+                    starving = true;  // the network is behind
+                }
+            }
+        } else {
+            size_t left = meta_.audio_end > file_pos_ ? meta_.audio_end - file_pos_ : 0;
+            size_t want = std::min({room, left, kReadChunk});
+            got = want > 0 ? fread(in_buf_ + in_len_, 1, want, file_) : 0;
+            file_pos_ += got;
+            if (got == 0) {
+                eof_ = true;
+            }
         }
+        in_len_ += got;
     }
     if (in_pos_ >= in_len_) {
+        if (starving) {
+            buffering_ = true;  // underrun: re-buffer before decoding again
+        }
         return !eof_;
+    }
+    void* dec = use_aac_ ? aac_ : mp3_;
+    if (dec == nullptr) {
+        return false;
     }
 
     esp_audio_dec_in_raw_t raw = {};
@@ -777,7 +1054,8 @@ bool MusicPlayer::PumpAudio(AudioCodec* codec) {
     frame.buffer = pcm_buf_;
     frame.len = pcm_cap_;
     esp_audio_dec_info_t info = {};
-    esp_audio_err_t ret = esp_mp3_dec_decode(mp3_, &raw, &frame, &info);
+    esp_audio_err_t ret = use_aac_ ? esp_aac_dec_decode(dec, &raw, &frame, &info)
+                                   : esp_mp3_dec_decode(dec, &raw, &frame, &info);
     if (ret == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH && frame.needed_size > pcm_cap_) {
         auto* bigger = static_cast<uint8_t*>(heap_caps_malloc(frame.needed_size, MALLOC_CAP_SPIRAM));
         if (bigger == nullptr) {
@@ -792,6 +1070,14 @@ bool MusicPlayer::PumpAudio(AudioCodec* codec) {
 
     if (ret == ESP_AUDIO_ERR_OK && frame.decoded_size > 0) {
         decode_errors_ = 0;
+        if (streaming_ && !stream_live_ && !duration_known_ && info.bitrate > 0) {
+            // Finite stream: duration from the size and the first frame's bitrate.
+            duration_known_ = true;
+            int64_t len = stream_.content_length();
+            if (len > 0) {
+                duration_ms_ = static_cast<uint32_t>(len * 8000 / info.bitrate);
+            }
+        }
         const int ch = std::max<int>(info.channel, 1);
         if (info.sample_rate > 0 && info.sample_rate != src_rate_) {
             // Rate changed mid-stream (or the probe was off): keep the clock right.
@@ -815,6 +1101,12 @@ bool MusicPlayer::PumpAudio(AudioCodec* codec) {
         // Not enough data for a frame, or garbage the decoder will not skip.
         if (eof_) {
             return false;  // trailing bytes
+        }
+        if (streaming_ && in_len_ - in_pos_ < kRefillBelow) {
+            if (stream_.available() == 0) {
+                buffering_ = !stream_.finished();  // wait for the network, not an error
+            }
+            return true;
         }
         if (in_len_ - in_pos_ >= kRefillBelow) {
             in_pos_++;  // buffer holds plenty: this byte is junk
@@ -943,7 +1235,7 @@ void MusicPlayer::Analyze(const int16_t* mono, size_t samples, int rate) {
 }
 
 void MusicPlayer::SeekTo(uint32_t ms) {
-    if (file_ == nullptr) {
+    if (file_ == nullptr || streaming_) {
         return;
     }
     if (duration_ms_ > 0) {
@@ -977,6 +1269,26 @@ void MusicPlayer::SeekTo(uint32_t ms) {
 }
 
 void MusicPlayer::OnTrackEnd() {
+    std::function<bool(bool)> handler;
+    {
+        std::lock_guard<std::mutex> lock(hook_mutex_);
+        handler = end_handler_;
+    }
+    const bool was_stream = streaming_;
+    if (handler && handler(was_stream)) {
+        // DJ mode / the online queue queued what plays next (a command, or an
+        // online lookup that ends in PlayStream / Stop). Drop the old source.
+        CloseTrack();
+        BumpInfo();
+        return;
+    }
+    if (was_stream) {
+        CloseTrack();
+        elapsed_ms_ = 0;
+        state_ = State::kStopped;
+        BumpInfo();
+        return;
+    }
     int count;
     {
         std::lock_guard<std::mutex> lock(info_mutex_);

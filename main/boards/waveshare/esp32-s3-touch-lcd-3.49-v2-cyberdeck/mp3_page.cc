@@ -10,6 +10,8 @@
 #include "cyberdeck_settings.h"
 #include "application.h"
 #include "music_player.h"
+#include "online_audio.h"
+#include "stream_util.h"
 
 namespace {
 
@@ -25,7 +27,9 @@ constexpr uint32_t kGreen = 0x39FF14;
 constexpr int kVizX = 436;
 constexpr int kVizY = 4;
 
-enum ButtonId : intptr_t { kBtnPrev = 0, kBtnPlay, kBtnNext, kBtnRepeat, kBtnViz, kBtnRescan };
+enum ButtonId : intptr_t {
+    kBtnPrev = 0, kBtnPlay, kBtnNext, kBtnRepeat, kBtnViz, kBtnRescan, kBtnRadio, kBtnDj, kBtnRadioClose
+};
 
 const char* const kRepeatNames[3] = {"RPT OFF", "RPT ALL", "RPT ONE"};
 
@@ -178,8 +182,9 @@ void Mp3Page::Build(lv_obj_t* page) {
         lv_obj_center(viz_img_);
         lv_obj_remove_flag(viz_img_, LV_OBJ_FLAG_CLICKABLE);
     }
-    viz_btn_ = Button(page, "VIZ", 436, 108, 98, 40, kMagenta, kBtnViz, OnButton, this);
-    Button(page, "RESCAN", 538, 108, 98, 40, kDim, kBtnRescan, OnButton, this);
+    viz_btn_ = Button(page, "DRIVE", 434, 106, 76, 44, kMagenta, kBtnViz, OnButton, this);
+    radio_btn_ = Button(page, "RADIO", 514, 106, 62, 44, kCyan, kBtnRadio, OnButton, this);
+    dj_btn_ = Button(page, "DJ", 580, 106, 56, 44, kYellow, kBtnDj, OnButton, this);
 
     // "No SD / no music" overlay over the info + transport area.
     empty_panel_ = lv_obj_create(page);
@@ -197,10 +202,85 @@ void Mp3Page::Build(lv_obj_t* page) {
     lv_obj_set_style_text_align(empty_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(empty_label_, lv_color_hex(kMagenta), 0);
     lv_label_set_text(empty_label_, "NO SD / ADD .MP3 TO /MUSIC");
-    lv_obj_center(empty_label_);
+    lv_obj_align(empty_label_, LV_ALIGN_TOP_MID, 0, 14);
+    Button(empty_panel_, "RESCAN", 112, 96, 96, 44, kCyan, kBtnRescan, OnButton, this);
     lv_obj_add_flag(empty_panel_, LV_OBJ_FLAG_HIDDEN);
 
+    BuildRadioPanel(page);
     RefreshButtons();
+}
+
+void Mp3Page::BuildRadioPanel(lv_obj_t* page) {
+    // Covers the info + visualizer area; the transport row stays usable.
+    radio_panel_ = lv_obj_create(page);
+    lv_obj_set_pos(radio_panel_, 112, 0);
+    lv_obj_set_size(radio_panel_, 526, 104);
+    lv_obj_set_style_radius(radio_panel_, 3, 0);
+    lv_obj_set_style_pad_all(radio_panel_, 0, 0);
+    lv_obj_set_style_bg_color(radio_panel_, lv_color_hex(kBg), 0);
+    lv_obj_set_style_bg_opa(radio_panel_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(radio_panel_, lv_color_hex(kCyan), 0);
+    lv_obj_set_style_border_width(radio_panel_, 1, 0);
+    lv_obj_set_style_shadow_width(radio_panel_, 0, 0);
+    NoScroll(radio_panel_);
+
+    lv_obj_t* head = Label(radio_panel_, "// RADIO  tap a station  (or ask Anya)", kCyan, 6, 4, 380,
+                           LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_color(head, lv_color_hex(kCyan), 0);
+    Button(radio_panel_, "CLOSE", 446, 2, 74, 30, kMagenta, kBtnRadioClose, OnButton, this);
+
+    // The station list: plain opaque rows (rule 16) that hand drags to the list.
+    lv_obj_t* list = lv_obj_create(radio_panel_);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, 2, 34);
+    lv_obj_set_size(list, 520, 68);
+    lv_obj_set_style_bg_color(list, lv_color_hex(kBg), 0);
+    lv_obj_set_style_bg_opa(list, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_row(list, 2, 0);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_column(list, 2, 0);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    lv_obj_remove_flag(list, LV_OBJ_FLAG_SCROLL_ELASTIC);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_ACTIVE);
+    for (int i = 0; i < stream_util::kStationCount; i++) {
+        const auto& st = stream_util::kStations[i];
+        lv_obj_t* row = lv_obj_create(list);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_size(row, 258, 44);
+        lv_obj_set_style_bg_color(row, lv_color_hex(kPanel), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(0x1C2340), 0);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(kCyan), LV_STATE_PRESSED);
+        lv_obj_set_style_radius(row, 3, 0);
+        lv_obj_set_style_anim_duration(row, 0, 0);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_SCROLL_CHAIN);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_set_user_data(row, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+        lv_obj_add_event_cb(row, OnStation, LV_EVENT_CLICKED, this);
+        lv_obj_t* name = Label(row, st.name, kText, 6, 4, 246, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_color(name, lv_color_hex(kText), LV_STATE_PRESSED);
+        char sub[64];
+        snprintf(sub, sizeof(sub), "%s // %s", st.region, st.genre);
+        Label(row, sub, kDim, 6, 24, 246, LV_LABEL_LONG_DOT);
+    }
+    lv_obj_add_flag(radio_panel_, LV_OBJ_FLAG_HIDDEN);
+}
+
+void Mp3Page::ShowRadio(bool show) {
+    if (radio_panel_ == nullptr) {
+        return;
+    }
+    if (show) {
+        lv_obj_remove_flag(radio_panel_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(radio_panel_);
+    } else {
+        lv_obj_add_flag(radio_panel_, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 // ============================================================== refresh
@@ -244,6 +324,8 @@ void Mp3Page::Tick(uint32_t dt_ms) {
         FormatTime(a, sizeof(a), elapsed);
         if (duration > 0) {
             FormatTime(b, sizeof(b), duration);
+        } else if (player.streaming() && player.stream_live()) {
+            strcpy(b, "LIVE");
         } else {
             strcpy(b, "--:--");
         }
@@ -270,7 +352,9 @@ void Mp3Page::Tick(uint32_t dt_ms) {
 void Mp3Page::RefreshInfo() {
     auto info = MusicPlayer::GetInstance().GetInfo();
     char buf[32];
-    if (info.count > 0 && info.index >= 0) {
+    if (!info.source.empty()) {
+        snprintf(buf, sizeof(buf), "%s", info.source.c_str());
+    } else if (info.count > 0 && info.index >= 0) {
         snprintf(buf, sizeof(buf), "TRK %02d/%02d", info.index + 1, info.count);
     } else if (info.count > 0) {
         snprintf(buf, sizeof(buf), "%d TRACKS", info.count);
@@ -278,7 +362,11 @@ void Mp3Page::RefreshInfo() {
         snprintf(buf, sizeof(buf), "TRK --/--");
     }
     lv_label_set_text(track_label_, buf);
-    if (info.index >= 0) {
+    if (!info.error.empty() && info.source.empty() && info.index < 0) {
+        lv_label_set_text(title_label_, "STREAM ERROR");
+        lv_label_set_text(artist_label_, info.error.c_str());
+        lv_label_set_text(album_label_, "");
+    } else if (info.index >= 0 || !info.source.empty()) {
         lv_label_set_text(title_label_, info.title.empty() ? "UNKNOWN TRACK" : info.title.c_str());
         lv_label_set_text(artist_label_,
                           info.artist.empty() ? "UNKNOWN ARTIST" : info.artist.c_str());
@@ -306,9 +394,14 @@ void Mp3Page::RefreshButtons() {
     int state = static_cast<int>(player.state());
     int repeat = static_cast<int>(player.repeat());
     bool held = player.held();
-    if (state != shown_state_ || held != shown_held_) {
+    bool buffering = player.buffering();
+    bool streaming = player.streaming();
+    if (state != shown_state_ || held != shown_held_ || buffering != shown_buffering_ ||
+        streaming != shown_streaming_) {
         shown_state_ = state;
         shown_held_ = held;
+        shown_buffering_ = buffering;
+        shown_streaming_ = streaming;
         using S = MusicPlayer::State;
         auto s = static_cast<S>(state);
         SetButtonText(play_btn_, s == S::kPlaying ? "PAUSE" : "PLAY");
@@ -316,8 +409,8 @@ void Mp3Page::RefreshButtons() {
         uint32_t color = kDim;
         switch (s) {
             case S::kPlaying:
-                text = held ? "HOLD: VOICE" : "> PLAYING";
-                color = held ? kYellow : kGreen;
+                text = held ? "HOLD: VOICE" : buffering ? "BUFFERING" : "> PLAYING";
+                color = held || buffering ? kYellow : kGreen;
                 break;
             case S::kPaused:
                 text = "|| PAUSED";
@@ -333,7 +426,8 @@ void Mp3Page::RefreshButtons() {
         lv_label_set_text(state_label_, text);
         lv_obj_set_style_text_color(state_label_, lv_color_hex(color), 0);
 
-        bool empty = s == S::kNoCard || s == S::kEmpty || s == S::kScanning;
+        // An online stream needs no card: the overlay only covers SD playback.
+        bool empty = !streaming && (s == S::kNoCard || s == S::kEmpty || s == S::kScanning);
         if (empty) {
             lv_label_set_text(empty_label_,
                               s == S::kScanning ? "SCANNING MICROSD..."
@@ -343,13 +437,26 @@ void Mp3Page::RefreshButtons() {
         } else {
             lv_obj_add_flag(empty_panel_, LV_OBJ_FLAG_HIDDEN);
         }
+        // Streams can't seek; hide the bar (its knob would also peek out
+        // from under the overlays).
+        if (empty || streaming) {
+            lv_obj_add_flag(seek_slider_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(seek_slider_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    int dj = OnlineAudio::GetInstance().dj_active() ? 1 : 0;
+    if (dj != shown_dj_ && dj_btn_ != nullptr) {
+        shown_dj_ = dj;
+        SetButtonText(dj_btn_, dj ? "DJ ON" : "DJ");
+        lv_obj_set_style_bg_color(dj_btn_, lv_color_hex(dj ? 0x3A3000 : kPanel), 0);
     }
     if (repeat != shown_repeat_) {
         shown_repeat_ = repeat;
         SetButtonText(repeat_btn_, kRepeatNames[std::clamp(repeat, 0, 2)]);
     }
     char viz[16];
-    snprintf(viz, sizeof(viz), "VIZ %s", Visualizer::ModeName(viz_mode_));
+    snprintf(viz, sizeof(viz), "%s", Visualizer::ModeName(viz_mode_));
     lv_obj_t* label = viz_btn_ != nullptr ? lv_obj_get_child(viz_btn_, 0) : nullptr;
     if (label != nullptr && strcmp(lv_label_get_text(label), viz) != 0) {
         lv_label_set_text(label, viz);
@@ -399,6 +506,24 @@ void Mp3Page::OnButton(lv_event_t* e) {
         case kBtnRescan:
             player.Rescan();
             break;
+        case kBtnRadio:
+            self->ShowRadio(lv_obj_has_flag(self->radio_panel_, LV_OBJ_FLAG_HIDDEN));
+            break;
+        case kBtnRadioClose:
+            self->ShowRadio(false);
+            break;
+        case kBtnDj: {
+            auto& online = OnlineAudio::GetInstance();
+            if (online.dj_active()) {
+                online.StopDj();
+            } else {
+                // Anya opens the show by voice: hand the speaker to her first.
+                Application::GetInstance().EndConversationNow();
+                online.StartDjFromUi();
+            }
+            self->RefreshButtons();
+            break;
+        }
         default:
             break;
     }
@@ -409,6 +534,19 @@ void Mp3Page::OnVizClicked(lv_event_t* e) {
     if (self != nullptr) {
         self->CycleViz();
     }
+}
+
+void Mp3Page::OnStation(lv_event_t* e) {
+    auto* self = static_cast<Mp3Page*>(lv_event_get_user_data(e));
+    auto* row = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
+    if (self == nullptr || row == nullptr) {
+        return;
+    }
+    int index = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(row)));
+    // Starting radio during a chat: hand the speaker over now (like PLAY).
+    Application::GetInstance().EndConversationNow();
+    OnlineAudio::GetInstance().PlayStationAsync(index);
+    self->ShowRadio(false);
 }
 
 void Mp3Page::OnSeek(lv_event_t* e) {

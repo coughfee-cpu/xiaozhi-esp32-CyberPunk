@@ -111,6 +111,7 @@ private:
     void EnterSleep(const char* reason);
     void ExitSleepLocked();
     void SetSubtitle(const char* text, uint32_t color);  // LVGL lock held
+    void AutoScrollSubtitle();                            // LVGL lock held
 
     static void OnTabClicked(lv_event_t* e);
     static void OnPortraitEvent(lv_event_t* e);
@@ -149,8 +150,8 @@ private:
     lv_obj_t* anya_status_label_ = nullptr;
     lv_obj_t* affection_bar_ = nullptr;
     lv_obj_t* affection_label_ = nullptr;
-    lv_obj_t* boredom_bar_ = nullptr;
-    lv_obj_t* mood_label_ = nullptr;
+    lv_obj_t* mood_label_ = nullptr;      // status badge (no bar)
+    lv_obj_t* chat_scroll_ = nullptr;     // subtitle box: wraps, auto-scrolls
     char reaction_text_[48] = {};
     std::atomic<int64_t> reaction_until_us_{0};
     lv_obj_t* battery_chip_label_ = nullptr;
