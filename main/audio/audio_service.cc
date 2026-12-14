@@ -827,6 +827,28 @@ void AudioService::PlaySound(const std::string_view& ogg) {
     demuxer->Process(buf, size);
 }
 
+bool AudioService::PowerDownIdleAudio() {
+    constexpr EventBits_t kCapture = AS_EVENT_AUDIO_TESTING_RUNNING | AS_EVENT_WAKE_WORD_RUNNING |
+                                     AS_EVENT_AUDIO_PROCESSOR_RUNNING;
+    if ((xEventGroupGetBits(event_group_) & kCapture) != 0 || !IsIdle()) {
+        return false;
+    }
+    if (!codec_->input_enabled() && !codec_->output_enabled()) {
+        return true;
+    }
+    // Backdate both timestamps past the timeout and let the normal power check
+    // do the closing: the input task closes the input (same-task rule), and the
+    // output closes on the next check once the duplex input is gone.
+    auto past = std::chrono::steady_clock::now() -
+                std::chrono::milliseconds(AUDIO_POWER_TIMEOUT_MS + 1000);
+    last_input_time_ = past;
+    last_output_time_ = past;
+    esp_timer_stop(audio_power_timer_);
+    esp_timer_start_periodic(audio_power_timer_, AUDIO_POWER_CHECK_INTERVAL_MS * 1000);
+    CheckAndUpdateAudioPowerState();
+    return true;
+}
+
 bool AudioService::IsIdle() {
     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
     return audio_encode_queue_.empty() && IsPlaybackDrainedLocked() && audio_testing_queue_.empty();

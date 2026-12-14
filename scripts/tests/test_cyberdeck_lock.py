@@ -69,7 +69,7 @@ DOUBLE_TAP_TEST = textwrap.dedent(
             D d = Make();
             d.Down(0, 50, 50);
             assert(d.Up(70 * ms) == D::kFirstTap);   // dropout ...
-            d.Down(105 * ms, 50, 50);                // ... finger was still there (35 ms)
+            d.Down(105 * ms, 50, 50);                // ... finger was still there
             assert(d.Up(150 * ms) == D::kNone);      // real release: not a second tap
             assert(Tap(d, 400, 52, 50) == D::kDoubleTap);
         }
@@ -99,6 +99,43 @@ DOUBLE_TAP_TEST = textwrap.dedent(
         {   // A release without a press is ignored.
             D d = Make();
             assert(d.Up(10 * ms) == D::kNone);
+        }
+        {   // Sampled at the locked poll rate (LOCK_TOUCH_READ_MS 80): a normal double
+            // tap (each touch >= 85 ms, 100..250 ms between them) unlocks at every
+            // poll phase, and one long touch never does.
+            const int64_t poll = 80;
+            for (int64_t hold = 85; hold <= 200; hold += 15) {
+                for (int64_t gap = 100; gap <= 250; gap += 25) {
+                    for (int64_t phase = 0; phase < poll; phase += 5) {
+                        D d = Make();
+                        const int64_t t1 = 1000, u1 = t1 + hold, t2 = u1 + gap, u2 = t2 + hold;
+                        bool was_down = false, unlocked = false;
+                        for (int64_t t = phase; t < u2 + 3 * poll; t += poll) {
+                            bool down = (t >= t1 && t < u1) || (t >= t2 && t < u2);
+                            if (down) {
+                                d.Down(t * ms, 60, 60);
+                            } else if (was_down && d.Up(t * ms) == D::kDoubleTap) {
+                                unlocked = true;
+                            }
+                            was_down = down;
+                        }
+                        assert(unlocked);
+                    }
+                }
+            }
+            for (int64_t phase = 0; phase < poll; phase += 5) {
+                D d = Make();
+                bool was_down = false;
+                for (int64_t t = phase; t < 2000; t += poll) {
+                    bool down = t >= 500 && t < 1400;
+                    if (down) {
+                        d.Down(t * ms, 60, 60);
+                    } else if (was_down) {
+                        assert(d.Up(t * ms) == D::kNone);
+                    }
+                    was_down = down;
+                }
+            }
         }
         std::puts("double tap ok");
         return 0;
@@ -130,7 +167,7 @@ class DoubleTapTest(unittest.TestCase):
         self.assertIn("#define LOCK_DOUBLE_TAP_PX         45", config)
         self.assertIn("#define LOCK_TAP_DEBOUNCE_MS       50", config)
         self.assertIn("#define LOCK_TAP_MAX_HOLD_MS       800", config)
-        self.assertIn("#define LOCK_TOUCH_READ_MS         35", config)
+        self.assertIn("#define LOCK_TOUCH_READ_MS         80", config)
 
     def test_panel_stays_on_while_locked(self):
         # SLPIN on lock broke the AXS15231B's charge pump on wake (distorted,

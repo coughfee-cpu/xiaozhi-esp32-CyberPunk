@@ -25,10 +25,11 @@ protected:
 // ~117 Hz ODR, polled by AnyaBehaviorManager at 20 Hz (shake, pick-up, steps),
 // plus the die temperature for the top bar.
 //
-// Screen lock: EnterLowPower() turns the gyro off, drops the accelerometer to
-// 62.5 Hz and starts the chip's own pedometer (CTRL9 command 0x0D, the same
-// sequence as Waveshare's SensorLib), so steps are counted without the CPU
-// polling at 20 Hz. ReadStepCounter() gives the 24-bit hardware count.
+// Screen lock: EnterLowPower() turns the gyro off, runs the accelerometer at
+// 62.5 Hz into the chip's 128-sample FIFO (stream mode, ~2 s deep), and the
+// CPU drains it once a second with ReadFifoMagnitudes(), so the same software
+// StepDetector counts steps from every sample without a 20 Hz wake-up. (The
+// chip's own pedometer engine, CTRL9 0x0D, stayed at 0 steps on the device.)
 class Qmi8658 : public SensorI2cDevice {
 public:
     struct Motion {
@@ -44,23 +45,31 @@ public:
     bool ReadTemperature(int32_t& deci_c);
     bool gyro_ok() const { return gyro_ok_; }
 
-    // Gyro off, accel 62.5 Hz, hardware pedometer on (counter reset to 0).
-    // Returns false (and keeps the accelerometer running) when the pedometer
-    // could not be configured; the caller then keeps polling in software.
+    static constexpr int kFifoSamples = 128;
+    static constexpr int kLowPowerSampleMs = 16;  // 62.5 Hz
+
+    // Gyro off, accel 62.5 Hz into the FIFO (stream mode). Returns false (and
+    // keeps the accelerometer running) when the FIFO could not be set up; the
+    // caller then keeps polling ReadMotion() at 20 Hz.
     bool EnterLowPower();
-    // Pedometer off, accel + gyro back to ~117 Hz.
+    // FIFO off, accel + gyro back to ~117 Hz.
     void ExitLowPower();
-    // Hardware step count since EnterLowPower(). Returns false on bus error.
-    bool ReadStepCounter(uint32_t& steps);
+    // Drains the FIFO: |a| in milli-g, oldest first, at most kFifoSamples.
+    // Returns the count (0 when empty), or -1 on a bus error.
+    int ReadFifoMagnitudes(int32_t* mag_mg, int max);
+    bool fifo_on() const { return fifo_on_; }
 
 private:
     bool Ctrl9Command(uint8_t cmd);
-    bool WriteCal(const uint8_t (&values)[8]);
 
     bool ready_ = false;
     bool gyro_ok_ = false;
-    bool pedometer_on_ = false;
+    bool fifo_on_ = false;
+    uint8_t fifo_raw_[kFifoSamples * 6] = {};
 };
+
+// |a| in milli-g from the three axes (integer square root, no float).
+int32_t AccelMagnitudeMg(int32_t ax_mg, int32_t ay_mg, int32_t az_mg);
 
 // PCF85063 RTC: keeps wall-clock time for quiet hours / aging while offline.
 class Pcf85063 : public SensorI2cDevice {

@@ -13,7 +13,7 @@
 #include "motion_detect.h"
 
 class CyberdeckDisplay;
-class Qmi8658;
+#include "deck_sensors.h"
 class BatteryMonitor;
 
 // Clinginess, boredom & nickname engine for Cyberpunk Anya / 小雯.
@@ -116,7 +116,8 @@ private:
     void TickSecond();
     void PollImu();
     void SetLowPower(bool low_power);  // screen locked / unlocked (behavior task)
-    void SyncHardwareSteps();          // QMI8658 step counter -> daily steps
+    void DrainStepFifo();              // locked: QMI8658 FIFO -> StepDetector -> daily steps
+    void AddSteps(int added, int64_t now_us);
     void OnPickedUp();
     void LoadSteps();
     void TickSteps(int64_t now_us);  // day rollover + throttled NVS save
@@ -158,8 +159,11 @@ private:
 
     // Screen-lock low power (behavior task only)
     bool low_power_ = false;
-    bool hw_pedometer_ = false;     // QMI8658 pedometer counting while locked
-    uint32_t hw_steps_base_ = 0;    // counter value already credited
+    bool fifo_steps_ = false;       // locked: steps from the QMI8658 FIFO, 1 s drains
+    StepDetector locked_steps_;     // fed with the FIFO's 62.5 Hz samples
+    int64_t fifo_last_ms_ = 0;      // timestamp of the newest FIFO sample fed
+    int64_t locked_step_total_ = 0; // steps counted while this lock lasts (log)
+    int32_t fifo_mag_[Qmi8658::kFifoSamples] = {};
     int slow_ticks_ = 0;            // seconds since the last locked 60 s tick
     bool tama_due_ = false;         // tick TAMA on the next second (just unlocked)
 

@@ -1677,7 +1677,7 @@ void CyberdeckDisplay::OnSleepCheck() {
 }
 
 // Screen lock (LVGL lock held): backlight off, LVGL rendering, animations, the
-// UI tick and the port's 5 ms tick timer stopped, touch polled at ~29 Hz for
+// UI tick and the port's 5 ms tick timer stopped, touch polled at 12.5 Hz for
 // the double-tap unlock, then the PM locks drop (CyberdeckPower). The panel
 // controller stays on (LCD_SLEEP_ON_LOCK 0): SLPIN broke its charge pump, and
 // it also powers the touch digitizer the double tap needs.

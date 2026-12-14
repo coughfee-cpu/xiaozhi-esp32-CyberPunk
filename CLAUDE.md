@@ -19,8 +19,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   state made the speaker crackle after a soft reboot. Each output enable writes one DMA ring
   (60 ms) of silence first and clears the high-pass / limiter state.
 - **Sensor I2C:** `PCF85063` RTC, `QMI8658` IMU (accel ±4 g + gyro ±512 dps, ~117 Hz ODR, polled
-  at 20 Hz; die temperature for the top bar), `TCA9554` IO expander. EXIO6 is the power
-  latch; EXIO5 resets both the LCD and touch.
+  at 20 Hz; die temperature for the top bar), `TCA9554` IO expander (driven by `Tca9554Latch`, never reset; see rule 20). EXIO6 is the
+  power latch; EXIO5 resets both the LCD and touch.
 - **microSD:** **1-bit SDMMC** on `CLK=GPIO41`, `CMD=GPIO39`, `D0=GPIO40`. `GPIO38` (the old
   SPI CS) is never configured, which fixed the `gpio: conflict found for GPIO[38]` warning.
   Mounted at `/sdcard`, `max_files = 8`.
@@ -238,7 +238,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       the controller keeps its state and draws nothing because LVGL sends no frames.
     - **Lock (`EnterSleep`, LVGL lock held):** cancel a pending wake backlight (under
       `g_panel_mutex`) → backlight 0 → pause the UI tick, LVGL's anim timer and the display
-      refresh timer → touch read 35 ms (`LOCK_TOUCH_READ_MS`, ~29 Hz) →
+      refresh timer → touch read 80 ms (`LOCK_TOUCH_READ_MS`, 12.5 Hz; rule 20) →
       `lvgl_port_stop()` + `lv_timer_enable(true)` (stops the port's 5 ms tick esp_timer;
       LVGL time comes from `lv_tick_set_cb(esp_timer_get_time)`, set at construction) →
       `CyberdeckPower::SetScreenAwake(false)`. No flush-task work happens while locked (no
@@ -260,17 +260,16 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       everything else is re-evaluated every 500 ms from `OnSleepCheck`. MP3 keeps full
       quality while locked; panel, backlight and VIZ stay off.
     - **LOCK VOICE WAKE** (SET tab, `lock_voice`, default **off**): off + locked + idle →
-      the wake word is "parked" (`EnableWakeWordDetection(false)` on the main task);
-      AudioService's power timer then closes the ES7210 after 15 s of no input. Waking
+      the wake word is "parked" (`EnableWakeWordDetection(false)` on the main task), then
+      `AudioService::PowerDownIdleAudio()` closes the ES7210 and ES8311 at once (rule 20). Waking
       restores it (unless music is audible: `MusicPlayer` keeps its own pause and skips its
       restore while parked). On: the wake word and ES7210 keep running and Wi-Fi uses
       `MIN_MODEM` (`CyberdeckBoard::SetPowerSaveLevel` maps the app's idle `LOW_POWER`);
       otherwise idle is `MAX_MODEM`.
     - **Locked background work:** `anya_behavior` loops at 2 Hz (`LOCK_TICK_MS`); the
-      QMI8658 runs accel-only at 62.5 Hz with its **hardware pedometer** (CTRL9 0x0D,
-      SensorLib's sequence, `Qmi8658::EnterLowPower()`), synced into the daily steps every
-      60 s (`LOCK_SLOW_TICK_S`) and on wake. If the pedometer can't be configured, the
-      software `StepDetector` keeps polling at 20 Hz (accel only). No temperature reads.
+      QMI8658 runs accel-only at 62.5 Hz into its FIFO, drained every second into a
+      `StepDetector` (rule 20). If the FIFO can't be set up, the software `StepDetector`
+      keeps polling at 20 Hz (accel only). No temperature reads.
       TAMA ticks once a minute and saves every 15 min (`TamaGame::SetLowPower`); evolutions
       and power-off still save at once.
 18. **Boot screen and voice sessions** (PR #23, from the PR #22 device test: black screen after
@@ -330,6 +329,36 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `PropertyList` set needs its own frame under `-Werror=frame-larger-than=1536`.
     - ANYA tab (same PR): the boredom bar is gone; mood is a bordered badge; the subtitle is a
       482 × 74 `LONG_WRAP` label in a scroll container that auto-scrolls when it overflows.
+
+20. **Battery fixes** (PR #25, from a 6 h locked drain test on battery, Wi-Fi off, LOCK VOICE
+    WAKE off: ~70 mA; RESET on battery powered the board off; 0 steps while locked):
+    - **Power latch:** the stock `esp_io_expander_tca9554` driver "resets" the chip on
+      create (direction register 0xFF = all inputs). The TCA9554 isn't reset by the RESET
+      button or `esp_restart()`, so EXIO6 was still holding the power, and that write
+      released it. `Tca9554Latch` (`tca9554_latch.*`, pure `PlanBoot()` host-tested) is the
+      board's first step after the I2C bus: it reads the live output / direction registers,
+      writes the output latch (EXIO5/6/7 high, EXIO1 low) **before** the direction, and only
+      ever adds output bits. Never use `esp_io_expander_new_i2c_tca9554` /
+      `esp_io_expander_reset` on this board (a unit test checks).
+    - **Audio while locked:** an enabled I2S channel holds the I2S driver's PM lock (no
+      light sleep). The ES7210 / ES8311 used to close only after AudioService's 15 s timers;
+      now `CyberdeckPower::Update()` calls `AudioService::PowerDownIdleAudio()` (main task)
+      once the wake word is parked and nothing plays: closing both codec devices powers
+      them down and disables both I2S channels.
+    - **PM diagnostics:** `CyberdeckPower` logs a state line plus `esp_pm_dump_locks()` 3 s,
+      20 s and 60 s after each lock. Expected locked + idle: `deck_awake` / `deck_audio`
+      free, mic and speaker closed, no I2S lock.
+    - **Touch while locked:** 80 ms (`LOCK_TOUCH_READ_MS`, 12.5 Hz) so the idle gaps are
+      longer than tickless idle's 30 ms entry threshold. A touch shorter than 80 ms may be
+      missed; a host test checks normal double taps unlock at every poll phase. No touch
+      INT GPIO is used.
+    - **Locked steps:** the chip's own pedometer (CTRL9 0x0D) stayed at 0 on the device, so
+      it is gone. `Qmi8658::EnterLowPower()` puts the accelerometer alone at 62.5 Hz into
+      the 128-sample FIFO (stream mode, ~2 s), and `AnyaBehaviorManager::DrainStepFifo()`
+      reads it every second (`CTRL9` 0x05 request, chunked reads of `FIFO_DATA`) and feeds
+      every sample, timestamped 16 ms apart, to a `StepDetector`. A 10 Hz poll would miss
+      most steps (the detector needs >= 20 Hz samples; a host test checks >= 95 % at
+      62.5 Hz).
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -399,7 +428,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 - **Lock fixes (PR #22), from the PR #21 device test:** panel sleep removed
   (`LCD_SLEEP_ON_LOCK 0`; SLPIN broke the charge pump and the touch), wake backlight only
   after the first fresh frame, double tap counted on release with a 50 ms bounce filter,
-  500 ms / 45 px, touch polled at 35 ms while locked, tap logs. On-device check pending.
+  500 ms / 45 px, touch polled at 35 ms while locked (80 ms since PR #25), tap logs. On-device check pending.
 - **Boot screen + voice-session fixes (PR #23), from the PR #22 device test:** boot
   backlight after the first frame (1.5 s fallback, never 0, never tied to the lock state),
   SWRESET in the panel init, lone PWR releases ignored, Wi-Fi PS off for the whole voice
@@ -410,6 +439,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   internet radio (curated + Radio Browser), iTunes podcasts, a user-configured music API,
   RADIO / DJ buttons on the MP3 tab and Radio DJ Host Mode (§0.2 rule 19). On-device check
   pending.
+- **Battery fixes (PR #25), from the PR #24 device test:** RESET on battery no longer
+  powers off (`Tca9554Latch`), codecs + I2S closed at once when locked and idle, PM lock
+  dump on lock, 80 ms locked touch poll, locked steps from the QMI8658 FIFO (§0.2 rule 20).
+  On-device check pending (locked current, RESET, locked steps).
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -439,8 +472,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 - **Screen lock:**
   - shakes and lifts aren't detected while locked (no DIZZY, and the late-night
     Glitch-Phantom lift event needs the screen awake)
-  - with LOCK VOICE WAKE off the ES7210 closes ~15 s after locking (AudioService's power
-    timer), and "Hi 小雯" / "Anya" don't work until the screen is woken
+  - with LOCK VOICE WAKE off the ES7210 and ES8311 close right after locking, and
+    "Hi 小雯" / "Anya" don't work until the screen is woken
+  - the AXS15231B panel stays powered while locked (rule 17), which sets a floor on the
+    locked current; the locked double tap needs touches of at least ~80 ms
   - light sleep needs battery power: with USB-C connected the USB-Serial-JTAG console keeps
     the chip awake (IDF default)
 

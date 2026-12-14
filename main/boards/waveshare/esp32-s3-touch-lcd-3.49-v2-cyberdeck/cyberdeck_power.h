@@ -22,8 +22,11 @@
 //     session (connecting / listening / speaking), or the wake word running
 //     while locked (LOCK VOICE WAKE = ON). Audio keeps full quality locked.
 // Mic parking: screen locked + LOCK VOICE WAKE off + idle -> the wake-word
-// engine is stopped on the main task; AudioService's power timer then closes
-// the ES7210 (input idle 15 s). The screen waking restores it.
+// engine is stopped on the main task, then AudioService::PowerDownIdleAudio()
+// closes the ES7210 and the ES8311 at once (no music / clip / session). With
+// both codec devices closed both I2S channels are disabled, which releases the
+// I2S driver's own PM lock. The screen waking restores the wake word.
+// Diagnostics: esp_pm_dump_locks() is logged 3 s, 20 s and 60 s after locking.
 class CyberdeckPower {
 public:
     static CyberdeckPower& GetInstance() {
@@ -59,6 +62,9 @@ private:
     std::atomic<bool> mic_parked_{false};
     std::atomic<bool> locked_listening_{false};
     int64_t last_park_request_us_ = 0;
+    int64_t last_power_down_us_ = 0;
+    int next_dump_ = 0;  // index into the post-lock esp_pm_dump_locks() schedule
+    void LogLockState(int64_t locked_for_us);
 #if CONFIG_PM_ENABLE
     esp_pm_lock_handle_t awake_lock_ = nullptr;
     esp_pm_lock_handle_t audio_cpu_lock_ = nullptr;
