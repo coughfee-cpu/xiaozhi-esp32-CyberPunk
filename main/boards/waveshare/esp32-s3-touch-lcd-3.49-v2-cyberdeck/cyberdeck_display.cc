@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 
 #include <esp_heap_caps.h>
+#include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_log.h>
 #include <esp_lvgl_port.h>
@@ -21,6 +23,7 @@
 #include "audio_codec.h"
 #include "codecs/box_audio_codec.h"
 #include "cyberdeck_backlight.h"
+#include "cyberdeck_power.h"
 #include "battery_monitor.h"
 #include "board.h"
 #include "config.h"
@@ -64,6 +67,31 @@ uint16_t* g_dma_buf[2] = {};                   // internal, DMA-capable
 TaskHandle_t g_flush_task = nullptr;
 std::atomic<const uint16_t*> g_flush_frame{nullptr};
 esp_lcd_panel_handle_t g_flush_panel = nullptr;
+
+// Panel power (screen lock). The mutex serialises frames and panel commands:
+// a command never goes out while a frame's DMA chunks are still queued.
+esp_lcd_panel_io_handle_t g_panel_io = nullptr;
+SemaphoreHandle_t g_panel_mutex = nullptr;
+std::atomic<int64_t> g_panel_ready_us{0};     // earliest frame after SLPOUT
+std::atomic<bool> g_disp_on_pending{false};   // DISPON after the first fresh frame
+int64_t g_panel_slept_us = 0;                 // last SLPIN (SLPOUT must wait 120 ms)
+constexpr uint8_t kLcdCmdSlpIn = 0x10;
+constexpr uint8_t kLcdCmdSlpOut = 0x11;
+constexpr uint8_t kLcdCmdDispOff = 0x28;
+constexpr uint8_t kLcdCmdDispOn = 0x29;
+
+// AXS15231B over QSPI: opcode 0x02, the DCS command in bits 15..8 (as the
+// esp_lcd_axs15231b driver's tx_param does).
+void PanelCommand(uint8_t cmd) {
+    if (g_panel_io == nullptr) {
+        return;
+    }
+    int lcd_cmd = static_cast<int>((0x02u << 24) | (static_cast<uint32_t>(cmd) << 8));
+    esp_err_t err = esp_lcd_panel_io_tx_param(g_panel_io, lcd_cmd, nullptr, 0);
+    if (err != ESP_OK) {
+        ESP_LOGW("CyberdeckDisplay", "LCD command 0x%02X failed: %s", cmd, esp_err_to_name(err));
+    }
+}
 
 // Panel rows [y0, y0 + kFlushRows) of the native 172 x 640 portrait panel from
 // the 640 x 172 landscape frame, byte-swapped for the panel. LVGL's 90 degree
@@ -111,12 +139,72 @@ void SendFrame(const uint16_t* frame) {
     xSemaphoreGive(g_chunk_free_sem);
 }
 
+// One frame with the panel-power bookkeeping: waits out the SLPOUT settle time
+// and turns the display on once the first fresh frame is in panel RAM.
+void SendFrameGuarded(const uint16_t* frame) {
+    if (g_panel_mutex != nullptr) {
+        xSemaphoreTake(g_panel_mutex, portMAX_DELAY);
+    }
+    int64_t wait_us = g_panel_ready_us.load() - esp_timer_get_time();
+    if (wait_us > 0) {
+        vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS((wait_us + 999) / 1000)));
+    }
+    SendFrame(frame);
+    if (g_disp_on_pending.exchange(false)) {
+        PanelCommand(kLcdCmdDispOn);
+    }
+    if (g_panel_mutex != nullptr) {
+        xSemaphoreGive(g_panel_mutex);
+    }
+}
+
+// Screen lock: DISPOFF + SLPIN. Wake: SLPOUT now, the frame waits 20 ms, then
+// DISPON follows the first fresh frame (so the old image never flashes up).
+void PanelSetSleep(bool sleep) {
+#if LCD_SLEEP_ON_LOCK
+    if (g_panel_io == nullptr || g_panel_mutex == nullptr) {
+        return;
+    }
+    xSemaphoreTake(g_panel_mutex, portMAX_DELAY);  // waits for a frame in flight
+    if (sleep) {
+        g_disp_on_pending = false;
+        PanelCommand(kLcdCmdDispOff);
+        PanelCommand(kLcdCmdSlpIn);
+        g_panel_slept_us = esp_timer_get_time();
+    } else {
+        int64_t since_us = esp_timer_get_time() - g_panel_slept_us;
+        if (since_us < 120 * 1000) {  // DCS: 120 ms between SLPIN and SLPOUT
+            vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS((120 * 1000 - since_us) / 1000 + 1)));
+        }
+        PanelCommand(kLcdCmdSlpOut);
+        g_panel_ready_us = esp_timer_get_time() + LCD_SLPOUT_DELAY_MS * 1000LL;
+        g_disp_on_pending = true;
+    }
+    xSemaphoreGive(g_panel_mutex);
+#else
+    (void)sleep;
+#endif
+}
+
+uint32_t LvglTickMs() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
+
+void SetTouchReadPeriod(uint32_t ms) {
+    for (lv_indev_t* indev = lv_indev_get_next(nullptr); indev != nullptr;
+         indev = lv_indev_get_next(indev)) {
+        if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
+            if (lv_timer_t* read = lv_indev_get_read_timer(indev); read != nullptr) {
+                lv_timer_set_period(read, ms);
+            }
+        }
+    }
+}
+
 void FlushTask(void*) {
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         const uint16_t* frame = g_flush_frame.load(std::memory_order_acquire);
         if (frame != nullptr) {
-            SendFrame(frame);
+            SendFrameGuarded(frame);
         }
         xSemaphoreGive(g_frame_done_sem);
     }
@@ -248,7 +336,7 @@ void CyberdeckDisplay::FlushCallback(lv_display_t* drv, const lv_area_t* area, u
         xTaskNotifyGive(g_flush_task);  // flush_ready comes via FlushWaitCallback
         return;
     }
-    SendFrame(frame);  // single buffer: LVGL must not draw until the frame is out
+    SendFrameGuarded(frame);  // single buffer: LVGL must not draw until the frame is out
     lv_display_flush_ready(drv);
 }
 
@@ -275,6 +363,8 @@ CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
     lvgl_port_init(&port_cfg);
 
     g_flush_panel = panel_;
+    g_panel_io = panel_io_;
+    g_panel_mutex = xSemaphoreCreateMutex();
     g_chunk_free_sem = xSemaphoreCreateCounting(2, 2);
     g_frame_done_sem = xSemaphoreCreateBinary();
     for (auto& buf : g_dma_buf) {
@@ -313,6 +403,9 @@ CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
         ESP_LOGE(TAG, "lv_display_create failed");
         return;
     }
+    // Tick from esp_timer_get_time(): the port's 5 ms tick esp_timer is stopped
+    // while the screen is locked (it would wake the chip 200 times a second).
+    lv_tick_set_cb(LvglTickMs);
     lv_display_set_flush_cb(display_, FlushCallback);
     lv_display_set_flush_wait_cb(display_, FlushWaitCallback);
     lv_display_set_user_data(display_, panel_);
@@ -666,31 +759,37 @@ void CyberdeckDisplay::BuildSetPage(lv_obj_t* page) {
     set_battery_label_ = MakeLabel(page, "", kColorGreen);
     lv_obj_set_pos(set_battery_label_, 370, 54);
 
-    // Row 3: radios + work mode
+    // Row 3: radios, work mode and the wake word while locked. Each switch sits
+    // right after its label (measured), so the four fit across 640 px.
     struct SwitchDef {
         const char* label;
-        int x;
         lv_obj_t** target;
     } defs[] = {
-        {"WI-FI", 8, &wifi_switch_},
-        {"BLE", 200, &bt_switch_},
-        {"WORK / DND", 380, &dnd_switch_},
+        {"WI-FI", &wifi_switch_},
+        {"BLE", &bt_switch_},
+        {"WORK/DND", &dnd_switch_},
+        {"LOCK VOICE WAKE", &lock_voice_switch_},
     };
+    int x = 8;
     for (auto& d : defs) {
         lv_obj_t* l = MakeLabel(page, d.label, kColorText);
-        lv_obj_set_pos(l, d.x, 106);
+        lv_obj_set_pos(l, x, 106);
+        lv_obj_update_layout(l);
+        x += lv_obj_get_width(l) + 6;
         lv_obj_t* sw = lv_switch_create(page);
         StyleSwitch(sw);
-        lv_obj_set_pos(sw, d.x + (d.target == &dnd_switch_ ? 120 : 70), 100);
+        lv_obj_set_pos(sw, x, 100);
         lv_obj_add_event_cb(sw, OnSwitchChanged, LV_EVENT_VALUE_CHANGED, this);
         *d.target = sw;
+        x += 64 + 10;
     }
 }
 
 void CyberdeckDisplay::RefreshSettingsWidgets() {
     if (brightness_slider_ == nullptr || volume_slider_ == nullptr || brightness_label_ == nullptr ||
         volume_label_ == nullptr || wifi_switch_ == nullptr || bt_switch_ == nullptr ||
-        dnd_switch_ == nullptr || dnd_badge_ == nullptr || focus_badge_ == nullptr ||
+        dnd_switch_ == nullptr || lock_voice_switch_ == nullptr || dnd_badge_ == nullptr ||
+        focus_badge_ == nullptr ||
         bt_label_ == nullptr) {
         return;
     }
@@ -725,6 +824,7 @@ void CyberdeckDisplay::RefreshSettingsWidgets() {
     set_switch(wifi_switch_, cfg.wifi_enabled);
     set_switch(bt_switch_, cfg.bt_enabled);
     set_switch(dnd_switch_, cfg.dnd);
+    set_switch(lock_voice_switch_, cfg.lock_voice_wake);
     if (cfg.dnd) {
         lv_obj_remove_flag(dnd_badge_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(focus_badge_, LV_OBJ_FLAG_HIDDEN);
@@ -873,7 +973,9 @@ void CyberdeckDisplay::UpdateTempAndSteps() {
 // the main task as soon as the interaction ends, so no frame of a drag is spent
 // on the top bar.
 void CyberdeckDisplay::UpdateStatusBar(bool update_all) {
-    if (ui_busy_.load()) {
+    // Deferred while touching / scrolling, and while locked (nothing is drawn):
+    // the first UI tick after that catches up.
+    if (ui_busy_.load() || asleep_.load()) {
         if (update_all) {
             status_deferred_all_.store(true);
         }
@@ -1056,6 +1158,13 @@ void CyberdeckDisplay::WakeScreen() {
         if (wake_catcher_ != nullptr) {
             lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
         }
+    }
+}
+
+void CyberdeckDisplay::NudgeScreen() {
+    DisplayLockGuard lock(this);
+    if (display_ != nullptr && !asleep_) {
+        lv_display_trigger_activity(display_);  // restart the auto-timeout only
     }
 }
 
@@ -1431,13 +1540,14 @@ void CyberdeckDisplay::OnSleepCheck() {
 
     auto cfg = CyberdeckSettings::GetInstance().Get();
 
-    // The wake word (entering listening / speaking) wakes a sleeping screen.
+    // The wake word (entering listening / speaking) wakes a locked screen when
+    // LOCK VOICE WAKE is on (otherwise the wake word is off while locked).
     // Only on entry, so a PWR lock during a reply isn't undone at once.
     auto state = app.GetDeviceState();
     bool in_chat = state == kDeviceStateListening || state == kDeviceStateSpeaking;
     bool entered_chat = in_chat && !was_in_chat_;
     was_in_chat_ = in_chat;
-    if (asleep_ && entered_chat) {
+    if (asleep_ && entered_chat && cfg.lock_voice_wake) {
         ExitSleepLocked();
         if (wake_catcher_ != nullptr) {
             lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
@@ -1460,11 +1570,17 @@ void CyberdeckDisplay::OnSleepCheck() {
         inactive_ms >= static_cast<uint32_t>(cfg.screen_timeout_s) * 1000u) {
         EnterSleep("auto-timeout");
     }
+    // PM locks (audio / music / voice) and the wake-word parking.
+    CyberdeckPower::GetInstance().Update();
 }
 
+// Screen lock (LVGL lock held): backlight off, panel asleep, LVGL rendering,
+// animations, the UI tick and the port's 5 ms tick timer stopped, touch polled
+// at 20 Hz for the double-tap unlock, then the PM locks drop (CyberdeckPower).
 void CyberdeckDisplay::EnterSleep(const char* reason) {
-    ESP_LOGI(TAG, "Screen sleep (%s): backlight off", reason);
+    ESP_LOGI(TAG, "Screen lock (%s): backlight + panel off", reason);
     asleep_ = true;
+    unlock_tap_.Reset();
     UpdateMp3TimerLocked();
     if (wake_catcher_ != nullptr) {
         lv_obj_remove_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
@@ -1473,10 +1589,51 @@ void CyberdeckDisplay::EnterSleep(const char* reason) {
     if (backlight_ != nullptr) {
         backlight_->SetLevel(0);  // screen off; the saved user brightness is untouched
     }
+    if (ui_timer_ != nullptr) {
+        lv_timer_pause(ui_timer_);
+    }
+    if (lv_timer_t* anim = lv_anim_get_timer(); anim != nullptr) {
+        lv_timer_pause(anim);  // e.g. scrolling labels would tick every frame
+    }
+    if (display_ != nullptr) {
+        if (lv_timer_t* refr = lv_display_get_refr_timer(display_); refr != nullptr) {
+            lv_timer_pause(refr);  // no frames while locked
+        }
+    }
+    SetTouchReadPeriod(LOCK_TOUCH_READ_MS);
+    // Stop the 5 ms tick esp_timer; LVGL keeps time through lv_tick_set_cb.
+    if (lvgl_port_stop() == ESP_OK) {
+        lv_timer_enable(true);  // lvgl_port_stop() also disabled every LVGL timer
+    }
+    PanelSetSleep(true);  // waits for a frame still being sent
+    CyberdeckPower::GetInstance().SetScreenAwake(false);
 }
 
+// Wake (LVGL lock held): full clock first, then the panel (SLPOUT; DISPON
+// follows the first fresh frame), LVGL resumes and redraws, then the backlight
+// fades back to the saved brightness.
 void CyberdeckDisplay::ExitSleepLocked() {
+    CyberdeckPower::GetInstance().SetScreenAwake(true);
     asleep_ = false;
+    unlock_tap_.Reset();
+    lvgl_port_resume();
+    PanelSetSleep(false);
+    SetTouchReadPeriod(LVGL_TOUCH_READ_MS);
+    if (lv_timer_t* anim = lv_anim_get_timer(); anim != nullptr) {
+        lv_timer_resume(anim);
+    }
+    if (ui_timer_ != nullptr) {
+        lv_timer_resume(ui_timer_);
+    }
+    if (display_ != nullptr) {
+        if (lv_screen_active() != nullptr) {
+            lv_obj_invalidate(lv_screen_active());
+        }
+        if (lv_timer_t* refr = lv_display_get_refr_timer(display_); refr != nullptr) {
+            lv_timer_resume(refr);
+            lv_timer_ready(refr);
+        }
+    }
     UpdateMp3TimerLocked();
     if (backlight_ != nullptr) {
         // Always the saved user brightness, never a fixed level.
@@ -1494,10 +1651,19 @@ void CyberdeckDisplay::OnWakeCatcherPressed(lv_event_t* e) {
         return;
     }
     if (code == LV_EVENT_PRESSED && self->asleep_) {
-        self->ExitSleepLocked();
-    } else if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) &&
+        // Double tap to unlock: two presses within 400 ms and < 30 px apart.
+        // A single tap (pocket, a brush of the glass) does nothing.
+        lv_point_t point = {0, 0};
+        if (lv_indev_t* indev = lv_indev_active(); indev != nullptr) {
+            lv_indev_get_point(indev, &point);
+        }
+        if (self->unlock_tap_.Press(esp_timer_get_time(), point.x, point.y)) {
+            ESP_LOGI(TAG, "Double tap: unlock");
+            self->ExitSleepLocked();
+        }
+    } else if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && !self->asleep_ &&
                self->wake_catcher_ != nullptr) {
-        // Hide only after release so this first touch never reaches the UI.
+        // Hide only after the unlocking tap is released: neither tap reaches the UI.
         lv_obj_add_flag(self->wake_catcher_, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -1659,6 +1825,8 @@ void CyberdeckDisplay::OnSwitchChanged(lv_event_t* e) {
     } else if (sw == self->dnd_switch_) {
         settings.SetDnd(on);
         AnyaBehaviorManager::GetInstance().OnDndChanged(on);
+    } else if (sw == self->lock_voice_switch_) {
+        settings.SetLockVoiceWake(on);  // applies at the next lock
     }
     self->RefreshSettingsWidgets();
 }

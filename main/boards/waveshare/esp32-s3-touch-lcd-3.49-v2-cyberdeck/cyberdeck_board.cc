@@ -30,6 +30,7 @@
 #include "config.h"
 #include "cyberdeck_backlight.h"
 #include "cyberdeck_display.h"
+#include "cyberdeck_power.h"
 #include "cyberdeck_settings.h"
 #include "deck_sensors.h"
 #include "esp_io_expander_tca9554.h"
@@ -394,6 +395,9 @@ private:
                 cJSON_AddNumberToObject(root, "battery_mv", battery.millivolts);
                 cJSON_AddBoolToObject(root, "charging", battery.charging);
                 cJSON_AddBoolToObject(root, "dnd", cfg.dnd);
+                cJSON_AddBoolToObject(root, "screen_locked",
+                                      display_ != nullptr && display_->screen_asleep());
+                cJSON_AddBoolToObject(root, "lock_voice_wake", cfg.lock_voice_wake);
                 cJSON_AddBoolToObject(root, "wifi_enabled", cfg.wifi_enabled);
                 cJSON_AddNumberToObject(root, "anya_affection", behavior.affection());
                 cJSON_AddNumberToObject(root, "anya_boredom", behavior.boredom());
@@ -698,6 +702,9 @@ private:
         }
         late_init_done_ = true;
         InitializeSensors();
+        // DFS + automatic light sleep, with PM locks that keep full speed while
+        // the screen is awake or audio plays (see cyberdeck_power.h).
+        CyberdeckPower::GetInstance().Initialize();
         Application::GetInstance().GetAudioService().SetEchoTailGuardMs(AUDIO_ECHO_TAIL_GUARD_MS);
         // Realtime listening (device AEC) keeps the mic open while Anya talks;
         // speaker leak into the ES7210 then triggered barge-in mid-sentence.
@@ -715,7 +722,11 @@ public:
     // Same order as the stock V2 board (I2C -> TCA9554 -> QSPI -> panel ->
     // buttons -> touch -> PWR state -> backlight); the Cyberdeck extras are
     // non-fatal and the background tasks start later in LateInitialize().
-    CyberdeckBoard() : boot_button_(BOOT_BUTTON_GPIO), pwr_button_(PWR_BUTTON_GPIO, false, PWR_LONG_PRESS_MS) {
+    // Buttons in iot_button power-save mode: GPIO interrupt + light-sleep wakeup
+    // instead of a 5 ms polling esp_timer, which would keep the chip awake.
+    CyberdeckBoard()
+        : boot_button_(BOOT_BUTTON_GPIO, false, 0, 0, true),
+          pwr_button_(PWR_BUTTON_GPIO, false, PWR_LONG_PRESS_MS, 0, true) {
         InitializeI2c();
         InitializeTca9554();
         CyberdeckSettings::GetInstance().Load();
@@ -746,6 +757,17 @@ public:
         }
         network_started_ = true;
         WifiBoard::StartNetwork();
+    }
+
+    // The application asks for LOW_POWER (MAX_MODEM) whenever it is idle. While
+    // the screen is locked with LOCK VOICE WAKE on, keep MIN_MODEM instead so a
+    // wake-word session connects quickly; CyberdeckPower re-applies the idle
+    // level at every lock / wake.
+    void SetPowerSaveLevel(PowerSaveLevel level) override {
+        if (level == PowerSaveLevel::LOW_POWER && CyberdeckPower::GetInstance().locked_listening()) {
+            level = PowerSaveLevel::BALANCED;
+        }
+        WifiBoard::SetPowerSaveLevel(level);
     }
 
     AudioCodec* GetAudioCodec() override {

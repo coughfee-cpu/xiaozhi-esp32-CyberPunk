@@ -78,8 +78,8 @@ void AnyaBehaviorManager::Start(CyberdeckDisplay* display, Qmi8658* imu, Battery
 }
 
 void AnyaBehaviorManager::Task() {
-    int ticks = 0;
     DeviceState last_state = Application::GetInstance().GetDeviceState();
+    int64_t next_second_us = esp_timer_get_time() + kUsPerSec;
     while (true) {
         // Board code cannot subscribe to the application's state machine, so
         // watch the state here (50 ms latency is fine for audio arbitration).
@@ -88,13 +88,70 @@ void AnyaBehaviorManager::Task() {
             OnDeviceStateChanged(last_state, state);
             last_state = state;
         }
-        PollImu();  // 20 Hz
-        if (++ticks >= 20) {
-            ticks = 0;
+        bool locked = display_ != nullptr && display_->screen_asleep();
+        if (locked != low_power_) {
+            SetLowPower(locked);
+        }
+        // Awake: 20 Hz software IMU (shake, pick-up, steps). Locked: the QMI8658
+        // counts steps itself and this task wakes at 2 Hz (unless the hardware
+        // pedometer is unavailable: then steps are still polled at 20 Hz).
+        bool slow = low_power_ && hw_pedometer_;
+        if (!slow) {
+            PollImu();
+        }
+        int64_t now = esp_timer_get_time();
+        if (now >= next_second_us) {
+            // Time-based, so the 2 Hz locked loop keeps the same 1 s cadence.
+            next_second_us = std::max(next_second_us + kUsPerSec, now - kUsPerSec);
             TickSecond();
         }
-        vTaskDelay(pdMS_TO_TICKS(50));
+        vTaskDelay(pdMS_TO_TICKS(slow ? LOCK_TICK_MS : 50));
     }
+}
+
+void AnyaBehaviorManager::SetLowPower(bool low_power) {
+    low_power_ = low_power;
+    slow_ticks_ = 0;
+    TamaGame::GetInstance().SetLowPower(low_power);
+    if (low_power) {
+        // Gyro off, accel 62.5 Hz, the chip's own pedometer counts the steps.
+        hw_pedometer_ = imu_ != nullptr && imu_->EnterLowPower();
+        hw_steps_base_ = 0;
+        ESP_LOGI(TAG, "Screen locked: IMU %s", hw_pedometer_ ? "hardware pedometer, 2 Hz loop"
+                                                            : "accel only, 20 Hz software steps");
+        return;
+    }
+    // Unlocked: credit the steps walked while locked, then back to 20 Hz.
+    SyncHardwareSteps();
+    hw_pedometer_ = false;
+    if (imu_ != nullptr) {
+        imu_->ExitLowPower();
+    }
+    steps_ = StepDetector();
+    pickup_ = PickupDetector();
+    shake_bits_ = 0;
+    temp_ticks_ = 1000;  // fresh temperature on the next second
+    tama_due_ = true;    // and a TAMA tick (steps -> credits) right away
+}
+
+void AnyaBehaviorManager::SyncHardwareSteps() {
+    if (!hw_pedometer_ || imu_ == nullptr) {
+        return;
+    }
+    uint32_t count = 0;
+    if (!imu_->ReadStepCounter(count)) {
+        return;
+    }
+    uint32_t added = (count - hw_steps_base_) & 0xFFFFFFu;  // 24-bit counter
+    hw_steps_base_ = count;
+    if (added == 0 || added > 100000) {
+        return;  // nothing new (or a bogus read)
+    }
+    if (daily_steps_ == saved_steps_) {
+        steps_dirty_since_us_ = esp_timer_get_time();
+    }
+    daily_steps_ += static_cast<int>(added);
+    ESP_LOGI(TAG, "Hardware pedometer: +%lu steps while locked", static_cast<unsigned long>(added));
 }
 
 bool AnyaBehaviorManager::IsQuietHours() const {
@@ -242,7 +299,7 @@ void AnyaBehaviorManager::TriggerDizzy() {
     last_dizzy_us_ = esp_timer_get_time();
     SetMood(Mood::kDizzy, kDizzySeconds, true);
     if (display_ != nullptr) {
-        display_->WakeScreen();
+        display_->NudgeScreen();
         display_->ShowReaction("Whoa, my head is spinning~!");
     }
 }
@@ -267,7 +324,7 @@ void AnyaBehaviorManager::UpdateMood(DeviceState state, int idle_min) {
 void AnyaBehaviorManager::SendSystemEvent(const char* event, const char* offline_clip) {
     auto& app = Application::GetInstance();
     if (display_ != nullptr) {
-        display_->WakeScreen();
+        display_->NudgeScreen();  // keeps an awake screen on; never wakes a locked one
     }
     if (IsOnline() && app.GetDeviceState() == kDeviceStateIdle) {
         ESP_LOGI(TAG, "Invoking %s", event);
@@ -285,10 +342,21 @@ void AnyaBehaviorManager::TickSecond() {
     }
 
     CheckBattery();
+    // Locked: hardware steps and the TAMA simulation once a minute (the pet's
+    // engine works in whole minutes anyway; offline replay covers any gap).
+    bool slow_due = !low_power_ || ++slow_ticks_ >= LOCK_SLOW_TICK_S;
+    if (low_power_ && slow_due) {
+        slow_ticks_ = 0;
+        SyncHardwareSteps();
+    }
     TickSteps(now);
-    // [ TAMA ] care ticks (RTC minutes), steps -> credits, throttled NVS save.
-    TamaGame::GetInstance().Tick(static_cast<uint32_t>(daily_steps_.load()), Today());
-    if (imu_ != nullptr && ++temp_ticks_ >= kTempPollSeconds) {
+    if (slow_due || tama_due_) {
+        tama_due_ = false;
+        // [ TAMA ] care ticks (RTC minutes), steps -> credits, throttled NVS save.
+        TamaGame::GetInstance().Tick(static_cast<uint32_t>(daily_steps_.load()), Today());
+    }
+    // The temperature is only shown on the top bar: not read while locked.
+    if (imu_ != nullptr && !low_power_ && ++temp_ticks_ >= kTempPollSeconds) {
         temp_ticks_ = 0;
         int32_t deci_c = 0;
         if (imu_->ReadTemperature(deci_c)) {
@@ -305,8 +373,9 @@ void AnyaBehaviorManager::TickSecond() {
     boredom_ = std::min(100, idle_min * 100 / std::max(1, bored_threshold_min_));
     UpdateMood(state, idle_min);
 
-    if (Suppressed()) {
-        // DND / quiet hours: stay content and never escalate.
+    if (Suppressed() || low_power_) {
+        // DND / quiet hours / screen locked: stay content and never escalate
+        // (a locked screen is only woken on purpose: PWR, double tap, voice).
         stage_ = IdleStage::kHappy;
         return;
     }
@@ -345,6 +414,17 @@ void AnyaBehaviorManager::PollImu() {
 
     int64_t now = esp_timer_get_time();
     int64_t now_ms = now / 1000;
+    if (low_power_) {
+        // Locked without the hardware pedometer: steps only (gyro off, no
+        // reactions, nothing wakes the screen).
+        if (int added = steps_.Feed(mag, now_ms); added > 0) {
+            if (daily_steps_ == saved_steps_) {
+                steps_dirty_since_us_ = now;
+            }
+            daily_steps_ += added;
+        }
+        return;
+    }
 
     // Shake -> DIZZY: 2+ samples above 2.2 g within the last 400 ms.
     shake_bits_ = static_cast<uint8_t>((shake_bits_ << 1) | (mag > kShakeThresholdMg ? 1 : 0));
@@ -373,12 +453,12 @@ void AnyaBehaviorManager::PollImu() {
 
 void AnyaBehaviorManager::OnPickedUp() {
     int64_t now = esp_timer_get_time();
+    if (display_ != nullptr && display_->screen_asleep()) {
+        return;  // lifting a locked deck never wakes it or reacts
+    }
     ESP_LOGI(TAG, "Picked up");
     NotifyInteraction();
     TamaGame::GetInstance().OnMotionEvent();  // late-night Glitch-Phantom
-    if (display_ != nullptr) {
-        display_->WakeScreen();
-    }
     SetMood(Mood::kHappy, kPickupHappySeconds);
     bool reward = last_pickup_affection_us_ == 0 || now - last_pickup_affection_us_ >= kPickupRewardCooldownUs;
     if (reward) {
@@ -473,7 +553,7 @@ void AnyaBehaviorManager::CheckBattery() {
             return;  // icon still turns red; voice stays silent
         }
         if (display_ != nullptr) {
-            display_->WakeScreen();
+            display_->NudgeScreen();
             display_->ShowAnyaLine(
                 "Master~ my battery is down to 15%, feed me USB-C juice soon!");
         }
@@ -526,8 +606,10 @@ void AnyaBehaviorManager::OnDeviceStateChanged(DeviceState old_state, DeviceStat
         // Audio arbitration: XiaoZhi owns the ES8311 while it is active.
         SdVoice::GetInstance().Stop();
         NotifyInteraction();
+        // A locked screen wakes for the wake word only with LOCK VOICE WAKE on
+        // (CyberdeckDisplay::OnSleepCheck); here only an awake one stays on.
         if (new_state == kDeviceStateListening && display_ != nullptr) {
-            display_->WakeScreen();
+            display_->NudgeScreen();
         }
     }
     if (new_state == kDeviceStateListening || new_state == kDeviceStateSpeaking) {

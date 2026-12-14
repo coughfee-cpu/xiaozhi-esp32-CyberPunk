@@ -22,6 +22,9 @@ struct CyberdeckConfig {
     bool dnd = false;
     int32_t mp3_repeat = 0;  // 0 = OFF, 1 = ALL, 2 = ONE
     int32_t mp3_viz = 0;     // Visualizer::Mode
+    // Wake word while the screen is locked. OFF (default): the ES7210 and the
+    // wake-word engine stop while locked so the chip can light-sleep.
+    bool lock_voice_wake = false;
 };
 
 class CyberdeckSettings {
@@ -45,6 +48,7 @@ public:
     void SetDnd(bool enabled);
     void SetMp3Repeat(int32_t mode);
     void SetMp3Viz(int32_t mode);
+    void SetLockVoiceWake(bool enabled);
     // ANYA affection (0..100). The value lives in AnyaBehaviorManager; this only
     // persists it (key "affection") through the same debounced writer.
     void SetAffection(int32_t value);
@@ -64,6 +68,7 @@ private:
         kDirtyMp3Repeat = 1u << 6,
         kDirtyMp3Viz = 1u << 7,
         kDirtyAffection = 1u << 8,
+        kDirtyLockVoice = 1u << 9,
     };
 
     CyberdeckSettings() = default;

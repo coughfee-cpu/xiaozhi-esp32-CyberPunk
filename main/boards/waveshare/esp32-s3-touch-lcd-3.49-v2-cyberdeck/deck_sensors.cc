@@ -58,6 +58,18 @@ constexpr uint8_t kCtrl1 = 0x02;
 constexpr uint8_t kCtrl2 = 0x03;
 constexpr uint8_t kCtrl3 = 0x04;
 constexpr uint8_t kCtrl7 = 0x08;
+constexpr uint8_t kCtrl8 = 0x09;
+constexpr uint8_t kCtrl9 = 0x0A;
+constexpr uint8_t kCal1L = 0x0B;      // CAL1_L .. CAL4_H: 8 consecutive registers
+constexpr uint8_t kStatusInt = 0x2D;  // bit 7: CTRL9 command done
+constexpr uint8_t kStepCntL = 0x5A;   // STEP_CNT_LOW / MID / HIGH
+constexpr uint8_t kCtrl2Normal = 0x16;    // accel +/-4 g, ~117 Hz ODR
+constexpr uint8_t kCtrl2LowPower = 0x17;  // accel +/-4 g, 62.5 Hz ODR (pedometer timing below)
+constexpr uint8_t kCtrl8Handshake = 0x80; // CTRL9 handshake on STATUSINT.bit7
+constexpr uint8_t kCtrl8Pedometer = 0x10;
+constexpr uint8_t kCmdAck = 0x00;
+constexpr uint8_t kCmdConfigurePedometer = 0x0D;
+constexpr uint8_t kCmdResetPedometer = 0x0F;
 constexpr uint8_t kTempL = 0x33;  // TEMP_L, TEMP_H, then AX_L .. GZ_H
 constexpr uint8_t kAxL = 0x35;
 constexpr uint8_t kReset = 0x60;
@@ -75,7 +87,7 @@ bool Qmi8658::Initialize() {
     WriteReg(qmi::kReset, 0xB0);
     vTaskDelay(pdMS_TO_TICKS(20));
     ready_ = WriteReg(qmi::kCtrl1, 0x40)     // register address auto-increment
-             && WriteReg(qmi::kCtrl2, 0x16)  // accel +/-4 g, ~117 Hz ODR
+             && WriteReg(qmi::kCtrl2, qmi::kCtrl2Normal)  // accel +/-4 g, ~117 Hz ODR
              && WriteReg(qmi::kCtrl3, 0x56); // gyro +/-512 dps, ~117 Hz ODR
     // Accel + gyro on; fall back to accel only if the gyro write fails.
     gyro_ok_ = ready_ && WriteReg(qmi::kCtrl7, 0x03);
@@ -119,6 +131,97 @@ bool Qmi8658::ReadTemperature(int32_t& deci_c) {
     // TEMP_H is whole degrees, TEMP_L 1/256 degree.
     int32_t v = static_cast<int16_t>((raw[1] << 8) | raw[0]);
     deci_c = v * 10 / 256;
+    return true;
+}
+
+bool Qmi8658::Ctrl9Command(uint8_t cmd) {
+    // Write the command, wait for STATUSINT.bit7, acknowledge, wait for it to clear.
+    auto wait_bit7 = [this](bool set) {
+        for (int i = 0; i < 20; i++) {  // <= 200 ms (one tick per poll)
+            uint8_t st = 0;
+            if (ReadRegs(qmi::kStatusInt, &st, 1) && ((st & 0x80) != 0) == set) {
+                return true;
+            }
+            vTaskDelay(1);
+        }
+        return false;
+    };
+    if (!WriteReg(qmi::kCtrl9, cmd) || !wait_bit7(true)) {
+        ESP_LOGW(TAG, "QMI8658 CTRL9 0x%02X: no done flag", cmd);
+        WriteReg(qmi::kCtrl9, qmi::kCmdAck);
+        return false;
+    }
+    return WriteReg(qmi::kCtrl9, qmi::kCmdAck) && wait_bit7(false);
+}
+
+bool Qmi8658::WriteCal(const uint8_t (&values)[8]) {
+    // CAL1_L .. CAL3_H, then CAL4_H before CAL4_L (SensorLib's order).
+    static constexpr int kOrder[8] = {0, 1, 2, 3, 4, 5, 7, 6};
+    for (int i : kOrder) {
+        if (!WriteReg(static_cast<uint8_t>(qmi::kCal1L + i), values[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Qmi8658::EnterLowPower() {
+    if (!ready_) {
+        return false;
+    }
+    // Pedometer timing is in samples at the accelerometer ODR (62.5 Hz here):
+    //   window 50 (0.8 s), peak-to-peak 200 mg, peak 100 mg, a step must come
+    //   within 200 samples (3.2 s) and 20 samples (0.32 s) after the last one,
+    //   4 steps in a row start a walk (as the software StepDetector does), and
+    //   the count register updates on every step.
+    constexpr uint16_t kSampleCnt = 50, kPeak2Peak = 200, kPeak = 100, kTimeUp = 200;
+    constexpr uint8_t kTimeLow = 20, kEntry = 4, kPrecision = 0, kSigCount = 1;
+    const uint8_t first[8] = {
+        kSampleCnt & 0xFF, kSampleCnt >> 8, kPeak2Peak & 0xFF, kPeak2Peak >> 8,
+        kPeak & 0xFF,      kPeak >> 8,      0x02 /* CAL4_L */, 0x01 /* CAL4_H: part 1 */};
+    const uint8_t second[8] = {
+        kTimeUp & 0xFF, kTimeUp >> 8, kTimeLow,   kEntry,
+        kPrecision,     kSigCount,    0x02 /* CAL4_L */, 0x02 /* CAL4_H: part 2 */};
+
+    // Sensors off while the engine is configured (SensorLib does the same).
+    bool ok = WriteReg(qmi::kCtrl7, 0x00) && WriteReg(qmi::kCtrl8, qmi::kCtrl8Handshake) &&
+              WriteReg(qmi::kCtrl2, qmi::kCtrl2LowPower) && WriteCal(first) &&
+              Ctrl9Command(qmi::kCmdConfigurePedometer) && WriteCal(second) &&
+              Ctrl9Command(qmi::kCmdConfigurePedometer);
+    // Accelerometer only (no SyncSample: the pedometer needs it off).
+    bool accel = WriteReg(qmi::kCtrl7, 0x01);
+    ok = ok && accel && WriteReg(qmi::kCtrl8, qmi::kCtrl8Handshake | qmi::kCtrl8Pedometer) &&
+         Ctrl9Command(qmi::kCmdResetPedometer);
+    pedometer_on_ = ok;
+    if (!ok) {
+        // Leave a working 62.5 Hz accelerometer for the software detector.
+        WriteReg(qmi::kCtrl8, qmi::kCtrl8Handshake);
+        ESP_LOGW(TAG, "QMI8658 hardware pedometer unavailable: software step polling");
+    }
+    gyro_ok_ = false;  // ReadMotion() reports 0 dps while the gyro is off
+    return ok;
+}
+
+void Qmi8658::ExitLowPower() {
+    if (!ready_) {
+        return;
+    }
+    pedometer_on_ = false;
+    WriteReg(qmi::kCtrl7, 0x00);
+    WriteReg(qmi::kCtrl8, qmi::kCtrl8Handshake);
+    WriteReg(qmi::kCtrl2, qmi::kCtrl2Normal);
+    gyro_ok_ = WriteReg(qmi::kCtrl7, 0x03);
+    if (!gyro_ok_) {
+        WriteReg(qmi::kCtrl7, 0x01);
+    }
+}
+
+bool Qmi8658::ReadStepCounter(uint32_t& steps) {
+    uint8_t raw[3];
+    if (!ready_ || !pedometer_on_ || !ReadRegs(qmi::kStepCntL, raw, sizeof(raw))) {
+        return false;
+    }
+    steps = (static_cast<uint32_t>(raw[2]) << 16) | (static_cast<uint32_t>(raw[1]) << 8) | raw[0];
     return true;
 }
 

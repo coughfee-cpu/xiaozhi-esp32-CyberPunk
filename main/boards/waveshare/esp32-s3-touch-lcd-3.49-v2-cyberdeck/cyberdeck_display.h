@@ -7,6 +7,8 @@
 #include <memory>
 
 #include "anya_sprite.h"
+#include "config.h"
+#include "lock_gesture.h"
 #include "lcd_display.h"
 #include "mp3_page.h"
 #include "tama_page.h"
@@ -25,7 +27,8 @@ struct CyberdeckHooks {
 //   - a persistent 640 x 22 top status bar: [ ANYA | TAMA | RPG | MP3 | SET ],
 //     DND badge, Wi-Fi/BT, battery icon, board temperature, clock, steps
 //   - a 640 x 150 viewport with one page per tab
-//   - screen auto-timeout with first-touch consumption on wake
+//   - screen lock (auto-timeout / PWR): panel asleep, LVGL paused; unlock with
+//     PWR or a double tap (both taps swallowed), see EnterSleep()
 class CyberdeckDisplay : public LcdDisplay {
 public:
     enum Tab : uint8_t { kTabAnya = 0, kTabTama, kTabRpg, kTabMp3, kTabSet, kTabCount };
@@ -52,9 +55,13 @@ public:
 
     // Thread-safe helpers (take the LVGL lock).
     void WakeScreen();
-    // PWR click: backlight off now (screen sleep, visualizer paused). The saved
-    // brightness is untouched; touch, PWR or the wake word wakes it again.
+    // PWR click: lock now (backlight + panel off, LVGL paused, light sleep
+    // allowed). The saved brightness is untouched; PWR, a double tap or (with
+    // LOCK VOICE WAKE on) the wake word wakes it again.
     void LockScreen();
+    // Automatic events (battery, boredom, dizzy, listening): restart the
+    // auto-timeout of an awake screen. Never wakes a locked one.
+    void NudgeScreen();
     // Set and persist the user brightness (10..100 %) from [ SET ] or MCP, apply it
     // unless the screen is asleep, and refresh the slider.
     void SetUserBrightness(int percent);
@@ -153,10 +160,12 @@ private:
     lv_obj_t* wifi_switch_ = nullptr;
     lv_obj_t* bt_switch_ = nullptr;
     lv_obj_t* dnd_switch_ = nullptr;
+    lv_obj_t* lock_voice_switch_ = nullptr;
     lv_obj_t* set_battery_label_ = nullptr;
 
     // Sleep / wake
     lv_obj_t* wake_catcher_ = nullptr;
+    DoubleTapDetector unlock_tap_{LOCK_DOUBLE_TAP_MS * 1000LL, LOCK_DOUBLE_TAP_PX};
     std::atomic<bool> asleep_{false};
     bool was_in_chat_ = false;  // OnSleepCheck: last state was listening / speaking
     bool system_message_shown_ = false;  // an alert is in the subtitle box
