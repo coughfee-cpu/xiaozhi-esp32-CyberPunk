@@ -1205,11 +1205,13 @@ if(CONFIG_BOARD_TYPE_ESP32_P4_FUNCTION_EV_BOARD)
         sdmmc
     )
 endif()
-# Cyberdeck Anya: MicroSD in SDMMC 1-bit mode for /sdcard/voice clips.
+# Cyberdeck Anya: MicroSD in SDMMC 1-bit mode for /sdcard/voice clips, and
+# esp_http_client for online radio / podcasts / music streaming.
 if(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_3_49_V2_CYBERDECK)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA
         esp_driver_sdmmc
         sdmmc
+        esp_http_client
     )
 endif()
 # 九川 ESP32-S3 板载 TF 卡走 SDMMC 1-bit 模式

@@ -699,30 +699,41 @@ void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
     lv_bar_set_range(affection_bar_, 0, 100);
     StyleBar(affection_bar_, kColorMagenta);
 
+    // Mood: a crisp outlined badge (the old boredom bar next to it is gone).
     mood_label_ = MakeLabel(hud, "HAPPY", kColorYellow);
-    lv_obj_set_width(mood_label_, 84);
+    lv_obj_set_width(mood_label_, 118);
     lv_label_set_long_mode(mood_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);  // fits "DISAPPOINTED"
-    lv_obj_set_pos(mood_label_, 176, 2);
-    boredom_bar_ = lv_bar_create(hud);
-    lv_obj_set_size(boredom_bar_, 50, 8);
-    lv_obj_set_pos(boredom_bar_, 262, 8);
-    lv_bar_set_range(boredom_bar_, 0, 100);
-    StyleBar(boredom_bar_, kColorYellow);
+    lv_obj_set_style_text_align(mood_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_border_color(mood_label_, lv_color_hex(kColorYellow), 0);
+    lv_obj_set_style_border_width(mood_label_, 1, 0);
+    lv_obj_set_style_radius(mood_label_, 3, 0);
+    lv_obj_set_style_pad_hor(mood_label_, 4, 0);
+    lv_obj_set_style_bg_color(mood_label_, lv_color_hex(kColorBg), 0);
+    lv_obj_set_style_bg_opa(mood_label_, LV_OPA_COVER, 0);
+    lv_obj_set_pos(mood_label_, 176, 1);
 
     anya_status_label_ = MakeLabel(hud, "", kColorCyan);
-    lv_obj_set_width(anya_status_label_, 170);
+    lv_obj_set_width(anya_status_label_, 184);
     lv_label_set_long_mode(anya_status_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(anya_status_label_, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_pos(anya_status_label_, 318, 2);
+    lv_obj_set_pos(anya_status_label_, 304, 2);
 
-    // Streaming subtitles
-    chat_message_label_ = MakeLabel(hud, kIdleSubtitle, kColorText);
-    lv_obj_set_size(chat_message_label_, 482, 74);
-    // Fixed 74 px box: long lines end in "..." instead of spilling over the
-    // buttons or under the next subtitle.
-    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_DOT);
+    // Streaming subtitles: a wrapped label in a 482 x 74 box that fills the
+    // space down to TALK / battery (3-4 lines). Text that doesn't fit scrolls
+    // up by itself (AutoScrollSubtitle) and can be dragged.
+    chat_scroll_ = lv_obj_create(hud);
+    lv_obj_remove_style_all(chat_scroll_);
+    lv_obj_set_pos(chat_scroll_, 6, 24);
+    lv_obj_set_size(chat_scroll_, 482, 74);
+    lv_obj_set_scroll_dir(chat_scroll_, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(chat_scroll_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(chat_scroll_, LV_OBJ_FLAG_SCROLL_ELASTIC);
+    lv_obj_remove_flag(chat_scroll_, LV_OBJ_FLAG_SCROLL_CHAIN);
+    chat_message_label_ = MakeLabel(chat_scroll_, kIdleSubtitle, kColorText);
+    lv_obj_set_width(chat_message_label_, 482);
+    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_WRAP);
     lv_obj_remove_flag(chat_message_label_, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_pos(chat_message_label_, 6, 24);
+    lv_obj_set_pos(chat_message_label_, 0, 0);
     lv_obj_set_style_text_line_space(chat_message_label_, 1, 0);
 
     // TALK spans the bottom-left action area up to the battery card.
@@ -1055,7 +1066,7 @@ void CyberdeckDisplay::SetChatMessage(const char* role, const char* content) {
     }
 }
 
-// One subtitle at a time: replaces the text and colour in place, resets any
+// One subtitle at a time: replaces the text and colour in place, resets the
 // scroll, and redraws the whole subtitle box so no earlier line can show through.
 void CyberdeckDisplay::SetSubtitle(const char* text, uint32_t color) {
     if (chat_message_label_ == nullptr) {
@@ -1063,8 +1074,37 @@ void CyberdeckDisplay::SetSubtitle(const char* text, uint32_t color) {
     }
     lv_label_set_text(chat_message_label_, text);
     lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(color), 0);
-    lv_obj_scroll_to(chat_message_label_, 0, 0, LV_ANIM_OFF);
-    lv_obj_invalidate(chat_message_label_);
+    AutoScrollSubtitle();
+}
+
+namespace {
+void SubtitleScrollCb(void* var, int32_t y) {
+    lv_obj_scroll_to_y(static_cast<lv_obj_t*>(var), y, LV_ANIM_OFF);
+}
+}  // namespace
+
+// Long replies: show the first lines, then glide to the end (about 25 px/s)
+// so the newest words stay readable without touching the screen.
+void CyberdeckDisplay::AutoScrollSubtitle() {
+    lv_obj_t* box = chat_scroll_;
+    if (box == nullptr) {
+        return;
+    }
+    lv_anim_delete(box, SubtitleScrollCb);
+    lv_obj_update_layout(box);
+    lv_obj_scroll_to_y(box, 0, LV_ANIM_OFF);
+    int32_t overflow = lv_obj_get_height(chat_message_label_) - lv_obj_get_content_height(box);
+    if (overflow > 0) {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, box);
+        lv_anim_set_exec_cb(&a, SubtitleScrollCb);
+        lv_anim_set_values(&a, 0, overflow);
+        lv_anim_set_delay(&a, 1800);
+        lv_anim_set_duration(&a, static_cast<uint32_t>(std::min<int32_t>(overflow * 40, 12000)));
+        lv_anim_start(&a);
+    }
+    lv_obj_invalidate(box);
 }
 
 void CyberdeckDisplay::ShowNotification(const char* notification, int duration_ms) {
@@ -1094,6 +1134,7 @@ void CyberdeckDisplay::RemoveChatMessage(const char* role, const char* content) 
     if (chat_message_label_ != nullptr && content != nullptr &&
         strcmp(lv_label_get_text(chat_message_label_), content) == 0) {
         lv_label_set_text(chat_message_label_, "");
+        AutoScrollSubtitle();
     }
 }
 
@@ -1101,6 +1142,7 @@ void CyberdeckDisplay::ClearChatMessages() {
     DisplayLockGuard lock(this);
     if (chat_message_label_ != nullptr) {
         lv_label_set_text(chat_message_label_, "");
+        AutoScrollSubtitle();
     }
 }
 
@@ -1478,8 +1520,7 @@ void CyberdeckDisplay::OnUiTick() {
     }
 
     // 1 Hz HUD refresh
-    if (affection_bar_ == nullptr || affection_label_ == nullptr || boredom_bar_ == nullptr ||
-        anya_status_label_ == nullptr) {
+    if (affection_bar_ == nullptr || affection_label_ == nullptr || anya_status_label_ == nullptr) {
         return;
     }
     char buf[48];
@@ -1487,7 +1528,6 @@ void CyberdeckDisplay::OnUiTick() {
     lv_bar_set_value(affection_bar_, affection, LV_ANIM_ON);
     snprintf(buf, sizeof(buf), "AFF %d", affection);
     lv_label_set_text(affection_label_, buf);
-    lv_bar_set_value(boredom_bar_, behavior.boredom(), LV_ANIM_ON);
 
     if (mood_label_ != nullptr) {
         // Same order as AnyaBehaviorManager::Mood.
@@ -1501,10 +1541,10 @@ void CyberdeckDisplay::OnUiTick() {
         const char* name = AnyaBehaviorManager::MoodName(mood);
         if (strcmp(lv_label_get_text(mood_label_), name) != 0) {
             lv_label_set_text(mood_label_, name);
-            lv_obj_set_style_text_color(
-                mood_label_,
-                lv_color_hex(kMoodColors[static_cast<int>(mood) % AnyaBehaviorManager::kMoodCount]),
-                0);
+            lv_color_t color =
+                lv_color_hex(kMoodColors[static_cast<int>(mood) % AnyaBehaviorManager::kMoodCount]);
+            lv_obj_set_style_text_color(mood_label_, color, 0);
+            lv_obj_set_style_border_color(mood_label_, color, 0);
         }
     }
 

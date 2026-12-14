@@ -10,7 +10,10 @@
 
 // [ MP3 ] tab (640 x 150 viewport):
 //   cover 96x96 | title / artist / album / seek bar | visualizer 200x100
-//   PREV  PLAY  NEXT  RPT                                              VIZ  RESCAN
+//   PREV  PLAY  NEXT  RPT                                        VIZ RADIO DJ
+// RADIO opens a list of the built-in stations (OnlineAudio); DJ toggles Radio
+// DJ Host Mode. Streams show their source (RADIO / PODCAST / ONLINE), LIVE
+// instead of a duration and BUFFERING while the network catches up.
 // Build() and Tick() run in the LVGL task with the display lock held.
 class Mp3Page {
 public:
@@ -26,11 +29,14 @@ private:
     void RefreshCover();
     void RefreshButtons();
     void CycleViz();
+    void BuildRadioPanel(lv_obj_t* page);
+    void ShowRadio(bool show);
     static std::atomic<int> pending_viz_;
 
     static void OnButton(lv_event_t* e);
     static void OnSeek(lv_event_t* e);
     static void OnVizClicked(lv_event_t* e);
+    static void OnStation(lv_event_t* e);
 
     lv_obj_t* page_ = nullptr;
     lv_obj_t* cover_img_ = nullptr;
@@ -47,6 +53,9 @@ private:
     lv_obj_t* viz_img_ = nullptr;
     lv_obj_t* empty_panel_ = nullptr;
     lv_obj_t* empty_label_ = nullptr;
+    lv_obj_t* radio_btn_ = nullptr;
+    lv_obj_t* dj_btn_ = nullptr;
+    lv_obj_t* radio_panel_ = nullptr;
 
     uint16_t* cover_buf_ = nullptr;
     uint16_t* viz_buf_ = nullptr;
@@ -60,6 +69,9 @@ private:
     int shown_state_ = -1;
     int shown_repeat_ = -1;
     bool shown_held_ = false;
+    bool shown_buffering_ = false;
+    bool shown_streaming_ = false;
+    int shown_dj_ = -1;
     uint32_t shown_second_ = UINT32_MAX;
     bool seeking_ = false;
 };

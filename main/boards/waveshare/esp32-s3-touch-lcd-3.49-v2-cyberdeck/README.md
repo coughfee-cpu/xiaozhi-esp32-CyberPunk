@@ -60,8 +60,11 @@ ES7210 reference channel. The Cyberdeck differences are:
   The battery turns red below 15 %.
 - `[ ANYA ]`: 64 × 64 pixel-art portrait drawn at 2×, with blinking, idle fidgets,
   a Work/DND desk pose, an armored Henshin pose and lip-sync while XiaoZhi speaks.
-  The HUD shows subtitles, live affection (AFF) and mood, a wide TALK button and a
-  battery chip (tap it to see the exact voltage). Henshin is on a long press of the
+  The HUD shows live affection (AFF, with its bar) and mood (an outlined badge),
+  subtitles, a wide TALK button and a battery chip (tap it to see the exact voltage).
+  Subtitles wrap in a 482 × 74 box that fills the space down to TALK (3–4 lines);
+  a longer reply shows its first lines, then glides to the end by itself (and can be
+  dragged). Henshin is on a long press of the
   portrait or BOOT.
   - AFF +1 when you tap the portrait (2 s anti-spam) and when a voice chat starts
     (once per 2 min). Saved in NVS.
@@ -89,7 +92,8 @@ ES7210 reference channel. The Cyberdeck differences are:
     - `self.cyberdeck.set_mood` (HAPPY, SHY, SURPRISED, BORED, SLEEPY, ANGRY, SAD,
       DISAPPOINTED, CURIOUS, DIZZY)
     - `self.cyberdeck.get_status`
-    - `self.tama.get_status` / `self.tama.care` (see the TAMA section)
+    - `self.tama.get_status` / `care` / `select_egg` / `shop_equip` (see the TAMA section)
+    - `self.audio.*`: online radio, podcasts, music API and DJ mode (see "Online audio")
     - `self.music.list_tracks`: up to 30 tracks with their number, title and artist
     - `self.music.play`: `query` (title / artist text) or `index` (1-based). It opens the
       MP3 tab. Anya finishes her short confirmation, then the voice session ends (no extra
@@ -269,9 +273,23 @@ ES7210 reference channel. The Cyberdeck differences are:
     `offline_catch_up` (minutes, slept minutes, decay-paused minutes, care
     mistakes added, day-care actions, evolution). Also included in
     `self.cyberdeck.get_status` as `tama`.
-  - `self.tama.care`: `feed_food`, `feed_snack`, `clean_poop`, `clean_room`,
-    `play`, `daycare_on`, `daycare_off`, `explore`, `lights_off`, `lights_on`.
-    Feeding prefers a stocked favourite.
+    It also has `evolution` (minutes, care mistakes and steps in this stage,
+    minutes to the next stage), `inventory` (meals, snacks, wearables and rooms
+    owned) and `relationships` (hearts with everyone met, `can_mate`).
+  - `self.tama.care` (`action`, optional `item`): `feed_food`, `feed_snack`
+    (`item` names a meal or snack, e.g. `Synth-Noodles`, `Neon-Boba`; else a
+    stocked favourite first), `pet`, `clean_poop`, `clean_room`, `play`,
+    `daycare_on`, `daycare_off`, `explore` (`item` = one of the 5 places, else
+    random), `mate` (`item` = partner, else the first with 5/5 hearts),
+    `lights_off`, `lights_on`.
+  - `self.tama.select_egg` (`egg` = `neon_bio` / `chrome_core`, `restart`):
+    picks the egg for a new game or after mating. `restart = true` replaces a
+    living pet with a new generation-1 egg (credits, items and hearts reset).
+  - `self.tama.shop_equip` (`action` = `list` / `buy` / `equip` / `unequip`,
+    `category` = `food` / `snack` / `wear` / `room` or empty, `item` = a name
+    such as "gold crown" or a 1-based number). Equipping something not owned
+    buys it first when affordable. Names are matched loosely by `tama_voice.*`
+    (host-tested).
 
 ## MP3 player (`[ MP3 ]`)
 
@@ -302,8 +320,9 @@ ES7210 reference channel. The Cyberdeck differences are:
   **TALK** on the ANYA tab. It comes back as soon as playback pauses or stops.
 - **Layout:** 96 × 96 cover, title, artist, album,
   seek bar (`mm:ss / mm:ss`, drag to seek), **PREV / PLAY / NEXT**,
-  **RPT** (`OFF` → `ALL` → `ONE`, saved in NVS) and **VIZ** (also tap the
-  visualizer).
+  **RPT** (`OFF` → `ALL` → `ONE`, saved in NVS), the visualizer mode button
+  (`DRIVE` / `MATRIX` / `CITY`; also tap the visualizer), **RADIO** (the station
+  list) and **DJ** (Radio DJ Host Mode). **RESCAN** is on the "NO SD" panel.
 - **Metadata:**
   - ID3v2.2–2.4 (`TIT2`, `TPE1`, `TALB`, `APIC`) and ID3v1 are read.
   - When the artist tag is missing, a title tag of the form "Artist - Title" is
@@ -318,6 +337,55 @@ ES7210 reference channel. The Cyberdeck differences are:
   neon signs, flying traffic, rooftop EQ towers). All follow the music's level
   and 8 spectrum bands, measured on the samples being played, and redraw at up
   to 15 FPS, only while the tab is visible and the screen is on.
+
+
+## Online audio (radio, podcasts, music API, DJ mode)
+
+Streams play through the same decoder / writer pipeline as the SD files (24 kHz
+ES8311, 150 Hz high-pass, limiter, voice-chat holds). Network work runs on
+core 0: a fetch task (`net_audio`, priority 4) fills a 128 KB PSRAM byte ring,
+and a lookup worker (`online_audio`, priority 2) does searches. Decoding stays
+on core 1. Formats: MP3 and AAC / AAC+ (ADTS) over HTTP or HTTPS, chunked or not,
+`.m3u` / `.pls` playlists and redirects. HLS (`.m3u8`), MP4 / M4A, Ogg and FLAC
+are not supported. Wi-Fi must be on.
+
+- **Radio** (`self.audio.play_radio`, or **RADIO** on the MP3 tab): 21 built-in
+  stations (Cyberpunk / synthwave: Nightride FM, Darksynth, Chillsynth, DEF CON
+  Radio, SomaFM; Malaysia: Hitz, Era, Fly FM, BFM 89.9; Japan: J-Pop Powerplay,
+  Shonan Beach FM, Vocaloid Radio; China / Taiwan: Hit FM, ICRT; UK: Capital,
+  Heart, Absolute; USA: KEXP, WNYC, KCRW). Stations without a fixed URL, and
+  anything else ("radio from Brazil", "jazz"), are looked up on the public
+  [Radio Browser](https://www.radio-browser.info/) API by name, country or tag
+  (MP3 / AAC only, most votes first). The time shows `LIVE`; the ICY
+  `StreamTitle` replaces the title. NEXT / PREV switch stations. After a voice
+  chat or a pause, live radio skips the stale buffer.
+- **Podcasts** (`self.audio.play_podcast`): iTunes podcast search, then the
+  show's RSS feed (newest MP3 `<enclosure>` first). NEXT plays the next older
+  episode.
+- **Online music** (`self.audio.play_music`): needs a music API **you** run or
+  trust; none is built in. Set it with `self.audio.set_music_api` (url, type,
+  source) or a `/sdcard/music_api.txt` file (line 1 URL, line 2 type, line 3
+  source; read at boot). Types:
+  - `netease`: [NeteaseCloudMusicApi](https://github.com/Binaryify/NeteaseCloudMusicApi)
+    (`/cloudsearch`, then `/song/url/v1`)
+  - `meting`: Meting API (`server=…&type=search`); `source` netease, qq (tencent),
+    kugou, kuwo or baidu
+  - `gd`: GD Studio style `api.php` (`types=search`, then `types=url`)
+  - `xiaozhi`: a XiaoZhi music proxy (`/stream_pcm?song=&artist=`)
+  - `auto` guesses from the URL. The first three search results are tried; NEXT
+    plays the next one. Saved in NVS (`music_api`, `music_api_t`, `music_src`).
+- **Radio DJ Host Mode** (`self.audio.start_dj_session` with `source` sd / radio /
+  music / podcast and a `query`, or the **DJ** button): Anya opens the show in
+  character (time, battery, steps, a music fact), then the first track starts when
+  she finishes. At each track end (or a voice "next") the device sends
+  `[DJ_NEXT] Up next: Title - Artist | 23:41 | battery 78% | 4210 steps` as a
+  wake-word invocation; she answers with a short transition and the music waits
+  for her (up to 20 s). On radio, a new ICY title gets a `[DJ_RADIO]` comment at
+  most every 10 minutes. Cues are skipped with DND on, Wi-Fi off or while a chat
+  is open. `self.audio.stop_dj_session` (or the button) turns it off. Add the
+  `[DJ_*]` lines from `CLAUDE.md` §4 to the xiaozhi.me role prompt.
+- `self.cyberdeck.get_status` `mp3` reports `source`, `live`, `buffering`,
+  `error`, `dj_mode` and the configured `music_api`.
 
 ## Offline voice clips
 

@@ -10,6 +10,8 @@
 #include <esp_timer.h>
 #include <nvs.h>
 
+#include "tama_voice.h"
+
 namespace {
 
 constexpr const char* TAG = "TamaGame";
@@ -324,9 +326,233 @@ tama::Result TamaGame::Care(const std::string& action) {
         bool off = action == "lights_off";
         return Do([off](Engine& e) { return e.SetLights(off); });
     }
+    if (action == "pet") {
+        return PetTap();
+    }
     Result r;
     snprintf(r.msg, sizeof(r.msg), "unknown action");
     return r;
+}
+
+namespace {
+tama::Result FailMsg(const char* msg) {
+    tama::Result r;
+    snprintf(r.msg, sizeof(r.msg), "%s", msg);
+    return r;
+}
+}  // namespace
+
+tama::Result TamaGame::Care(const std::string& action, const std::string& item) {
+    using tama::Engine;
+    using tama::Result;
+    if (item.empty() && action != "mate") {
+        return Care(action);
+    }
+    if (action == "feed_food" || action == "feed_snack" || action == "feed") {
+        // A named dish: meals first, then snacks ("feed it Neon-Boba").
+        int meal = action == "feed_snack" ? -1 : tama_voice::MatchFood(item);
+        int snack = action == "feed_food" ? -1 : tama_voice::MatchSnack(item);
+        if (meal < 0 && snack < 0 && action != "feed") {
+            meal = tama_voice::MatchFood(item);
+            snack = tama_voice::MatchSnack(item);
+        }
+        if (meal >= 0) {
+            return Do([meal](Engine& e) { return e.Feed(meal); });
+        }
+        if (snack >= 0) {
+            return Do([snack](Engine& e) { return e.Snack(snack); });
+        }
+        return FailMsg("Unknown food: see shop_equip list");
+    }
+    if (action == "explore") {
+        int dest = tama_voice::MatchDestination(item);
+        if (dest < 0) {
+            return FailMsg("Places: Neon Alley, Akiba, Chrome Docks, Sky-Spire, Sewer");
+        }
+        return Do([dest](Engine& e) { return e.Explore(dest); });
+    }
+    if (action == "mate") {
+        int npc = item.empty() ? -1 : tama_voice::MatchNpc(item);
+        if (!item.empty() && npc < 0) {
+            return FailMsg("Unknown partner");
+        }
+        return Do([npc](Engine& e) {
+            int partner = npc;
+            for (int i = 0; partner < 0 && i < tama::kNpcs; i++) {
+                if (e.can_mate(i)) {
+                    partner = i;
+                }
+            }
+            if (partner < 0) {
+                return e.Mate(0);  // reports why not
+            }
+            return e.Mate(partner);
+        });
+    }
+    return Care(action);
+}
+
+tama::Result TamaGame::SelectEgg(const std::string& egg, bool restart) {
+    int type = tama_voice::MatchEgg(egg);
+    if (type < 0) {
+        return FailMsg("Egg: neon_bio or chrome_core");
+    }
+    return Do([type, restart](tama::Engine& e) {
+        if (!e.state().choosing_egg) {
+            if (!restart) {
+                tama::Result r;
+                snprintf(r.msg, sizeof(r.msg), "You already have %s (restart=true to start over)",
+                         e.species().name);
+                return r;
+            }
+            e.Reset();
+        }
+        return e.ChooseEgg(type);
+    });
+}
+
+tama::Result TamaGame::ShopEquip(const std::string& action, const std::string& category,
+                                 const std::string& item, int index) {
+    using tama::Engine;
+    const std::string cat = tama_voice::Key(category);
+    const bool buy = action == "buy";
+    const bool equip = action == "equip" || action == "use";
+    const bool unequip = action == "unequip" || action == "take_off" || action == "remove";
+    if (!buy && !equip && !unequip) {
+        return FailMsg("action: buy, equip, unequip or list");
+    }
+    if (unequip) {
+        return Do([](Engine& e) { return e.EquipWear(-1); });
+    }
+    std::string name = item;
+    if (name.empty() && index > 0) {
+        name = std::to_string(index);
+    }
+    if (name.empty()) {
+        return FailMsg("Say which item (name or number)");
+    }
+    const bool any = cat.empty();
+    // Rooms
+    if (any || cat == "room" || cat == "rooms" || cat == "background" || cat == "bg") {
+        int bg = tama_voice::MatchBackground(name);
+        if (bg >= 0 && (!any || tama_voice::Key(name).size() >= 3)) {
+            return Do([bg, buy](Engine& e) {
+                if (buy || !e.owns_bg(bg)) {
+                    tama::Result r = e.owns_bg(bg) ? tama::Result{} : e.BuyBackground(bg);
+                    if (!e.owns_bg(bg)) {
+                        return r;
+                    }
+                }
+                return e.EquipBackground(bg);
+            });
+        }
+    }
+    // Wearables
+    if (any || cat == "wear" || cat == "wearable" || cat == "wearables" || cat == "accessory") {
+        int kind, color;
+        if (tama_voice::MatchWear(name, kind, color)) {
+            return Do([kind, color, buy](Engine& e) {
+                int c = color;
+                if (c < 0) {  // colour not said: one you own, else Neon
+                    c = 0;
+                    for (int k = 0; k < 3; k++) {
+                        if (e.owns_wear(kind * 3 + k)) {
+                            c = k;
+                            break;
+                        }
+                    }
+                }
+                int w = kind * 3 + c;
+                if (!e.owns_wear(w)) {
+                    tama::Result r = e.BuyWear(w);
+                    if (!e.owns_wear(w)) {
+                        return r;
+                    }
+                    if (buy) {
+                        e.EquipWear(w);
+                        return r;
+                    }
+                }
+                if (e.state().wear_equipped == w) {
+                    tama::Result r;
+                    r.ok = true;
+                    snprintf(r.msg, sizeof(r.msg), "Already wearing it");
+                    return r;
+                }
+                return e.EquipWear(w);
+            });
+        }
+    }
+    // Food: buying stocks the bag; "equip" means eat it now.
+    if (any || cat == "food" || cat == "meal" || cat == "meals") {
+        int f = tama_voice::MatchFood(name);
+        if (f >= 0) {
+            return buy ? Do([f](Engine& e) { return e.BuyFood(f); }) : Do([f](Engine& e) { return e.Feed(f); });
+        }
+    }
+    if (any || cat == "snack" || cat == "snacks") {
+        int sn = tama_voice::MatchSnack(name);
+        if (sn >= 0) {
+            return buy ? Do([sn](Engine& e) { return e.BuySnack(sn); })
+                       : Do([sn](Engine& e) { return e.Snack(sn); });
+        }
+    }
+    return FailMsg("Not in the shop: try shop_equip list");
+}
+
+cJSON* TamaGame::ShopJson(const std::string& category) const {
+    tama::Engine e = EngineCopy();
+    const tama::PetState& s = e.state();
+    const std::string cat = tama_voice::Key(category);
+    const bool any = cat.empty();
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "credits", s.credits);
+    if (any || cat.rfind("food", 0) == 0 || cat.rfind("meal", 0) == 0) {
+        cJSON* arr = cJSON_AddArrayToObject(root, "meals");
+        for (int i = 0; i < tama::kFoods; i++) {
+            cJSON* o = cJSON_CreateObject();
+            cJSON_AddStringToObject(o, "name", tama::kFoodTable[i].name);
+            cJSON_AddNumberToObject(o, "price", tama::kFoodTable[i].price);
+            cJSON_AddNumberToObject(o, "hunger", tama::kFoodTable[i].hunger);
+            cJSON_AddNumberToObject(o, "owned", s.food_inv[i]);
+            cJSON_AddItemToArray(arr, o);
+        }
+    }
+    if (any || cat.rfind("snack", 0) == 0) {
+        cJSON* arr = cJSON_AddArrayToObject(root, "snacks");
+        for (int i = 0; i < tama::kSnacks; i++) {
+            cJSON* o = cJSON_CreateObject();
+            cJSON_AddStringToObject(o, "name", tama::kSnackTable[i].name);
+            cJSON_AddNumberToObject(o, "price", tama::kSnackTable[i].price);
+            cJSON_AddNumberToObject(o, "happiness", tama::kSnackTable[i].happy);
+            cJSON_AddNumberToObject(o, "owned", s.snack_inv[i]);
+            cJSON_AddItemToArray(arr, o);
+        }
+    }
+    if (any || cat.rfind("wear", 0) == 0 || cat == "accessory") {
+        cJSON* arr = cJSON_AddArrayToObject(root, "wearables");
+        for (int i = 0; i < tama::kWearables; i++) {
+            cJSON* o = cJSON_CreateObject();
+            std::string n = std::string(tama::kWearColorNames[i % 3]) + " " + tama::kWearKindNames[i / 3];
+            cJSON_AddStringToObject(o, "name", n.c_str());
+            cJSON_AddNumberToObject(o, "price", tama::WearPrice(i));
+            cJSON_AddBoolToObject(o, "owned", e.owns_wear(i));
+            if (s.wear_equipped == i) cJSON_AddBoolToObject(o, "wearing", true);
+            cJSON_AddItemToArray(arr, o);
+        }
+    }
+    if (any || cat.rfind("room", 0) == 0 || cat == "background" || cat == "bg") {
+        cJSON* arr = cJSON_AddArrayToObject(root, "rooms");
+        for (int i = 0; i < tama::kBackgrounds; i++) {
+            cJSON* o = cJSON_CreateObject();
+            cJSON_AddStringToObject(o, "name", tama::kBackgroundNames[i]);
+            cJSON_AddNumberToObject(o, "price", tama::BackgroundPrice(i));
+            cJSON_AddBoolToObject(o, "owned", e.owns_bg(i));
+            if (s.bg_equipped == i) cJSON_AddBoolToObject(o, "equipped", true);
+            cJSON_AddItemToArray(arr, o);
+        }
+    }
+    return root;
 }
 
 tama::Result TamaGame::PetTap() {
@@ -423,6 +649,58 @@ cJSON* TamaGame::StatusJson() const {
     if (!s.choosing_egg && e.favorite().meal >= 0) {
         cJSON_AddStringToObject(root, "favorite_meal", tama::kFoodTable[e.favorite().meal].name);
         cJSON_AddStringToObject(root, "favorite_snack", tama::kSnackTable[e.favorite().snack].name);
+    }
+    // Evolution: time in the stage and what the next branch depends on.
+    if (!s.choosing_egg) {
+        cJSON* evo = cJSON_AddObjectToObject(root, "evolution");
+        cJSON_AddNumberToObject(evo, "stage_minutes", s.stage_min);
+        cJSON_AddNumberToObject(evo, "stage_care_mistakes", s.stage_cm);
+        cJSON_AddNumberToObject(evo, "stage_steps", s.stage_steps);
+        uint32_t need = e.stage() == tama::Stage::kEgg    ? tama::kEggMinutes
+                        : e.stage() == tama::Stage::kBaby ? tama::kBabyMinutes
+                        : e.stage() == tama::Stage::kTeen ? tama::kTeenMinutes
+                                                          : 0;
+        if (need > 0) {
+            cJSON_AddNumberToObject(evo, "next_stage_in_minutes", need > s.stage_min ? need - s.stage_min : 0);
+            cJSON_AddStringToObject(evo, "note",
+                                    "fewer care mistakes give a better form; adults also depend on steps walked");
+        } else {
+            cJSON_AddStringToObject(evo, "note", "final adult form; mate at 5/5 hearts for a new generation");
+        }
+    }
+    // Inventory (owned items only, to keep the reply short).
+    cJSON* inv = cJSON_AddObjectToObject(root, "inventory");
+    std::string meals, snacks, wears, rooms;
+    for (int i = 0; i < tama::kFoods; i++) {
+        if (s.food_inv[i] > 0) meals += std::string(tama::kFoodTable[i].name) + " x" + std::to_string(s.food_inv[i]) + ", ";
+    }
+    for (int i = 0; i < tama::kSnacks; i++) {
+        if (s.snack_inv[i] > 0) snacks += std::string(tama::kSnackTable[i].name) + " x" + std::to_string(s.snack_inv[i]) + ", ";
+    }
+    for (int i = 0; i < tama::kWearables; i++) {
+        if (e.owns_wear(i)) wears += std::string(tama::kWearColorNames[i % 3]) + " " + tama::kWearKindNames[i / 3] + ", ";
+    }
+    for (int i = 0; i < tama::kBackgrounds; i++) {
+        if (e.owns_bg(i)) rooms += std::string(tama::kBackgroundNames[i]) + ", ";
+    }
+    for (std::string* str : {&meals, &snacks, &wears, &rooms}) {
+        if (str->size() >= 2) str->resize(str->size() - 2);
+    }
+    cJSON_AddStringToObject(inv, "meals", meals.empty() ? "Cyber-Ration (free)" : meals.c_str());
+    cJSON_AddStringToObject(inv, "snacks", snacks.c_str());
+    cJSON_AddStringToObject(inv, "wearables", wears.c_str());
+    cJSON_AddStringToObject(inv, "rooms", rooms.c_str());
+    // Relationships: everyone met so far (hidden characters once unlocked).
+    cJSON* rel = cJSON_AddArrayToObject(root, "relationships");
+    for (int i = 0; i < tama::kNpcs; i++) {
+        if (!e.met(i) && s.hearts[i] == 0) {
+            continue;
+        }
+        cJSON* o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "name", tama::kNpcTable[i].name);
+        cJSON_AddNumberToObject(o, "hearts", s.hearts[i]);
+        if (e.can_mate(i)) cJSON_AddBoolToObject(o, "can_mate", true);
+        cJSON_AddItemToArray(rel, o);
     }
     return root;
 }

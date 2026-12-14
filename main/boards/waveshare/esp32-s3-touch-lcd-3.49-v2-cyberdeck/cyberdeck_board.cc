@@ -38,6 +38,7 @@
 #include "esp_io_expander_tca9554.h"
 #include "esp_lcd_axs15231b.h"
 #include "mcp_server.h"
+#include "online_audio.h"
 #include "mp3_page.h"
 #include "music_player.h"
 #include "sd_voice.h"
@@ -432,6 +433,21 @@ private:
                     cJSON* mp3 = cJSON_AddObjectToObject(root, "mp3");
                     cJSON_AddStringToObject(mp3, "state", MusicStateName(player.state()));
                     cJSON_AddNumberToObject(mp3, "tracks", info.count);
+                    cJSON_AddStringToObject(mp3, "source",
+                                            info.source.empty() ? "microsd" : Lower(info.source).c_str());
+                    if (player.streaming()) {
+                        cJSON_AddBoolToObject(mp3, "live", player.stream_live());
+                        cJSON_AddBoolToObject(mp3, "buffering", player.buffering());
+                        cJSON_AddStringToObject(mp3, "title", info.title.c_str());
+                        cJSON_AddStringToObject(mp3, "artist", info.artist.c_str());
+                        cJSON_AddStringToObject(mp3, "station_or_album", info.album.c_str());
+                    }
+                    if (!info.error.empty()) {
+                        cJSON_AddStringToObject(mp3, "error", info.error.c_str());
+                    }
+                    cJSON_AddBoolToObject(mp3, "dj_mode", OnlineAudio::GetInstance().dj_active());
+                    cJSON_AddStringToObject(mp3, "music_api",
+                                            OnlineAudio::GetInstance().music_api_summary().c_str());
                     if (info.index >= 0) {
                         cJSON_AddStringToObject(mp3, "title", info.title.c_str());
                         cJSON_AddStringToObject(mp3, "artist", info.artist.c_str());
@@ -490,12 +506,14 @@ private:
             });
 
         RegisterMusicTools(mcp);
+        RegisterTamaTools(mcp);
+        RegisterAudioTools();
     }
 
     // self.music.*: lets the assistant browse and drive the [ MP3 ] player.
     // Every action is queued to the player task and returns at once; nothing
     // here waits on audio or takes the LVGL lock except ShowTab().
-    void RegisterMusicTools(McpServer& mcp) {
+    __attribute__((noinline)) void RegisterMusicTools(McpServer& mcp) {
         mcp.AddTool(
             "self.music.list_tracks",
             "List the songs on the Cyberdeck's microSD card (/sdcard/music and the card root). "
@@ -583,47 +601,6 @@ private:
             });
 
         mcp.AddTool(
-            "self.tama.get_status",
-            "Get the [ TAMA ] virtual pet's status: species, stage (egg / baby / teen / adult), "
-            "generation, hunger and happiness (0-5), poop count, sickness, credits, care mistakes, "
-            "whether it needs care (alert + reasons), whether ANYA DAY CARE is on, its sleep state "
-            "(awake / sleeping / napping, lights_on, bedtime window) and offline_catch_up (what "
-            "happened while the deck was off: minutes, sleep, care mistakes, evolution). Use it to "
-            "tell the user how their pet is doing.",
-            PropertyList(), [](const PropertyList&) -> ReturnValue {
-                return TamaGame::GetInstance().StatusJson();
-            });
-
-        mcp.AddTool(
-            "self.tama.care",
-            "Take care of the [ TAMA ] virtual pet for the user. action: feed_food (best stocked "
-            "food, else the free Cyber-Ration), feed_snack (raises happiness, may cost credits), "
-            "clean_poop, clean_room (deep clean that cures sickness, 20 credits), play, "
-            "daycare_on / daycare_off (Anya auto-cares offline, and turns the lights off at bedtime), "
-            "explore (adults only: a trip to meet NPCs and find credits or items), lights_off / "
-            "lights_on (the pet sleeps at night: turn the lights off at bedtime, or it costs a care "
-            "mistake after 30 min; a sleeping pet can't eat or play). Returns what happened.",
-            PropertyList({Property("action", kPropertyTypeString)}),
-            [](const PropertyList& properties) -> ReturnValue {
-                std::string action = Lower(properties["action"].value<std::string>());
-                static const char* const kActions[] = {"feed_food", "feed_snack",  "clean_poop",
-                                                       "clean_room", "play",       "daycare_on",
-                                                       "daycare_off", "explore",  "lights_off",
-                                                       "lights_on"};
-                bool known = false;
-                for (const char* a : kActions) {
-                    known = known || action == a;
-                }
-                if (!known) {
-                    return std::string(
-                        "error: action must be feed_food, feed_snack, clean_poop, clean_room, play, "
-                        "daycare_on, daycare_off, explore, lights_off or lights_on");
-                }
-                tama::Result r = TamaGame::GetInstance().Care(action);
-                return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
-            });
-
-        mcp.AddTool(
             "self.music.control",
             "Control the MP3 player. action: pause, resume, stop, next, prev, repeat_off, "
             "repeat_all, repeat_one, viz_drive, viz_matrix or viz_city (the visualizer shown "
@@ -641,6 +618,13 @@ private:
                     player.Resume();
                 } else if (action == "stop") {
                     player.Stop();
+                } else if (action == "next" && OnlineAudio::GetInstance().dj_active()) {
+                    // DJ mode: the next track waits for Anya's spoken transition.
+                    Application::GetInstance().EndConversationAfterSpeech();
+                    std::string next = OnlineAudio::GetInstance().DjSkip();
+                    return next.empty() ? std::string("ok: next")
+                                        : "ok: DJ mode, introduce the next track in one short DJ "
+                                          "sentence: " + next;
                 } else if (action == "next") {
                     Application::GetInstance().EndConversationAfterSpeech();
                     player.Next();
@@ -665,6 +649,219 @@ private:
                         "repeat_all, repeat_one, viz_drive, viz_matrix or viz_city");
                 }
                 return std::string("ok: ") + action;
+            });
+    }
+
+    // self.tama.*: full voice control of the [ TAMA ] pet (TamaGame does the
+    // work under its own lock; nothing here touches LVGL).
+    __attribute__((noinline)) void RegisterTamaTools(McpServer& mcp) {
+        mcp.AddTool(
+            "self.tama.get_status",
+            "Get the [ TAMA ] virtual pet's full status: species, stage (egg / baby / teen / adult), "
+            "generation, hunger and happiness (0-5), poop count, sickness, credits, care mistakes, "
+            "whether it needs care (alert + reasons), ANYA DAY CARE, its sleep state (awake / "
+            "sleeping / napping, lights_on, bedtime window), offline_catch_up (what happened while "
+            "the deck was off), evolution (minutes in this stage, care mistakes, steps, minutes to "
+            "the next stage), inventory (meals, snacks, wearables, rooms owned) and relationships "
+            "(hearts with each character met, can_mate). Use it to tell the user how their pet is "
+            "doing.",
+            PropertyList(), [](const PropertyList&) -> ReturnValue {
+                return TamaGame::GetInstance().StatusJson();
+            });
+
+        mcp.AddTool(
+            "self.tama.care",
+            "Take care of the [ TAMA ] virtual pet for the user. action: feed_food (a meal; with "
+            "`item` a named meal, e.g. Synth-Noodles, Byte-Burger, Nano-Bento, Katsu-Don, "
+            "Wagyu-Skewer, else the best stocked one or the free Cyber-Ration), feed_snack (a "
+            "snack that raises happiness; `item` e.g. Neon-Boba, Plasma-Donut, Volt-Candy, "
+            "Holo-Mochi, Yuzu-Fizz; unstocked food is bought with credits), pet (a head pat, +1 "
+            "happiness at most every 18 s), clean_poop, clean_room (deep clean that cures "
+            "sickness, 20 credits), play, daycare_on / daycare_off (Anya auto-cares offline and "
+            "turns the lights off at bedtime), explore (adults only; `item` = Neon Alley, Akiba "
+            "Grid, Chrome Docks, Sky-Spire or Undercity Sewer, else random), mate (adults with 5/5 "
+            "hearts; `item` = the partner's name, else the first eligible one; then a new egg "
+            "must be chosen with self.tama.select_egg), lights_off / lights_on (at bedtime turn "
+            "the lights off, or it costs a care mistake after 30 min; a sleeping pet can't eat or "
+            "play). Returns what happened.",
+            PropertyList({Property("action", kPropertyTypeString), Property("item", kPropertyTypeString, "")}),
+            [](const PropertyList& properties) -> ReturnValue {
+                std::string action = Lower(properties["action"].value<std::string>());
+                const std::string item = properties["item"].value<std::string>();
+                static const char* const kActions[] = {
+                    "feed_food", "feed_snack", "feed", "pet",     "clean_poop", "clean_room", "play",
+                    "daycare_on", "daycare_off", "explore", "mate", "lights_off", "lights_on"};
+                bool known = false;
+                for (const char* a : kActions) {
+                    known = known || action == a;
+                }
+                if (!known) {
+                    return std::string(
+                        "error: action must be feed_food, feed_snack, pet, clean_poop, clean_room, play, "
+                        "daycare_on, daycare_off, explore, mate, lights_off or lights_on");
+                }
+                tama::Result r = TamaGame::GetInstance().Care(action, item);
+                return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
+            });
+
+        RegisterTamaShopTools(mcp);
+    }
+
+    __attribute__((noinline)) void RegisterTamaShopTools(McpServer& mcp) {
+        mcp.AddTool(
+            "self.tama.select_egg",
+            "Choose the [ TAMA ] egg: egg = neon_bio (Neon Bio-Egg: Bit-Slime line) or chrome_core "
+            "(Chrome Core-Egg: Micro-Bot line). Use it when there is no pet yet or after mating "
+            "(get_status species \"none\"). restart = true replaces a living pet with a brand-new "
+            "egg (generation 1; credits, items and relationships reset): only when the user "
+            "clearly asks to start over, and confirm with them first.",
+            PropertyList({Property("egg", kPropertyTypeString), Property("restart", kPropertyTypeBoolean, false)}),
+            [](const PropertyList& properties) -> ReturnValue {
+                tama::Result r = TamaGame::GetInstance().SelectEgg(properties["egg"].value<std::string>(),
+                                                                   properties["restart"].value<bool>());
+                return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
+            });
+
+        mcp.AddTool(
+            "self.tama.shop_equip",
+            "The [ TAMA ] shop and bag. action: list (prices, stock and what is owned), buy, equip "
+            "(wear an accessory or move to a room; buys it first if needed and affordable) or "
+            "unequip (take the accessory off). category: food, snack, wear (30 wearables: Neon / "
+            "Chrome / Gold x Visor, Cyber-Ears, Halo, Scarf, Wings, Holo-Badge, Crown, Headphones, "
+            "Mask, Antenna) or room (Neon Loft, Rain Alley, Synth Grid, Akiba Night, Chrome Lab, "
+            "Sky-Spire, Sewer Glow, Arcade, Server Garden, Blackwall); may be empty when the item "
+            "name says it. item: the name (e.g. \"gold crown\", \"Server Garden\", "
+            "\"Volt-Candy\") or a 1-based number within the category, e.g. \"3\".",
+            PropertyList({Property("action", kPropertyTypeString), Property("category", kPropertyTypeString, ""),
+                          Property("item", kPropertyTypeString, "")}),
+            [](const PropertyList& properties) -> ReturnValue {
+                std::string action = Lower(properties["action"].value<std::string>());
+                const std::string category = Lower(properties["category"].value<std::string>());
+                auto& game = TamaGame::GetInstance();
+                if (action == "list" || action == "inventory" || action == "shop") {
+                    return game.ShopJson(category);
+                }
+                tama::Result r = game.ShopEquip(action, category, properties["item"].value<std::string>(), 0);
+                return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
+            });
+    }
+
+    // self.audio.*: online radio, podcasts, a user-configured music API and
+    // Radio DJ Host Mode (online_audio.h). The lookups run on their own task;
+    // these tools wait a few seconds for them at most.
+    __attribute__((noinline)) void RegisterAudioTools() {
+        auto& mcp = McpServer::GetInstance();
+        auto outcome_json = [this](const OnlineAudio::Outcome& out, const char* kind) -> ReturnValue {
+            if (!out.ok) {
+                return "error: " + (out.detail.empty() ? std::string("not found") : out.detail);
+            }
+            if (display_ != nullptr) {
+                display_->ShowTab(CyberdeckDisplay::kTabMp3);
+            }
+            // Let Anya confirm in one short sentence, then close the session so
+            // the stream starts right away (as self.music.play does).
+            Application::GetInstance().EndConversationAfterSpeech();
+            cJSON* root = cJSON_CreateObject();
+            cJSON_AddStringToObject(root, "status", out.pending ? "searching, starts by itself" : "playing");
+            cJSON_AddStringToObject(root, "type", kind);
+            if (!out.title.empty()) cJSON_AddStringToObject(root, "title", out.title.c_str());
+            if (!out.artist.empty()) cJSON_AddStringToObject(root, "artist", out.artist.c_str());
+            if (!out.detail.empty()) cJSON_AddStringToObject(root, "detail", out.detail.c_str());
+            return root;
+        };
+
+        mcp.AddTool(
+            "self.audio.play_radio",
+            "Play live internet radio on the deck (MP3 tab). query: a station name (e.g. Nightride "
+            "FM, KEXP, BFM, J-Pop Powerplay, Capital FM), a genre (synthwave, cyberpunk, jazz, "
+            "lofi, jpop, news...) or a country (Malaysia, Japan, China, Taiwan, UK, USA, or any "
+            "other: searched on Radio Browser). Or index: 1-based number of a built-in station "
+            "(see the RADIO list). Needs Wi-Fi. Say one short sentence; the radio starts when you "
+            "finish. NEXT / PREV then switch stations.",
+            PropertyList({Property("query", kPropertyTypeString, ""), Property("index", kPropertyTypeInteger, 0, 0, 64)}),
+            [outcome_json](const PropertyList& properties) -> ReturnValue {
+                auto out = OnlineAudio::GetInstance().PlayRadio(properties["query"].value<std::string>(),
+                                                                properties["index"].value<int>(), 7000);
+                return outcome_json(out, "radio");
+            });
+
+        mcp.AddTool(
+            "self.audio.play_podcast",
+            "Play a podcast episode on the deck (iTunes podcast search, then the show's RSS feed; "
+            "MP3 episodes). query: the podcast name or topic. episode: 1 = newest (default), 2 = "
+            "the one before, ... Needs Wi-Fi. NEXT plays the next older episode.",
+            PropertyList({Property("query", kPropertyTypeString), Property("episode", kPropertyTypeInteger, 1, 1, 20)}),
+            [outcome_json](const PropertyList& properties) -> ReturnValue {
+                auto out = OnlineAudio::GetInstance().PlayPodcast(properties["query"].value<std::string>(),
+                                                                  properties["episode"].value<int>(), 8000);
+                return outcome_json(out, "podcast");
+            });
+
+        mcp.AddTool(
+            "self.audio.play_music",
+            "Search and stream a song online through the user's music API (NetEase Cloud Music / "
+            "QQ Music / Kugou / Kuwo / Baidu, depending on the API set with "
+            "self.audio.set_music_api). query: song and/or artist, e.g. \"晴天 周杰伦\" or "
+            "\"Yellow by Coldplay\". Without a configured API it returns an error: then offer "
+            "the microSD music (self.music.play) or radio instead. NEXT plays the next search "
+            "result.",
+            PropertyList({Property("query", kPropertyTypeString)}),
+            [outcome_json](const PropertyList& properties) -> ReturnValue {
+                auto out = OnlineAudio::GetInstance().PlayMusic(properties["query"].value<std::string>(), 7000);
+                return outcome_json(out, "music");
+            });
+
+        mcp.AddTool(
+            "self.audio.set_music_api",
+            "Configure the online music API used by self.audio.play_music (saved on the device). "
+            "url: the base URL of the user's own API server, e.g. http://192.168.1.20:3000 for "
+            "NeteaseCloudMusicApi, a Meting API, a GD Studio style api.php, or a XiaoZhi music "
+            "proxy; empty clears it. type: auto (default), netease, meting, gd or xiaozhi. "
+            "source (meting / gd): netease, qq, kugou, kuwo or baidu. Only use a URL the user "
+            "gave you.",
+            PropertyList({Property("url", kPropertyTypeString, ""), Property("type", kPropertyTypeString, "auto"),
+                          Property("source", kPropertyTypeString, "netease")}),
+            [](const PropertyList& properties) -> ReturnValue {
+                return OnlineAudio::GetInstance().SetMusicApi(properties["url"].value<std::string>(),
+                                                              properties["type"].value<std::string>(),
+                                                              properties["source"].value<std::string>());
+            });
+
+        mcp.AddTool(
+            "self.audio.start_dj_session",
+            "Start Radio DJ Host Mode: you become Anya, a late-night cyberpunk radio DJ. source: "
+            "sd (microSD music, shuffled; default), radio, music (online music API) or podcast; "
+            "query: what to play for radio / music / podcast. Returns a brief: speak the show "
+            "intro from it right away (one or two sentences); the first track starts when you "
+            "finish. Afterwards the device sends [DJ_NEXT] / [DJ_RADIO] messages between tracks: "
+            "answer each with a short in-character DJ transition (one or two sentences).",
+            PropertyList({Property("source", kPropertyTypeString, "sd"), Property("query", kPropertyTypeString, "")}),
+            [this](const PropertyList& properties) -> ReturnValue {
+                std::string src = Lower(properties["source"].value<std::string>());
+                const std::string query = properties["query"].value<std::string>();
+                using S = OnlineAudio::DjSource;
+                S source = src == "radio" ? S::kRadio : src == "music" ? S::kMusic
+                           : src == "podcast" ? S::kPodcast : S::kSd;
+                if (source != S::kSd && query.empty() && source != S::kRadio) {
+                    return std::string("error: query is required for music / podcast");
+                }
+                std::string brief = OnlineAudio::GetInstance().StartDj(source, query.empty() ? "synthwave" : query);
+                if (brief.rfind("error", 0) != 0) {
+                    if (display_ != nullptr) {
+                        display_->ShowTab(CyberdeckDisplay::kTabMp3);
+                    }
+                    Application::GetInstance().EndConversationAfterSpeech();
+                }
+                return brief;
+            });
+
+        mcp.AddTool(
+            "self.audio.stop_dj_session",
+            "Stop Radio DJ Host Mode (the music keeps playing without commentary; use "
+            "self.music.control stop to stop it too).",
+            PropertyList(), [](const PropertyList&) -> ReturnValue {
+                OnlineAudio::GetInstance().StopDj();
+                return std::string("ok: DJ mode off");
             });
     }
 
@@ -736,6 +933,14 @@ private:
         SdVoice::GetInstance().Mount();
         TamaCache::GetInstance().StartPreload();  // SD art -> PSRAM, off the LVGL task
         MusicPlayer::GetInstance().Start();  // scans the card; shows "NO SD" without one
+        // Online radio / podcasts / music API / DJ (lookups on core 0).
+        OnlineAudio::GetInstance().SetStatusProvider([this](int& battery, int& steps) {
+            if (battery_ != nullptr) {
+                battery = battery_->Get().percent;
+            }
+            steps = static_cast<int>(AnyaBehaviorManager::GetInstance().daily_steps());
+        });
+        OnlineAudio::GetInstance().Start();
         AnyaBehaviorManager::GetInstance().Start(display_, imu_, battery_);
     }
 
