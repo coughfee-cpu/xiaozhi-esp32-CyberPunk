@@ -23,9 +23,15 @@ class BatteryMonitor;
 //     20-45 min  restless (taps the glass, sighs)
 //     45-75 min  (random threshold) wakes the screen and sends [IDLE_BORED]
 // - QMI8658 pick-up (accel + gyro, see PickupDetector): resting >= 2 s, then a
-//   smooth lift + tilt. Wakes the screen, HAPPY for 4 s, +1 AFF (at most once
-//   a minute); when nothing is playing and DND is off, a [PICKED_UP] greeting
-//   (online) or the picked_up clip (offline), also at most once a minute.
+//   smooth lift + tilt. Only while the screen is awake (it never wakes a
+//   locked one): HAPPY for 4 s, +1 AFF (at most once a minute); when nothing
+//   is playing and DND is off, a [PICKED_UP] greeting (online) or the
+//   picked_up clip (offline), also at most once a minute.
+// - Screen locked (low power): the gyro is off, the QMI8658's own pedometer
+//   counts steps, this task wakes at 2 Hz, hardware steps and the TAMA
+//   simulation sync every 60 s (and at once on wake), no temperature reads,
+//   no idle escalation. Automatic events (battery, [IDLE_BORED], dizzy) never
+//   wake a locked screen.
 // - Pedometer (StepDetector on |a|): daily steps, saved to NVS, reset each day.
 // - QMI8658 die temperature every 2 s for the top bar.
 // - Headpats (tapping the portrait): +1 affection (2 s anti-spam), hearts.
@@ -109,6 +115,8 @@ private:
     void Task();
     void TickSecond();
     void PollImu();
+    void SetLowPower(bool low_power);  // screen locked / unlocked (behavior task)
+    void SyncHardwareSteps();          // QMI8658 step counter -> daily steps
     void OnPickedUp();
     void LoadSteps();
     void TickSteps(int64_t now_us);  // day rollover + throttled NVS save
@@ -147,6 +155,13 @@ private:
     int saved_steps_ = 0;           // value last written to NVS
     int64_t steps_dirty_since_us_ = 0;
     int temp_ticks_ = 1000;  // read the temperature on the first second
+
+    // Screen-lock low power (behavior task only)
+    bool low_power_ = false;
+    bool hw_pedometer_ = false;     // QMI8658 pedometer counting while locked
+    uint32_t hw_steps_base_ = 0;    // counter value already credited
+    int slow_ticks_ = 0;            // seconds since the last locked 60 s tick
+    bool tama_due_ = false;         // tick TAMA on the next second (just unlocked)
 
     // Shake detection: one bit per 50 ms sample, 1 = |a| above the threshold.
     uint8_t shake_bits_ = 0;

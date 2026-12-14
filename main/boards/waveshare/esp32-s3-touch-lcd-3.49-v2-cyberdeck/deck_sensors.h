@@ -24,6 +24,11 @@ protected:
 // QMI8658 6-axis IMU: accelerometer (+/-4 g) and gyroscope (+/-512 dps) at
 // ~117 Hz ODR, polled by AnyaBehaviorManager at 20 Hz (shake, pick-up, steps),
 // plus the die temperature for the top bar.
+//
+// Screen lock: EnterLowPower() turns the gyro off, drops the accelerometer to
+// 62.5 Hz and starts the chip's own pedometer (CTRL9 command 0x0D, the same
+// sequence as Waveshare's SensorLib), so steps are counted without the CPU
+// polling at 20 Hz. ReadStepCounter() gives the 24-bit hardware count.
 class Qmi8658 : public SensorI2cDevice {
 public:
     struct Motion {
@@ -39,9 +44,22 @@ public:
     bool ReadTemperature(int32_t& deci_c);
     bool gyro_ok() const { return gyro_ok_; }
 
+    // Gyro off, accel 62.5 Hz, hardware pedometer on (counter reset to 0).
+    // Returns false (and keeps the accelerometer running) when the pedometer
+    // could not be configured; the caller then keeps polling in software.
+    bool EnterLowPower();
+    // Pedometer off, accel + gyro back to ~117 Hz.
+    void ExitLowPower();
+    // Hardware step count since EnterLowPower(). Returns false on bus error.
+    bool ReadStepCounter(uint32_t& steps);
+
 private:
+    bool Ctrl9Command(uint8_t cmd);
+    bool WriteCal(const uint8_t (&values)[8]);
+
     bool ready_ = false;
     bool gyro_ok_ = false;
+    bool pedometer_on_ = false;
 };
 
 // PCF85063 RTC: keeps wall-clock time for quiet hours / aging while offline.

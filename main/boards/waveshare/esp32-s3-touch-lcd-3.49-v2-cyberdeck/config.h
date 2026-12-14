@@ -100,6 +100,19 @@
 #define LVGL_FLUSH_TASK_CORE    0
 #define LVGL_FLUSH_TASK_STACK   3072
 
+// Screen lock power (see CLAUDE.md "Screen-lock power"). While locked the panel
+// sleeps, LVGL stops rendering and its 5 ms tick esp_timer, touch is polled at
+// 20 Hz for the double-tap unlock, and the chip may enter automatic light sleep.
+#define LCD_SLEEP_ON_LOCK          1    // DISPOFF + SLPIN on lock, SLPOUT + DISPON on wake
+#define LCD_SLPOUT_DELAY_MS        20   // after SLPOUT before the first frame
+#define LOCK_TOUCH_READ_MS         50   // touch polling while locked
+#define LOCK_DOUBLE_TAP_MS         400  // max time between the two unlock taps
+#define LOCK_DOUBLE_TAP_PX         30   // max distance between them
+#define PM_MIN_CPU_FREQ_MHZ        40   // DFS floor (XTAL) when nothing holds a PM lock
+#define PM_MAX_CPU_FREQ_MHZ        240
+#define LOCK_TICK_MS               500  // anya_behavior loop while locked (2 Hz)
+#define LOCK_SLOW_TICK_S           60   // TAMA + hardware step sync cadence while locked
+
 // Landscape logical resolution seen by the UI.
 #define CYBERDECK_UI_WIDTH      640
 #define CYBERDECK_UI_HEIGHT     172

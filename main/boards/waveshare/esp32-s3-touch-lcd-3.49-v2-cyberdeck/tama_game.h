@@ -34,6 +34,10 @@ public:
     void Load();
     void Tick(uint32_t daily_steps, int32_t today);
     void FlushNow();
+    // Screen locked: the caller ticks once a minute and the periodic NVS save
+    // stretches from 5 to 15 minutes (evolutions, visitors and power-off still
+    // save at once).
+    void SetLowPower(bool low_power) { low_power_ = low_power; }
     // Lift / shake (pick-up or DIZZY): may summon the Glitch-Phantom at night.
     void OnMotionEvent();
 
@@ -83,6 +87,7 @@ private:
     tama::CatchUpReport offline_ = {};  // the last catch-up of >= kReportMinutes
     Event event_;
     std::atomic<uint32_t> event_seq_{0};
+    std::atomic<bool> low_power_{false};
 };
 
 #endif  // CYBERDECK_TAMA_GAME_H

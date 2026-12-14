@@ -19,6 +19,7 @@ constexpr const char* kKeyDnd = "dnd";
 constexpr const char* kKeyMp3Repeat = "mp3_repeat";
 constexpr const char* kKeyMp3Viz = "mp3_viz";
 constexpr const char* kKeyAffection = "affection";
+constexpr const char* kKeyLockVoice = "lock_voice";
 
 int32_t NormalizeTimeout(int32_t seconds) {
     for (int32_t choice : CyberdeckSettings::kTimeoutChoices) {
@@ -41,6 +42,7 @@ void CyberdeckSettings::Load() {
     cfg_.dnd = settings.GetBool(kKeyDnd, false);
     cfg_.mp3_repeat = std::clamp<int32_t>(settings.GetInt(kKeyMp3Repeat, 0), 0, 2);
     cfg_.mp3_viz = std::clamp<int32_t>(settings.GetInt(kKeyMp3Viz, 0), 0, 2);
+    cfg_.lock_voice_wake = settings.GetBool(kKeyLockVoice, false);
 }
 
 CyberdeckConfig CyberdeckSettings::Get() {
@@ -96,6 +98,12 @@ void CyberdeckSettings::SetMp3Viz(int32_t mode) {
     MarkDirtyLocked(kDirtyMp3Viz);
 }
 
+void CyberdeckSettings::SetLockVoiceWake(bool enabled) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cfg_.lock_voice_wake = enabled;
+    MarkDirtyLocked(kDirtyLockVoice);
+}
+
 void CyberdeckSettings::SetAffection(int32_t value) {
     std::lock_guard<std::mutex> lock(mutex_);
     affection_ = std::clamp<int32_t>(value, 0, 100);
@@ -145,5 +153,6 @@ void CyberdeckSettings::FlushNow() {
     if (dirty_ & kDirtyMp3Repeat) settings.SetInt(kKeyMp3Repeat, cfg_.mp3_repeat);
     if (dirty_ & kDirtyMp3Viz) settings.SetInt(kKeyMp3Viz, cfg_.mp3_viz);
     if (dirty_ & kDirtyAffection) settings.SetInt(kKeyAffection, affection_);
+    if (dirty_ & kDirtyLockVoice) settings.SetBool(kKeyLockVoice, cfg_.lock_voice_wake);
     dirty_ = 0;
 }

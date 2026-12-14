@@ -25,7 +25,7 @@ python3 scripts/build.py waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck \
 | I2S | MCLK 7, BCLK 15, WS 46, DOUT 45, DIN 6 |
 | Battery sense | GPIO4 (ADC1_CH3), divider ×3 |
 | MicroSD (SDMMC 1-bit) | CLK 41, CMD 39, D0 40 (D3/CS 38 left unconfigured) |
-| Buttons | BOOT 0, PWR 16 (click = screen lock / wake, hold 2 s = power off on battery; power hold = TCA9554 EXIO6) |
+| Buttons | BOOT 0, PWR 16 (click = screen lock / wake, hold 2 s = power off on battery; power hold = TCA9554 EXIO6). Interrupt-driven, so they also wake the chip from light sleep |
 
 The backlight uses its own LEDC timer and channel so the shared `PwmBacklight`
 helper (TIMER_0 / CHANNEL_0) cannot retune it. The ES8311 MCLK on GPIO7 comes from the
@@ -80,9 +80,10 @@ ES7210 reference channel. The Cyberdeck differences are:
   - Shaking the deck (|a| > 2.2 g on 2+ samples within 400 ms, polled at 20 Hz)
     plays a 3 s DIZZY head-spin: `@_@` eyes, circling stars and a head wobble.
   - Picking the deck up after it rested for 2 s (a smooth lift with a turn or tilt)
-    wakes the screen and makes her HAPPY for 4 s, with +1 AFF and a short greeting
+    while the screen is on makes her HAPPY for 4 s, with +1 AFF and a short greeting
     (each at most once a minute; the greeting only when nothing is playing and DND
-    is off). Holding it in hand won't re-trigger for 15 s.
+    is off). Holding it in hand won't re-trigger for 15 s. It never wakes a locked
+    screen.
   - MCP tools for the cloud persona:
     - `self.cyberdeck.set_affinity` (delta -5..+5)
     - `self.cyberdeck.set_mood` (HAPPY, SHY, SURPRISED, BORED, SLEEPY, ANGRY, SAD,
@@ -97,8 +98,8 @@ ES7210 reference channel. The Cyberdeck differences are:
     - `self.music.control`: `pause`, `resume`, `stop`, `next`, `prev`, `repeat_off`,
       `repeat_all`, `repeat_one`, `viz_drive`, `viz_matrix`, `viz_city`
 - `[ SET ]`: brightness (10–100 %), volume (0–100 %), screen timeout
-  (15 s / 30 s / 60 s / never), Wi-Fi, BLE and Work/DND toggles. These are saved in the
-  NVS namespace `cyberdeck_cfg`.
+  (15 s / 30 s / 60 s / never), Wi-Fi, BLE, Work/DND and LOCK VOICE WAKE toggles. These
+  are saved in the NVS namespace `cyberdeck_cfg`.
 - `[ TAMA ]`: Cyberpunk virtual pet (see below). The TAMA tab label blinks red
   when the pet needs care.
 - `[ RPG ]`: placeholder for Phase 4.
@@ -118,6 +119,25 @@ ES7210 reference channel. The Cyberdeck differences are:
 - TAMA art from the SD card is loaded into PSRAM in the background after boot, so
   opening menus or equipping items never waits for the card. The habitat animation
   pauses while you scroll a list.
+
+### Screen lock and battery
+
+- The screen locks after the timeout or on a PWR click. Locking turns off the
+  backlight and puts the panel to sleep, stops all drawing, and lets the chip drop
+  its clock and enter automatic light sleep when nothing needs it.
+- **Unlock** with a PWR press or a **double tap** (two taps within 0.4 s, close
+  together; neither tap presses anything underneath). A single tap, picking the
+  deck up, a low battery or Anya getting bored never wakes it.
+- **LOCK VOICE WAKE** (SET tab, off by default): off means the microphones and the
+  wake word stop while locked (best battery). On keeps "Hi 小雯" / "Anya" working
+  with the screen off (and wakes it), at the cost of the chip staying awake.
+- **Music keeps playing** while locked at full quality; only the screen and the
+  visualizer are off.
+- **Steps keep counting** while locked: the motion sensor's own step counter runs
+  with the gyroscope off, and the steps (and TAMA credits) catch up every minute and
+  when you unlock. The pet keeps living on a once-a-minute tick and is saved every
+  15 minutes (at once on power-off).
+- Shakes and lifts aren't detected while locked.
 
 ## Virtual pet (`[ TAMA ]`)
 
@@ -153,9 +173,10 @@ ES7210 reference channel. The Cyberdeck differences are:
   sick), and a poop appears every 3 h (babies 1 h, max 4). Hunger or happiness at 0
   for 15 min is a care mistake (then one per hour). 3+ poops for 30 min makes the
   pet sick. The `!` alert shows at hunger ≤ 1, happiness ≤ 1, poop ≥ 2 or sick.
-- **Always running:** the pet's clock ticks once a second from a background
-  task whether the screen is on, locked (PWR) or timed out; only the habitat
-  drawing pauses while you can't see it.
+- **Always running:** the pet's clock ticks from a background task whether the
+  screen is on, locked (PWR) or timed out: every second while the screen is on,
+  once a minute while it is locked (the simulation works in whole minutes, so
+  nothing is lost). Only the habitat drawing pauses while you can't see it.
 - **Offline aging:** the save keeps the last simulated RTC (PCF85063) minute,
   and is written at once on a 2 s PWR power-off and before any reboot. On boot
   the missed minutes are replayed in order (up to 7 days), each at its real

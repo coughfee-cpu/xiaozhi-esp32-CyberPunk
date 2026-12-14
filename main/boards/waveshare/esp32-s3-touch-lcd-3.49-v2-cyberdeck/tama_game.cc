@@ -19,6 +19,7 @@ constexpr int64_t kUsPerMin = 60LL * 1000 * 1000;
 // Time-only changes are saved every 5 min: anything lost to a power cut is
 // replayed from the saved epoch on the next boot anyway. Actions save at once.
 constexpr int64_t kPeriodicSaveUs = 5 * kUsPerMin;
+constexpr int64_t kLockedSaveUs = 15 * kUsPerMin;  // screen locked
 
 // RTC-backed wall clock, or 0 while it's unknown (year < 2025).
 time_t ValidNow() {
@@ -162,7 +163,8 @@ void TamaGame::Tick(uint32_t daily_steps, int32_t today) {
     if (memcmp(&before, &engine_.state(), sizeof(before)) != 0) {
         dirty_ = true;
     }
-    if (dirty_ && (save_now_ || now_us - last_save_us_ >= kPeriodicSaveUs)) {
+    const int64_t save_every = low_power_ ? kLockedSaveUs : kPeriodicSaveUs;
+    if (dirty_ && (save_now_ || now_us - last_save_us_ >= save_every)) {
         SaveLocked();
     }
 }

@@ -20,6 +20,7 @@
 #include "board.h"
 #include "config.h"
 #include "cover_art.h"
+#include "cyberdeck_power.h"
 #include "cyberdeck_settings.h"
 #include "sd_voice.h"
 
@@ -327,6 +328,7 @@ void MusicPlayer::WriterTask() {
     std::vector<int16_t> mono(kWriteChunk);
     std::vector<int16_t> out;
     bool was_held = false;
+    bool was_audible = false;
     // Real-time pacing: audio written since the stream (re)started vs. wall
     // clock. Measured over the whole stream, so loop overhead and preemption
     // never accumulate (the old per-write measure drifted and slept ~70 ms
@@ -337,6 +339,12 @@ void MusicPlayer::WriterTask() {
         const bool playing = state_ == State::kPlaying;
         const bool hold = playing && ShouldHold();
         SuppressWakeWord(playing && !hold);
+        if ((playing && !hold) != was_audible) {
+            // Take / drop the full-clock, no-light-sleep audio lock right away
+            // (the screen-lock policy would otherwise notice within 500 ms).
+            was_audible = playing && !hold;
+            CyberdeckPower::GetInstance().Update();
+        }
         if (hold != was_held) {
             ESP_LOGI(TAG, "%s", hold ? "Holding playback for voice / TTS" : "Resuming playback");
             was_held = hold;
@@ -431,7 +439,9 @@ void MusicPlayer::SuppressWakeWord(bool suppress) {
         ESP_LOGI(TAG, "Restoring wake-word detection");
         app.Schedule([]() {
             auto& a = Application::GetInstance();
-            if (a.GetDeviceState() == kDeviceStateIdle &&
+            // Screen locked with LOCK VOICE WAKE off: CyberdeckPower keeps it
+            // parked and restores it when the screen wakes.
+            if (a.GetDeviceState() == kDeviceStateIdle && !CyberdeckPower::GetInstance().mic_parked() &&
                 !a.GetAudioService().IsWakeWordRunning()) {
                 a.GetAudioService().EnableWakeWordDetection(true);
             }

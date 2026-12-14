@@ -29,7 +29,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   (wake on press-down, lock on release), and a 2 s press (`PWR_LONG_PRESS_MS`) drops the
   EXIO6 latch and shuts down (battery only; USB-C powers the board directly). Driven from
   press-down / press-up, not `OnClick`, whose window a deliberate press often outlasts.
-  `GPIO0` `BOOT`.
+  `GPIO0` `BOOT`. Both buttons use iot_button power-save mode (GPIO interrupt + light-sleep
+  wakeup, no 5 ms polling timer); see rule 17.
 - **Memory:** 8 MB OPI PSRAM. Large buffers (the two 220 KB LVGL frames, cover art,
   visualizer, MP3 I/O, the `TamaCache` SD art) and the music / decoder task stacks live in
   PSRAM. Internal SRAM holds only the two 11 KB QSPI DMA chunk buffers for the display.
@@ -45,7 +46,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
    screen sleep, and sleep never overwrites the user's level.
 3. **NVS persistence** is in namespace **`cyberdeck_cfg`** (not `"cyberdeck"`):
    - keys: `brightness` (default 75), `volume`, `timeout_s`, `wifi_on`, `bt_on`, `dnd`,
-     `affection`, `mp3_repeat`, `mp3_viz`, `steps`, `steps_day` (yyyymmdd)
+     `affection`, `mp3_repeat`, `mp3_viz`, `steps`, `steps_day` (yyyymmdd),
+     `lock_voice` (LOCK VOICE WAKE, default off)
    - the `[ TAMA ]` pet is a separate namespace **`tama`**, one versioned blob `pet`
      (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 3)
    - NVS keys are persistent API: do not rename them without a migration
@@ -207,7 +209,50 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - **Deferred top bar:** while a finger is down or anything scrolls (`ui_busy_`, set by
       `RefreshUiBusyLocked()` from the UI tick and the TAMA scroll hook), `UpdateStatusBar`
       only sets `status_deferred_`, and the 1 s temperature / step refresh waits. Both run
-      on the first UI tick after the finger lifts.
+      on the first UI tick after the finger lifts. The same deferral applies while the screen
+      is locked.
+17. **Screen-lock power** (`config.h` "Screen lock power", `cyberdeck_power.*`, PR #21):
+    - **Intentional wakes only:** PWR press, a **double tap** (two presses within
+      `LOCK_DOUBLE_TAP_MS` 400 ms and < `LOCK_DOUBLE_TAP_PX` 30 px, `DoubleTapDetector` in
+      `lock_gesture.h`, host-tested; both taps are swallowed by `wake_catcher_`), or the wake
+      word **only with LOCK VOICE WAKE on**. A single tap does nothing. Pick-up never wakes or
+      reacts while locked (its HAPPY / +1 AFF / greeting only run when awake). Automatic
+      events (low battery, `[IDLE_BORED]`, dizzy, listening) call `NudgeScreen()`, which only
+      restarts an awake screen's timeout; idle escalation doesn't run while locked.
+    - **Lock (`EnterSleep`, LVGL lock held):** backlight 0 → pause the UI tick, LVGL's anim
+      timer and the display refresh timer → touch read 50 ms (`LOCK_TOUCH_READ_MS`) →
+      `lvgl_port_stop()` + `lv_timer_enable(true)` (stops the port's 5 ms tick esp_timer;
+      LVGL time comes from `lv_tick_set_cb(esp_timer_get_time)`, set at construction) →
+      panel `DISPOFF` + `SLPIN` → `CyberdeckPower::SetScreenAwake(false)`.
+    - **Wake (`ExitSleepLocked`):** PM awake lock first → `lvgl_port_resume()` → `SLPOUT`
+      (≥ 120 ms after `SLPIN`) → timers resume and the screen is invalidated → the flush task
+      waits `LCD_SLPOUT_DELAY_MS` before the first frame and sends `DISPON` right after it (no
+      stale image) → backlight fades to the saved brightness. Panel commands and frames are
+      serialised by `g_panel_mutex` (`SendFrameGuarded`). `LCD_SLEEP_ON_LOCK 0` disables
+      the panel sleep if a panel misbehaves.
+    - **esp_pm:** `CONFIG_PM_ENABLE` + `CONFIG_FREERTOS_USE_TICKLESS_IDLE` (board
+      `config.json`), DFS 240..40 MHz with automatic light sleep, configured in
+      `LateInitialize()`. Locks: `deck_awake` (CPU_FREQ_MAX) while the screen is awake,
+      released 1 s after locking (after the backlight fade, whose LEDC PWM runs from APB);
+      `deck_audio` (CPU_FREQ_MAX + NO_LIGHT_SLEEP) while music is audible, an SD clip plays,
+      a voice session runs (connecting / listening / speaking) or the wake word runs locked.
+      `MusicPlayer`'s writer calls `CyberdeckPower::Update()` when audibility changes;
+      everything else is re-evaluated every 500 ms from `OnSleepCheck`. MP3 keeps full
+      quality while locked; panel, backlight and VIZ stay off.
+    - **LOCK VOICE WAKE** (SET tab, `lock_voice`, default **off**): off + locked + idle →
+      the wake word is "parked" (`EnableWakeWordDetection(false)` on the main task);
+      AudioService's power timer then closes the ES7210 after 15 s of no input. Waking
+      restores it (unless music is audible: `MusicPlayer` keeps its own pause and skips its
+      restore while parked). On: the wake word and ES7210 keep running and Wi-Fi uses
+      `MIN_MODEM` (`CyberdeckBoard::SetPowerSaveLevel` maps the app's idle `LOW_POWER`);
+      otherwise idle is `MAX_MODEM`.
+    - **Locked background work:** `anya_behavior` loops at 2 Hz (`LOCK_TICK_MS`); the
+      QMI8658 runs accel-only at 62.5 Hz with its **hardware pedometer** (CTRL9 0x0D,
+      SensorLib's sequence, `Qmi8658::EnterLowPower()`), synced into the daily steps every
+      60 s (`LOCK_SLOW_TICK_S`) and on wake. If the pedometer can't be configured, the
+      software `StepDetector` keeps polling at 20 Hz (accel only). No temperature reads.
+      TAMA ticks once a minute and saves every 15 min (`TamaGame::SetLowPower`); evolutions
+      and power-off still save at once.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -269,6 +314,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   lights-on care mistake, ordered offline replay with local time + catch-up summary, save on
   PWR power-off / reboot, `self.tama.care lights_off/lights_on`, save v3. On-device check
   pending.
+- **Screen-lock power pass (PR #21):** panel sleep + LVGL paused while locked, double-tap
+  / PWR unlock (no pick-up wake), esp_pm DFS + automatic light sleep with awake / audio PM
+  locks, LOCK VOICE WAKE toggle (ES7210 + wake word off while locked by default), QMI8658
+  hardware pedometer while locked, TAMA 60 s ticks + 15 min saves locked, buttons in
+  power-save mode (§0.2 rule 17). On-device check pending (battery drain while locked).
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -290,6 +340,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - the "night" for Glitch-Phantom, steps and the sleep schedule need a valid clock (RTC or
     network time); without one the pet never goes to bed (babies still nap)
   - a catch-up uses the current time zone offset for the whole replayed span
+- **Screen lock:**
+  - shakes and lifts aren't detected while locked (no DIZZY, and the late-night
+    Glitch-Phantom lift event needs the screen awake)
+  - with LOCK VOICE WAKE off the ES7210 closes ~15 s after locking (AudioService's power
+    timer), and "Hi 小雯" / "Anya" don't work until the screen is woken
+  - light sleep needs battery power: with USB-C connected the USB-Serial-JTAG console keeps
+    the chip awake (IDF default)
 
 ## 1. Hardware, SDK & Zero-PC Build Constraints
 - **Target Board:** Waveshare `ESP32-S3-Touch-LCD-3.49B V2` (`Rev1.1` PCB revision — electrically identical to `ESP32-S3-Touch-LCD-3.49 V2`).
@@ -327,7 +384,7 @@ All settings persist across reboots in NVS (`cyberdeck_cfg` namespace):
 1. **Screen Auto-Timeout (`30s` Default):**
    - Tracks `lv_disp_get_inactive_time(NULL)` and resets on any touch input, button press, or voice wake (`"Hi 小雯"` / `"Anya"`).
    - After **30 seconds** of inactivity (selectable: `15s` / `30s` / `60s` / `Never`), smoothly dims `LCD_BL` PWM to `0%` (screen sleep) while keeping CPU, `QMI8658` step pedometer, battery monitor, and RTC timers active.
-   - Tapping the screen or pressing a button wakes the backlight back to the saved brightness level (consuming the first wake touch so it doesn't accidentally click buttons underneath).
+   - Pressing `PWR` or double-tapping the screen wakes the backlight back to the saved brightness level (both wake taps are consumed so they don't click buttons underneath); a single tap or picking the deck up doesn't wake it. The wake word wakes it only with `LOCK VOICE WAKE` on (see §0.2 rule 17).
 2. **Brightness Control (`10% – 100%` Slider):** Adjusts hardware V2 `LCD_BL` LEDC PWM duty cycle in real time and saves to NVS.
 3. **Master Volume Control (`0% – 100%` Slider):** Controls `ES8311` codec output volume across TTS voice, offline `.wav` clips, RPG SFX, and MP3 playback.
 4. **Wi-Fi Radio Toggle (`ON / OFF`):**
