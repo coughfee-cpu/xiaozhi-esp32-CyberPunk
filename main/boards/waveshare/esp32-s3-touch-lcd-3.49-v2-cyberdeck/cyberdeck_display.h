@@ -27,7 +27,7 @@ struct CyberdeckHooks {
 //   - a persistent 640 x 22 top status bar: [ ANYA | TAMA | RPG | MP3 | SET ],
 //     DND badge, Wi-Fi/BT, battery icon, board temperature, clock, steps
 //   - a 640 x 150 viewport with one page per tab
-//   - screen lock (auto-timeout / PWR): panel asleep, LVGL paused; unlock with
+//   - screen lock (auto-timeout / PWR): backlight off, LVGL paused; unlock with
 //     PWR or a double tap (both taps swallowed), see EnterSleep()
 class CyberdeckDisplay : public LcdDisplay {
 public:
@@ -165,7 +165,8 @@ private:
 
     // Sleep / wake
     lv_obj_t* wake_catcher_ = nullptr;
-    DoubleTapDetector unlock_tap_{LOCK_DOUBLE_TAP_MS * 1000LL, LOCK_DOUBLE_TAP_PX};
+    DoubleTapDetector unlock_tap_{LOCK_DOUBLE_TAP_MS * 1000LL, LOCK_DOUBLE_TAP_PX,
+                                  LOCK_TAP_DEBOUNCE_MS * 1000LL, LOCK_TAP_MAX_HOLD_MS * 1000LL};
     std::atomic<bool> asleep_{false};
     bool was_in_chat_ = false;  // OnSleepCheck: last state was listening / speaking
     bool system_message_shown_ = false;  // an alert is in the subtitle box

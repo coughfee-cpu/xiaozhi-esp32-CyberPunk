@@ -74,7 +74,16 @@ esp_lcd_panel_io_handle_t g_panel_io = nullptr;
 SemaphoreHandle_t g_panel_mutex = nullptr;
 std::atomic<int64_t> g_panel_ready_us{0};     // earliest frame after SLPOUT
 std::atomic<bool> g_disp_on_pending{false};   // DISPON after the first fresh frame
+#if LCD_SLEEP_ON_LOCK
 int64_t g_panel_slept_us = 0;                 // last SLPIN (SLPOUT must wait 120 ms)
+#endif
+
+// Wake: the backlight comes back only once the first fresh frame is in panel
+// RAM (set by ExitSleepLocked, applied by the flush task under g_panel_mutex),
+// so the stale image from before the lock never shows. -1 = nothing pending.
+CyberdeckBacklight* g_backlight = nullptr;
+std::atomic<int> g_wake_level{-1};
+std::atomic<int64_t> g_wake_deadline_us{0};  // OnSleepCheck fallback if no frame comes
 constexpr uint8_t kLcdCmdSlpIn = 0x10;
 constexpr uint8_t kLcdCmdSlpOut = 0x11;
 constexpr uint8_t kLcdCmdDispOff = 0x28;
@@ -152,6 +161,9 @@ void SendFrameGuarded(const uint16_t* frame) {
     SendFrame(frame);
     if (g_disp_on_pending.exchange(false)) {
         PanelCommand(kLcdCmdDispOn);
+    }
+    if (int level = g_wake_level.exchange(-1); level >= 0 && g_backlight != nullptr) {
+        g_backlight->SetLevel(static_cast<uint8_t>(level));  // non-blocking fade (esp_timer)
     }
     if (g_panel_mutex != nullptr) {
         xSemaphoreGive(g_panel_mutex);
@@ -364,6 +376,7 @@ CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
 
     g_flush_panel = panel_;
     g_panel_io = panel_io_;
+    g_backlight = backlight_;
     g_panel_mutex = xSemaphoreCreateMutex();
     g_chunk_free_sem = xSemaphoreCreateCounting(2, 2);
     g_frame_done_sem = xSemaphoreCreateBinary();
@@ -1129,6 +1142,7 @@ void CyberdeckDisplay::SetUserBrightness(int percent) {
     CyberdeckSettings::GetInstance().SetBrightness(percent);  // clamps 10..100, NVS
     DisplayLockGuard lock(this);
     if (backlight_ != nullptr && !asleep_) {
+        g_wake_level = -1;  // the new level wins over a wake still waiting for its frame
         backlight_->SetLevel(static_cast<uint8_t>(CyberdeckSettings::GetInstance().Get().brightness));
     }
     if (setup_ui_called_) {
@@ -1514,6 +1528,13 @@ void CyberdeckDisplay::OnSleepCheck() {
     if (display_ == nullptr) {
         return;
     }
+    // Wake fallback: if no frame reached the panel in time, light it anyway.
+    if (int level = g_wake_level.load(); level >= 0 && !asleep_ &&
+        esp_timer_get_time() >= g_wake_deadline_us.load() && backlight_ != nullptr &&
+        g_wake_level.compare_exchange_strong(level, -1)) {
+        ESP_LOGW(TAG, "Wake: no frame yet, backlight on anyway");
+        backlight_->SetLevel(static_cast<uint8_t>(level));
+    }
     auto& app = Application::GetInstance();
 
     // The built-in MCP tool self.screen.set_brightness drives the backlight
@@ -1530,6 +1551,7 @@ void CyberdeckDisplay::OnSleepCheck() {
             }
             lv_display_trigger_activity(display_);
         } else {
+            g_wake_level = -1;
             backlight_->SetLevel(
                 static_cast<uint8_t>(CyberdeckSettings::GetInstance().Get().brightness));
         }
@@ -1574,17 +1596,29 @@ void CyberdeckDisplay::OnSleepCheck() {
     CyberdeckPower::GetInstance().Update();
 }
 
-// Screen lock (LVGL lock held): backlight off, panel asleep, LVGL rendering,
-// animations, the UI tick and the port's 5 ms tick timer stopped, touch polled
-// at 20 Hz for the double-tap unlock, then the PM locks drop (CyberdeckPower).
+// Screen lock (LVGL lock held): backlight off, LVGL rendering, animations, the
+// UI tick and the port's 5 ms tick timer stopped, touch polled at ~29 Hz for
+// the double-tap unlock, then the PM locks drop (CyberdeckPower). The panel
+// controller stays on (LCD_SLEEP_ON_LOCK 0): SLPIN broke its charge pump, and
+// it also powers the touch digitizer the double tap needs.
 void CyberdeckDisplay::EnterSleep(const char* reason) {
-    ESP_LOGI(TAG, "Screen lock (%s): backlight + panel off", reason);
+    ESP_LOGI(TAG, "Screen lock (%s): backlight off%s", reason,
+             LCD_SLEEP_ON_LOCK ? ", panel asleep" : "");
     asleep_ = true;
     unlock_tap_.Reset();
     UpdateMp3TimerLocked();
     if (wake_catcher_ != nullptr) {
         lv_obj_remove_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(wake_catcher_);
+    }
+    // Cancel a wake that is still waiting for its frame; holding the panel mutex
+    // means a frame in flight can't turn the backlight back on after this.
+    if (g_panel_mutex != nullptr) {
+        xSemaphoreTake(g_panel_mutex, portMAX_DELAY);
+    }
+    g_wake_level = -1;
+    if (g_panel_mutex != nullptr) {
+        xSemaphoreGive(g_panel_mutex);
     }
     if (backlight_ != nullptr) {
         backlight_->SetLevel(0);  // screen off; the saved user brightness is untouched
@@ -1609,9 +1643,10 @@ void CyberdeckDisplay::EnterSleep(const char* reason) {
     CyberdeckPower::GetInstance().SetScreenAwake(false);
 }
 
-// Wake (LVGL lock held): full clock first, then the panel (SLPOUT; DISPON
-// follows the first fresh frame), LVGL resumes and redraws, then the backlight
-// fades back to the saved brightness.
+// Wake (LVGL lock held): full clock first, then the panel (SLPOUT only with
+// LCD_SLEEP_ON_LOCK), LVGL resumes and redraws the whole screen, and the flush
+// task fades the backlight back to the saved brightness right after that fresh
+// frame is in panel RAM (OnSleepCheck lights it after 300 ms if none came).
 void CyberdeckDisplay::ExitSleepLocked() {
     CyberdeckPower::GetInstance().SetScreenAwake(true);
     asleep_ = false;
@@ -1635,10 +1670,9 @@ void CyberdeckDisplay::ExitSleepLocked() {
         }
     }
     UpdateMp3TimerLocked();
-    if (backlight_ != nullptr) {
-        // Always the saved user brightness, never a fixed level.
-        backlight_->SetLevel(static_cast<uint8_t>(CyberdeckSettings::GetInstance().Get().brightness));
-    }
+    // Always the saved user brightness, never a fixed level.
+    g_wake_deadline_us = esp_timer_get_time() + LOCK_WAKE_BACKLIGHT_MS * 1000LL;
+    g_wake_level = CyberdeckSettings::GetInstance().Get().brightness;
     AnyaBehaviorManager::GetInstance().NotifyInteraction();
 }
 
@@ -1650,16 +1684,36 @@ void CyberdeckDisplay::OnWakeCatcherPressed(lv_event_t* e) {
     if (self == nullptr) {
         return;
     }
-    if (code == LV_EVENT_PRESSED && self->asleep_) {
-        // Double tap to unlock: two presses within 400 ms and < 30 px apart.
-        // A single tap (pocket, a brush of the glass) does nothing.
+    if (self->asleep_ && (code == LV_EVENT_PRESSED || code == LV_EVENT_RELEASED ||
+                          code == LV_EVENT_PRESS_LOST)) {
+        // Double tap to unlock: a tap counts on release; two taps released
+        // within 500 ms, pressed <= 45 px apart (lock_gesture.h, with a 50 ms
+        // bounce filter). A single tap (pocket, a brush of the glass) does nothing.
         lv_point_t point = {0, 0};
         if (lv_indev_t* indev = lv_indev_active(); indev != nullptr) {
             lv_indev_get_point(indev, &point);
         }
-        if (self->unlock_tap_.Press(esp_timer_get_time(), point.x, point.y)) {
-            ESP_LOGI(TAG, "Double tap: unlock");
-            self->ExitSleepLocked();
+        int64_t now = esp_timer_get_time();
+        if (code == LV_EVENT_PRESSED) {
+            self->unlock_tap_.Down(now, point.x, point.y);
+            return;
+        }
+        switch (self->unlock_tap_.Up(now)) {
+            case DoubleTapDetector::kFirstTap:
+                ESP_LOGI(TAG, "Lock: first tap at (%d, %d)", static_cast<int>(point.x),
+                         static_cast<int>(point.y));
+                break;
+            case DoubleTapDetector::kDoubleTap:
+                ESP_LOGI(TAG, "Lock: second tap at (%d, %d): unlock", static_cast<int>(point.x),
+                         static_cast<int>(point.y));
+                self->ExitSleepLocked();
+                if (self->wake_catcher_ != nullptr) {
+                    // The finger is already up: neither tap reached the UI.
+                    lv_obj_add_flag(self->wake_catcher_, LV_OBJ_FLAG_HIDDEN);
+                }
+                break;
+            default:
+                break;
         }
     } else if ((code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) && !self->asleep_ &&
                self->wake_catcher_ != nullptr) {

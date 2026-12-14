@@ -212,24 +212,37 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       on the first UI tick after the finger lifts. The same deferral applies while the screen
       is locked.
 17. **Screen-lock power** (`config.h` "Screen lock power", `cyberdeck_power.*`, PR #21):
-    - **Intentional wakes only:** PWR press, a **double tap** (two presses within
-      `LOCK_DOUBLE_TAP_MS` 400 ms and < `LOCK_DOUBLE_TAP_PX` 30 px, `DoubleTapDetector` in
-      `lock_gesture.h`, host-tested; both taps are swallowed by `wake_catcher_`), or the wake
-      word **only with LOCK VOICE WAKE on**. A single tap does nothing. Pick-up never wakes or
+    - **Intentional wakes only:** PWR press, a **double tap**, or the wake word **only with
+      LOCK VOICE WAKE on**. Double tap (`DoubleTapDetector` in `lock_gesture.h`, host-tested,
+      PR #22): a tap counts **on release**; the second tap's release within
+      `LOCK_DOUBLE_TAP_MS` 500 ms of the first's, press points ≤ `LOCK_DOUBLE_TAP_PX` 45 px
+      apart (LVGL landscape coordinates for both, so no rotation mismatch); a re-press within
+      `LOCK_TAP_DEBOUNCE_MS` 50 ms of a release is the same touch (a one-sample dropout of the
+      controller can't split one tap into two or eat the second); a touch held longer than
+      `LOCK_TAP_MAX_HOLD_MS` 800 ms isn't a tap. Both taps are swallowed by `wake_catcher_`.
+      The serial log shows `Lock: first tap at (x, y)` / `Lock: second tap ... unlock`. A single tap does nothing. Pick-up never wakes or
       reacts while locked (its HAPPY / +1 AFF / greeting only run when awake). Automatic
       events (low battery, `[IDLE_BORED]`, dizzy, listening) call `NudgeScreen()`, which only
       restarts an awake screen's timeout; idle escalation doesn't run while locked.
-    - **Lock (`EnterSleep`, LVGL lock held):** backlight 0 → pause the UI tick, LVGL's anim
-      timer and the display refresh timer → touch read 50 ms (`LOCK_TOUCH_READ_MS`) →
+    - **Never put the AXS15231B to sleep: `LCD_SLEEP_ON_LOCK` stays 0.** PR #21's
+      `DISPOFF` + `SLPIN` on lock broke the panel's charge pump: a PWR wake showed a
+      distorted image that faded to black until a reboot. The same chip runs the touch
+      digitizer, so it also stopped the double tap. Lock only turns the backlight off;
+      the controller keeps its state and draws nothing because LVGL sends no frames.
+    - **Lock (`EnterSleep`, LVGL lock held):** cancel a pending wake backlight (under
+      `g_panel_mutex`) → backlight 0 → pause the UI tick, LVGL's anim timer and the display
+      refresh timer → touch read 35 ms (`LOCK_TOUCH_READ_MS`, ~29 Hz) →
       `lvgl_port_stop()` + `lv_timer_enable(true)` (stops the port's 5 ms tick esp_timer;
       LVGL time comes from `lv_tick_set_cb(esp_timer_get_time)`, set at construction) →
-      panel `DISPOFF` + `SLPIN` → `CyberdeckPower::SetScreenAwake(false)`.
-    - **Wake (`ExitSleepLocked`):** PM awake lock first → `lvgl_port_resume()` → `SLPOUT`
-      (≥ 120 ms after `SLPIN`) → timers resume and the screen is invalidated → the flush task
-      waits `LCD_SLPOUT_DELAY_MS` before the first frame and sends `DISPON` right after it (no
-      stale image) → backlight fades to the saved brightness. Panel commands and frames are
-      serialised by `g_panel_mutex` (`SendFrameGuarded`). `LCD_SLEEP_ON_LOCK 0` disables
-      the panel sleep if a panel misbehaves.
+      `CyberdeckPower::SetScreenAwake(false)`. No flush-task work happens while locked (no
+      frames).
+    - **Wake (`ExitSleepLocked`):** PM awake lock first → `lvgl_port_resume()` → timers
+      resume and the whole screen is invalidated → the flush task sends that fresh frame and
+      only then turns the backlight back on (`g_wake_level`, applied in `SendFrameGuarded`
+      under `g_panel_mutex`), fading to the saved brightness. If no frame arrives within
+      `LOCK_WAKE_BACKLIGHT_MS` 300 ms, `OnSleepCheck` lights it anyway. Brightness changes
+      during that window cancel the pending level. (The `SLPOUT` / `DISPON` path is only
+      compiled with `LCD_SLEEP_ON_LOCK 1`.)
     - **esp_pm:** `CONFIG_PM_ENABLE` + `CONFIG_FREERTOS_USE_TICKLESS_IDLE` (board
       `config.json`), DFS 240..40 MHz with automatic light sleep, configured in
       `LateInitialize()`. Locks: `deck_awake` (CPU_FREQ_MAX) while the screen is awake,
@@ -314,11 +327,15 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   lights-on care mistake, ordered offline replay with local time + catch-up summary, save on
   PWR power-off / reboot, `self.tama.care lights_off/lights_on`, save v3. On-device check
   pending.
-- **Screen-lock power pass (PR #21):** panel sleep + LVGL paused while locked, double-tap
+- **Screen-lock power pass (PR #21):** LVGL paused while locked, double-tap
   / PWR unlock (no pick-up wake), esp_pm DFS + automatic light sleep with awake / audio PM
   locks, LOCK VOICE WAKE toggle (ES7210 + wake word off while locked by default), QMI8658
   hardware pedometer while locked, TAMA 60 s ticks + 15 min saves locked, buttons in
   power-save mode (§0.2 rule 17). On-device check pending (battery drain while locked).
+- **Lock fixes (PR #22), from the PR #21 device test:** panel sleep removed
+  (`LCD_SLEEP_ON_LOCK 0`; SLPIN broke the charge pump and the touch), wake backlight only
+  after the first fresh frame, double tap counted on release with a 50 ms bounce filter,
+  500 ms / 45 px, touch polled at 35 ms while locked, tap logs. On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
