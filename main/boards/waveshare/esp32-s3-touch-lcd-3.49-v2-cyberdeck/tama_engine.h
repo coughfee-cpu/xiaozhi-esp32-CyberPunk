@@ -11,20 +11,31 @@
 // can be unit-tested on the host:
 //   - the world advances in fixed one-minute care ticks (TickMinute); the
 //     caller feeds RTC epochs to CatchUpTo(), which replays the minutes the
-//     deck was off (capped at kMaxCatchUpMinutes)
+//     deck was off (capped at kMaxCatchUpMinutes) in order, with each
+//     minute's local time of day, so bedtimes and evolutions land as if the
+//     deck had stayed on
+//   - sleep cycle: each stage has a bedtime window (SleepWindow). Asleep with
+//     the lights off (or napping), hunger / happiness / poop / neglect pause;
+//     asleep with the lights on raises the bedtime alert, keeps decaying and
+//     costs one care mistake after kLightsOnGraceMinutes. Day care switches
+//     the lights off itself. Evolutions wait until the pet is awake.
 //   - every player action returns a Result with a short message for the UI log
 //   - PetState is a trivially copyable POD that is saved as one NVS blob
 // Not thread-safe: TamaGame wraps it in a mutex.
 namespace tama {
 
 constexpr uint32_t kSaveMagic = 0x544D4131;  // "TMA1"
-constexpr uint16_t kSaveVersion = 2;  // v2: 10 meals + 10 snacks (v1 had 4 + 3)
+constexpr uint16_t kSaveVersion = 3;  // v3: sleep cycle; v2: 10 meals + 10 snacks (v1 had 4 + 3)
 constexpr uint32_t kMaxCatchUpMinutes = 7 * 24 * 60;
 constexpr uint16_t kExploreCooldownMinutes = 20;
 constexpr uint16_t kPlayCooldownMinutes = 2;
+constexpr uint16_t kLightsOnGraceMinutes = 30;  // lights left on past bedtime -> 1 care mistake
+constexpr uint16_t kBabyNapAfterMinutes = 60;   // a baby naps after 1 h awake ...
+constexpr uint16_t kBabyNapMinutes = 30;        // ... for 30 min, then evolves
 
-// The save layout, parameterised on the inventory sizes so older blobs can be
-// described exactly (PetStateV1) and migrated by Engine::Load.
+// The v1 / v2 save layout, parameterised on the inventory sizes so older blobs
+// can be described exactly and migrated by Engine::Load. Frozen: new fields go
+// in PetState below.
 template <int kFoodSlots, int kSnackSlots>
 struct PetStateT {
     uint32_t magic;
@@ -68,11 +79,47 @@ struct PetStateT {
     int64_t last_epoch;    // RTC seconds of the last simulated minute (0: unknown)
     uint32_t daycare_actions;
 };
-using PetState = PetStateT<kFoods, kSnacks>;
 using PetStateV1 = PetStateT<4, 3>;
-static_assert(std::is_trivially_copyable_v<PetState>, "PetState is saved as a raw blob");
-static_assert(std::is_standard_layout_v<PetState> && std::is_standard_layout_v<PetStateV1>,
+using PetStateV2 = PetStateT<kFoods, kSnacks>;
+static_assert(std::is_standard_layout_v<PetStateV2> && std::is_standard_layout_v<PetStateV1>,
               "migration copies around the inventory with offsetof");
+
+enum class Sleep : uint8_t { kAwake = 0, kNight, kNap };
+
+// v3: the v2 fields (a POD base, so they keep their exact offsets and the new
+// fields start after its padding) + the sleep cycle. A v2 blob is the base.
+struct PetState : PetStateV2 {
+    uint8_t lights_off;       // 1: the room lights are off
+    uint8_t sleep;            // Sleep: state at the last simulated minute
+    uint8_t napped;           // baby: had its nap this stage (evolves after it)
+    uint8_t lights_cm_night;  // the lights-on care mistake was given tonight
+    uint16_t awake_min;       // minutes awake since the last sleep / nap
+    uint16_t nap_left;        // minutes of nap left
+    uint16_t lights_late_min; // minutes asleep at night with the lights on
+    uint16_t reserved;
+};
+static_assert(std::is_trivially_copyable_v<PetState>, "PetState is saved as a raw blob");
+static_assert(sizeof(PetState) > sizeof(PetStateV2), "sizes tell the versions apart");
+
+// Local bedtime window [start, end) in minutes after midnight (wraps past
+// midnight). Eggs never sleep (returns false).
+struct SleepWindow {
+    uint16_t start, end;
+};
+bool SleepWindowFor(int egg, int local, SleepWindow& out);
+bool InWindow(const SleepWindow& w, int minute_of_day);
+
+// What an offline catch-up did (CatchUpTo's optional report).
+struct CatchUpReport {
+    uint32_t minutes = 0;          // minutes simulated
+    uint32_t slept_minutes = 0;    // of which asleep (night or nap)
+    uint32_t resting_minutes = 0;  // of which decay was paused (lights off / nap)
+    uint16_t care_mistakes = 0;    // added
+    uint32_t daycare_actions = 0;  // added
+    uint8_t stage_before = 0, stage_after = 0;
+    int8_t egg = 0, local_before = 0, local_after = 0;
+    bool had_pet = false;          // a hatched or incubating pet (not the egg choice)
+};
 
 struct Result {
     bool ok = false;
@@ -95,7 +142,9 @@ public:
     const PetState& state() const { return s_; }
 
     // ---- time
-    void TickMinute();
+    // One care minute. `minute_of_day`: local time 0..1439, or -1 when the
+    // clock is unknown (no bedtimes then; babies still nap).
+    void TickMinute(int minute_of_day = -1);
     // A minute counted from uptime while the clock is unknown: also moves the
     // saved epoch on, so a later CatchUpTo() replays only the time spent off.
     void TickUptimeMinute() {
@@ -105,9 +154,10 @@ public:
         }
     }
     // Replay the minutes between the last saved epoch and `now_epoch_s`
-    // (capped). Returns the minutes simulated. A zero / backwards clock just
-    // re-anchors without simulating.
-    uint32_t CatchUpTo(int64_t now_epoch_s);
+    // (capped), in order, each with its local time of day (`tz_offset_s` is
+    // local minus UTC). Returns the minutes simulated. A zero / backwards
+    // clock just re-anchors without simulating.
+    uint32_t CatchUpTo(int64_t now_epoch_s, int32_t tz_offset_s = 0, CatchUpReport* report = nullptr);
     // Daily QMI8658 step total (resets each day) -> stage steps + credits.
     void FeedSteps(uint32_t daily_steps, int32_t day);
     // Lift or shake at `hour` on `night` (yyyymmdd of the evening): the
@@ -132,6 +182,7 @@ public:
     Result EquipBackground(int index);
     Result Mate(int npc);
     Result SetDaycare(bool on);
+    Result SetLights(bool off);
     // Tap on the pet. `grant`: the caller's petting cooldown has passed, so
     // happiness goes up by one; otherwise it's just affection (no stat change,
     // but still ok + hop so the habitat reacts).
@@ -141,6 +192,15 @@ public:
     Stage stage() const { return StageOf(s_.local); }
     const SpeciesInfo& species() const { return Species(s_.egg, s_.local); }
     bool alert() const;
+    Sleep sleep() const { return static_cast<Sleep>(s_.sleep); }
+    bool asleep() const { return s_.sleep != 0; }
+    // Asleep at night with the lights still on: needs LIGHTS OFF.
+    bool bedtime() const { return s_.sleep == static_cast<uint8_t>(Sleep::kNight) && !s_.lights_off; }
+    // Decay is paused (night with the lights off, or a nap).
+    bool resting() const {
+        return s_.sleep == static_cast<uint8_t>(Sleep::kNap) ||
+               (s_.sleep == static_cast<uint8_t>(Sleep::kNight) && s_.lights_off);
+    }
     bool owns_wear(int i) const { return (s_.wear_owned >> i) & 1u; }
     bool owns_bg(int i) const { return (s_.bg_owned >> i) & 1u; }
     bool met(int npc) const { return (s_.npc_met >> npc) & 1u; }
@@ -155,6 +215,8 @@ private:
     Result Fail(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
     Result Ok(bool hop, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
     bool NeedsPet(Result& r) const;
+    bool Awake(Result& r);  // NeedsPet + not asleep
+    void UpdateSleep(int minute_of_day);
 
     PetState s_ = {};
     Result event_ = {};

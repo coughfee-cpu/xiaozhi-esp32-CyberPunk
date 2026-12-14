@@ -221,6 +221,7 @@ private:
                 pwr_control_enabled_ = false;
                 ESP_LOGI(TAG, "PWR long press: releasing power latch (EXIO6)");
                 CyberdeckSettings::GetInstance().FlushNow();  // pending debounced writes
+                TamaGame::GetInstance().FlushNow();           // pet + last simulated RTC minute
                 SetExio(EXIO_PWR_HOLD, 0, "EXIO6 low");  // power off (battery only)
             }
         });
@@ -558,7 +559,9 @@ private:
             "self.tama.get_status",
             "Get the [ TAMA ] virtual pet's status: species, stage (egg / baby / teen / adult), "
             "generation, hunger and happiness (0-5), poop count, sickness, credits, care mistakes, "
-            "whether it needs care (alert + reasons) and whether ANYA DAY CARE is on. Use it to "
+            "whether it needs care (alert + reasons), whether ANYA DAY CARE is on, its sleep state "
+            "(awake / sleeping / napping, lights_on, bedtime window) and offline_catch_up (what "
+            "happened while the deck was off: minutes, sleep, care mistakes, evolution). Use it to "
             "tell the user how their pet is doing.",
             PropertyList(), [](const PropertyList&) -> ReturnValue {
                 return TamaGame::GetInstance().StatusJson();
@@ -569,14 +572,17 @@ private:
             "Take care of the [ TAMA ] virtual pet for the user. action: feed_food (best stocked "
             "food, else the free Cyber-Ration), feed_snack (raises happiness, may cost credits), "
             "clean_poop, clean_room (deep clean that cures sickness, 20 credits), play, "
-            "daycare_on / daycare_off (Anya auto-cares offline), explore (adults only: a trip to "
-            "meet NPCs and find credits or items). Returns what happened.",
+            "daycare_on / daycare_off (Anya auto-cares offline, and turns the lights off at bedtime), "
+            "explore (adults only: a trip to meet NPCs and find credits or items), lights_off / "
+            "lights_on (the pet sleeps at night: turn the lights off at bedtime, or it costs a care "
+            "mistake after 30 min; a sleeping pet can't eat or play). Returns what happened.",
             PropertyList({Property("action", kPropertyTypeString)}),
             [](const PropertyList& properties) -> ReturnValue {
                 std::string action = Lower(properties["action"].value<std::string>());
                 static const char* const kActions[] = {"feed_food", "feed_snack",  "clean_poop",
                                                        "clean_room", "play",       "daycare_on",
-                                                       "daycare_off", "explore"};
+                                                       "daycare_off", "explore",  "lights_off",
+                                                       "lights_on"};
                 bool known = false;
                 for (const char* a : kActions) {
                     known = known || action == a;
@@ -584,7 +590,7 @@ private:
                 if (!known) {
                     return std::string(
                         "error: action must be feed_food, feed_snack, clean_poop, clean_room, play, "
-                        "daycare_on, daycare_off or explore");
+                        "daycare_on, daycare_off, explore, lights_off or lights_on");
                 }
                 tama::Result r = TamaGame::GetInstance().Care(action);
                 return std::string(r.ok ? "ok: " : "not done: ") + r.msg;

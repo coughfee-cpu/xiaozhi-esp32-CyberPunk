@@ -43,7 +43,7 @@ namespace {
 
 // v1 -> v2: identical fields, longer inventory arrays. Copy the parts before
 // and after the arrays by offset, then the old counts into the new slots.
-bool MigrateV1(const void* blob, PetState& out) {
+bool MigrateV1(const void* blob, PetStateV2& out) {
     PetStateV1 v1;
     memcpy(&v1, blob, sizeof(v1));
     if (v1.magic != kSaveMagic || v1.version != 1) {
@@ -55,15 +55,15 @@ bool MigrateV1(const void* blob, PetState& out) {
     memcpy(out.snack_inv, v1.snack_inv, sizeof(v1.snack_inv));
     // wear_owned .. rng hold only <= 4-byte fields, so they keep their relative
     // layout; the 8-byte epoch's padding differs between the versions.
-    memcpy(reinterpret_cast<uint8_t*>(&out) + offsetof(PetState, wear_owned),
+    memcpy(reinterpret_cast<uint8_t*>(&out) + offsetof(PetStateV2, wear_owned),
            reinterpret_cast<const uint8_t*>(&v1) + offsetof(PetStateV1, wear_owned),
            offsetof(PetStateV1, rng) + sizeof(v1.rng) - offsetof(PetStateV1, wear_owned));
-    static_assert(offsetof(PetState, rng) - offsetof(PetState, wear_owned) ==
+    static_assert(offsetof(PetStateV2, rng) - offsetof(PetStateV2, wear_owned) ==
                       offsetof(PetStateV1, rng) - offsetof(PetStateV1, wear_owned),
                   "v1 tail layout");
     out.last_epoch = v1.last_epoch;
     out.daycare_actions = v1.daycare_actions;
-    out.version = kSaveVersion;
+    out.version = 2;
     return true;
 }
 
@@ -73,13 +73,21 @@ bool Engine::Load(const void* blob, uint32_t size) {
     if (blob == nullptr) {
         return false;
     }
-    PetState in;
+    PetState in = {};
+    PetStateV2& base = in;  // v3 = v2 fields + sleep fields (zero: awake, lights on)
     if (size == sizeof(PetState)) {
         memcpy(&in, blob, sizeof(in));
-    } else if (size == sizeof(PetStateV1)) {
-        if (!MigrateV1(blob, in)) {
+    } else if (size == sizeof(PetStateV2)) {
+        memcpy(&base, blob, sizeof(base));
+        if (base.version != 2) {
             return false;
         }
+        base.version = kSaveVersion;
+    } else if (size == sizeof(PetStateV1)) {
+        if (!MigrateV1(blob, base)) {
+            return false;
+        }
+        base.version = kSaveVersion;
     } else {
         return false;
     }
@@ -100,6 +108,10 @@ bool Engine::Load(const void* blob, uint32_t size) {
     if (in.rng == 0) {
         in.rng = 0x9E3779B9u;
     }
+    if (in.sleep > static_cast<uint8_t>(Sleep::kNap)) {
+        in.sleep = 0;
+    }
+    in.lights_off = in.lights_off ? 1 : 0;
     s_ = in;
     return true;
 }
@@ -117,7 +129,13 @@ bool Engine::alert() const {
     if (s_.choosing_egg || stage() == Stage::kEgg) {
         return false;
     }
-    return s_.hunger <= kAlertLow || s_.happy <= kAlertLow || s_.poop >= kAlertPoop || s_.sick;
+    if (bedtime() || s_.sick) {
+        return true;
+    }
+    if (resting()) {
+        return false;  // asleep: hunger / happiness / poop wait for the morning
+    }
+    return s_.hunger <= kAlertLow || s_.happy <= kAlertLow || s_.poop >= kAlertPoop;
 }
 
 bool Engine::can_mate(int npc) const {
@@ -159,9 +177,116 @@ bool Engine::NeedsPet(Result& r) const {
     return true;
 }
 
+bool Engine::Awake(Result& r) {
+    if (!NeedsPet(r)) {
+        return false;
+    }
+    if (asleep()) {
+        r = Fail("Zzz... %s is %s", species().name, sleep() == Sleep::kNap ? "napping" : "asleep");
+        return false;
+    }
+    return true;
+}
+
+// ============================================================== sleep
+
+namespace {
+
+constexpr uint16_t Hm(int h, int m) { return static_cast<uint16_t>(h * 60 + m); }
+
+// Night-owl adults keep late hours (23:30-09:00).
+bool Nocturnal(const char* name) {
+    static const char* const kOwls[] = {"Neko-Runner", "Viper-Byte", "Chrono-Owl"};
+    for (const char* n : kOwls) {
+        if (strcmp(n, name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+bool SleepWindowFor(int egg, int local, SleepWindow& out) {
+    switch (StageOf(local)) {
+        case Stage::kEgg: return false;
+        case Stage::kBaby: out = {Hm(20, 0), Hm(7, 0)}; return true;
+        case Stage::kTeen: out = {Hm(21, 0), Hm(7, 30)}; return true;
+        case Stage::kAdult:
+            out = Nocturnal(Species(egg, local).name) ? SleepWindow{Hm(23, 30), Hm(9, 0)}
+                                                      : SleepWindow{Hm(22, 0), Hm(8, 0)};
+            return true;
+    }
+    return false;
+}
+
+bool InWindow(const SleepWindow& w, int minute_of_day) {
+    if (minute_of_day < 0) {
+        return false;
+    }
+    return w.start <= w.end ? (minute_of_day >= w.start && minute_of_day < w.end)
+                            : (minute_of_day >= w.start || minute_of_day < w.end);
+}
+
+// Sleep-state transitions for this minute (stage >= baby).
+void Engine::UpdateSleep(int minute_of_day) {
+    SleepWindow w;
+    bool night = SleepWindowFor(s_.egg, s_.local, w) && InWindow(w, minute_of_day);
+    const Sleep was = sleep();
+    if (night) {
+        if (was != Sleep::kNight) {
+            s_.sleep = static_cast<uint8_t>(Sleep::kNight);
+            s_.nap_left = 0;
+            s_.awake_min = 0;
+            s_.lights_late_min = 0;
+            s_.lights_cm_night = 0;
+            if (s_.daycare && !s_.lights_off) {
+                s_.lights_off = 1;  // Anya tucks it in
+                s_.daycare_actions++;
+                event_ = Ok(false, "Bedtime: Anya turned off the lights");
+            } else {
+                event_ = Ok(false, s_.lights_off ? "%s fell asleep. Zzz..." : "%s is sleepy: lights off!",
+                            species().name);
+            }
+            has_event_ = true;
+        }
+        return;
+    }
+    if (was == Sleep::kNight) {
+        s_.sleep = static_cast<uint8_t>(Sleep::kAwake);
+        s_.lights_off = 0;  // morning: lights on
+        s_.awake_min = 0;
+        event_ = Ok(true, "Good morning, %s!", species().name);
+        has_event_ = true;
+        return;
+    }
+    if (was == Sleep::kNap) {
+        if (s_.nap_left > 0) {
+            s_.nap_left--;
+        }
+        if (s_.nap_left == 0) {
+            s_.sleep = static_cast<uint8_t>(Sleep::kAwake);
+            s_.napped = 1;
+            s_.awake_min = 0;
+            event_ = Ok(true, "%s woke up from a nap", species().name);
+            has_event_ = true;
+        }
+        return;
+    }
+    if (s_.awake_min < UINT16_MAX) {
+        s_.awake_min++;
+    }
+    if (stage() == Stage::kBaby && !s_.napped && s_.awake_min >= kBabyNapAfterMinutes) {
+        s_.sleep = static_cast<uint8_t>(Sleep::kNap);
+        s_.nap_left = kBabyNapMinutes;
+        event_ = Ok(false, "%s is taking a nap. Zzz...", species().name);
+        has_event_ = true;
+    }
+}
+
 // ============================================================== time
 
-void Engine::TickMinute() {
+void Engine::TickMinute(int minute_of_day) {
     if (s_.choosing_egg) {
         return;
     }
@@ -178,8 +303,34 @@ void Engine::TickMinute() {
                          : st == Stage::kTeen                                 ? kTeenMinutes
                                                                               : UINT32_MAX;
     if (st == Stage::kEgg) {
+        s_.sleep = 0;
         if (s_.stage_min >= stage_len) {
             Evolve();
+        }
+        return;
+    }
+
+    UpdateSleep(minute_of_day);
+    if (bedtime()) {
+        // Lights left on past bedtime: restless sleep, one care mistake a night.
+        if (s_.lights_late_min < UINT16_MAX) {
+            s_.lights_late_min++;
+        }
+        if (s_.lights_late_min >= kLightsOnGraceMinutes && !s_.lights_cm_night) {
+            s_.lights_cm_night = 1;
+            s_.stage_cm++;
+            s_.total_cm++;
+            event_ = Ok(false, "%s couldn't sleep with the lights on", species().name);
+            has_event_ = true;
+        }
+    }
+    if (resting()) {
+        // Asleep in the dark (or napping): the care timers wait for morning.
+        if (s_.daycare) {
+            Daycare();
+        }
+        if (s_.stage_min >= stage_len) {
+            s_.stage_min = stage_len;  // evolves on waking
         }
         return;
     }
@@ -225,8 +376,12 @@ void Engine::TickMinute() {
         s_.neglect_min = 0;
     }
 
-    if (s_.stage_min >= stage_len) {
+    // Evolve only while awake; a baby evolves after its first nap.
+    bool ready = st != Stage::kBaby || s_.napped;
+    if (s_.stage_min >= stage_len && !asleep() && ready) {
         Evolve();
+    } else if (s_.stage_min >= stage_len) {
+        s_.stage_min = stage_len;
     }
 }
 
@@ -273,6 +428,8 @@ void Engine::Evolve() {
     s_.stage_cm = 0;
     s_.stage_steps = 0;
     s_.hunger_timer = s_.happy_timer = 0;
+    s_.napped = 0;
+    s_.awake_min = 0;
     if (st == Stage::kEgg) {
         s_.hunger = 3;
         s_.happy = 3;
@@ -283,7 +440,10 @@ void Engine::Evolve() {
     has_event_ = true;
 }
 
-uint32_t Engine::CatchUpTo(int64_t now_epoch_s) {
+uint32_t Engine::CatchUpTo(int64_t now_epoch_s, int32_t tz_offset_s, CatchUpReport* report) {
+    if (report != nullptr) {
+        *report = {};
+    }
     if (now_epoch_s <= 0) {
         return 0;
     }
@@ -296,8 +456,34 @@ uint32_t Engine::CatchUpTo(int64_t now_epoch_s) {
         return 0;
     }
     uint32_t run = static_cast<uint32_t>(std::min<int64_t>(minutes, kMaxCatchUpMinutes));
+    // Past the cap only the most recent `run` minutes are replayed.
+    int64_t first = s_.last_epoch + (minutes - run) * 60;
+    CatchUpReport rep;
+    rep.had_pet = !s_.choosing_egg;
+    rep.egg = static_cast<int8_t>(s_.egg);
+    rep.local_before = static_cast<int8_t>(s_.local);
+    rep.stage_before = static_cast<uint8_t>(stage());
+    const uint16_t cm0 = s_.total_cm;
+    const uint32_t dc0 = s_.daycare_actions;
     for (uint32_t i = 0; i < run; i++) {
-        TickMinute();
+        // The minute that ends at this epoch, in local time.
+        int64_t local = first + static_cast<int64_t>(i + 1) * 60 + tz_offset_s;
+        int mod = static_cast<int>(((local / 60) % 1440 + 1440) % 1440);
+        TickMinute(mod);
+        if (asleep()) {
+            rep.slept_minutes++;
+        }
+        if (resting()) {
+            rep.resting_minutes++;
+        }
+    }
+    rep.minutes = run;
+    rep.care_mistakes = static_cast<uint16_t>(s_.total_cm - cm0);
+    rep.daycare_actions = s_.daycare_actions - dc0;
+    rep.local_after = static_cast<int8_t>(s_.local);
+    rep.stage_after = static_cast<uint8_t>(stage());
+    if (report != nullptr) {
+        *report = rep;
     }
     // Keep the sub-minute remainder; drop whatever was beyond the cap.
     s_.last_epoch = minutes > run ? now_epoch_s - (now_epoch_s - s_.last_epoch) % 60
@@ -383,12 +569,14 @@ Result Engine::ChooseEgg(int egg) {
     s_.neglect_min = s_.dirty_min = 0;
     s_.hunger_timer = s_.happy_timer = s_.poop_timer = 0;
     s_.explore_cd = s_.play_cd = 0;
+    s_.lights_off = s_.sleep = s_.napped = s_.lights_cm_night = 0;
+    s_.awake_min = s_.nap_left = s_.lights_late_min = 0;
     return Ok(true, "%s is incubating (GEN %u)", species().name, static_cast<unsigned>(s_.gen));
 }
 
 Result Engine::Feed(int food) {
     Result r;
-    if (!NeedsPet(r)) {
+    if (!Awake(r)) {
         return r;
     }
     if (food < 0 || food >= kFoods) {
@@ -418,7 +606,7 @@ Result Engine::Feed(int food) {
 
 Result Engine::Snack(int snack) {
     Result r;
-    if (!NeedsPet(r)) {
+    if (!Awake(r)) {
         return r;
     }
     if (snack < 0 || snack >= kSnacks) {
@@ -480,7 +668,7 @@ Result Engine::CleanRoom() {
 
 Result Engine::Play() {
     Result r;
-    if (!NeedsPet(r)) {
+    if (!Awake(r)) {
         return r;
     }
     if (s_.play_cd > 0) {
@@ -499,7 +687,7 @@ Result Engine::Play() {
 
 Result Engine::Explore(int destination) {
     Result r;
-    if (!NeedsPet(r)) {
+    if (!Awake(r)) {
         return r;
     }
     if (stage() != Stage::kAdult) {
@@ -639,6 +827,9 @@ Result Engine::EquipBackground(int index) {
 }
 
 Result Engine::Mate(int npc) {
+    if (asleep()) {
+        return Fail("Zzz... %s is asleep", species().name);
+    }
     if (!can_mate(npc)) {
         return Fail("Needs an adult and 5/5 hearts");
     }
@@ -660,6 +851,9 @@ Result Engine::Pet(bool grant) {
     if (stage() == Stage::kEgg) {
         return Ok(true, "The egg wiggles happily <3");
     }
+    if (asleep()) {
+        return Ok(false, "Shh... %s is sleeping", species().name);  // no hop, no stat change
+    }
     if (!grant || s_.happy >= kMaxStat) {
         return Ok(true, "<3 %s nuzzles you", species().name);  // no stat change
     }
@@ -673,7 +867,32 @@ Result Engine::SetDaycare(bool on) {
     if (on && !s_.choosing_egg && stage() != Stage::kEgg) {
         Daycare();
     }
+    if (on && bedtime()) {
+        s_.lights_off = 1;  // she tucks it in right away
+        s_.lights_late_min = 0;
+    }
     return Ok(on, on ? "ANYA DAY CARE: ON" : "ANYA DAY CARE: OFF");
+}
+
+Result Engine::SetLights(bool off) {
+    if (s_.choosing_egg) {
+        return Fail("Choose an egg first");
+    }
+    if ((s_.lights_off != 0) == off) {
+        return Fail(off ? "The lights are already off" : "The lights are already on");
+    }
+    s_.lights_off = off ? 1 : 0;
+    if (off) {
+        s_.lights_late_min = 0;
+        if (sleep() == Sleep::kNight) {
+            return Ok(false, "Lights off. Sweet dreams, %s", species().name);
+        }
+        return Ok(false, "Lights off");
+    }
+    if (sleep() == Sleep::kNight) {
+        return Ok(false, "Lights on... %s squints. Zzz", species().name);
+    }
+    return Ok(false, "Lights on");
 }
 
 }  // namespace tama

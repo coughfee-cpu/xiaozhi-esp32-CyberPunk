@@ -6,6 +6,7 @@
 
 #include <cJSON.h>
 #include <esp_log.h>
+#include <esp_system.h>
 #include <esp_timer.h>
 #include <nvs.h>
 
@@ -25,6 +26,22 @@ time_t ValidNow() {
     struct tm t;
     localtime_r(&now, &t);
     return t.tm_year >= 2025 - 1900 ? now : 0;
+}
+
+// Catch-ups this long get a "welcome back" summary (log + get_status).
+constexpr uint32_t kReportMinutes = 10;
+
+// Local time minus UTC, in seconds. XiaoZhi sets the system clock to local
+// time with no TZ (offset 0); a configured TZ works too.
+int32_t TzOffset(time_t now) {
+    struct tm l, g;
+    localtime_r(&now, &l);
+    gmtime_r(&now, &g);
+    int days = l.tm_yday - g.tm_yday;
+    if (l.tm_year != g.tm_year) {
+        days = l.tm_year > g.tm_year ? 1 : -1;  // across new year
+    }
+    return ((days * 24 + l.tm_hour - g.tm_hour) * 60 + l.tm_min - g.tm_min) * 60;
 }
 
 const char* StageName(tama::Stage st) {
@@ -58,19 +75,63 @@ void TamaGame::Load() {
         }
         nvs_close(h);
     }
-    // Offline aging: replay the minutes the deck was off.
+    // Offline aging: replay the minutes the deck was off (or, if the clock is
+    // still unknown, on the first Tick() after it's set).
     if (time_t now = ValidNow(); now != 0) {
-        uint32_t minutes = engine_.CatchUpTo(now);
-        if (minutes > 0) {
-            ESP_LOGI(TAG, "Caught up %lu offline minutes", static_cast<unsigned long>(minutes));
-            dirty_ = true;
-        }
-    }
-    tama::Result ev;
-    while (engine_.TakeEvent(ev)) {
-        PublishLocked(ev);
+        CatchUpLocked(now);
     }
     last_uptime_tick_us_ = esp_timer_get_time();
+    // Any esp_restart() (OTA, settings reboot) saves first. Never block there.
+    esp_register_shutdown_handler([]() { TamaGame::GetInstance().FlushNow(); });
+}
+
+void TamaGame::CatchUpLocked(time_t now) {
+    tama::CatchUpReport rep;
+    uint32_t minutes = engine_.CatchUpTo(now, TzOffset(now), &rep);
+    if (minutes == 0) {
+        return;
+    }
+    dirty_ = true;
+    if (minutes < kReportMinutes) {
+        return;  // the normal once-a-minute ticks
+    }
+    offline_ = rep;
+    save_now_ = true;
+    ESP_LOGI(TAG, "Caught up %lu offline minutes (%lu asleep, +%u CM, %lu day-care actions)",
+             static_cast<unsigned long>(minutes), static_cast<unsigned long>(rep.slept_minutes),
+             static_cast<unsigned>(rep.care_mistakes), static_cast<unsigned long>(rep.daycare_actions));
+    tama::Result ev;
+    while (engine_.TakeEvent(ev)) {
+        PublishLocked(ev);  // evolutions / wake-ups during the replay
+    }
+    if (rep.had_pet) {
+        tama::Result r;
+        r.ok = true;
+        r.hop = !engine_.asleep();
+        if (rep.local_after != rep.local_before) {
+            snprintf(r.msg, sizeof(r.msg), "Back after %luh%02lum: now %s!",
+                     static_cast<unsigned long>(minutes / 60), static_cast<unsigned long>(minutes % 60),
+                     engine_.species().name);
+        } else {
+            snprintf(r.msg, sizeof(r.msg), "Back after %luh%02lum (slept %luh)",
+                     static_cast<unsigned long>(minutes / 60), static_cast<unsigned long>(minutes % 60),
+                     static_cast<unsigned long>(rep.slept_minutes / 60));
+        }
+        PublishLocked(r);
+    }
+}
+
+void TamaGame::FlushNow() {
+    // Shutdown handlers may run while another task holds the lock: skip
+    // rather than deadlock (the periodic save is at most 5 min old).
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !loaded_) {
+        return;
+    }
+    if (time_t now = ValidNow(); now != 0) {
+        engine_.CatchUpTo(now, TzOffset(now));  // up to the current minute
+    }
+    SaveLocked();
 }
 
 void TamaGame::Tick(uint32_t daily_steps, int32_t today) {
@@ -82,7 +143,7 @@ void TamaGame::Tick(uint32_t daily_steps, int32_t today) {
     tama::PetState before = engine_.state();
 
     if (time_t now = ValidNow(); now != 0) {
-        engine_.CatchUpTo(now);
+        CatchUpLocked(now);
         last_uptime_tick_us_ = now_us;
     } else {
         while (now_us - last_uptime_tick_us_ >= kUsPerMin) {
@@ -257,6 +318,10 @@ tama::Result TamaGame::Care(const std::string& action) {
     if (action == "explore") {
         return Do([](Engine& e) { return e.Explore(-1); });
     }
+    if (action == "lights_off" || action == "lights_on") {
+        bool off = action == "lights_off";
+        return Do([off](Engine& e) { return e.SetLights(off); });
+    }
     Result r;
     snprintf(r.msg, sizeof(r.msg), "unknown action");
     return r;
@@ -307,14 +372,46 @@ cJSON* TamaGame::StatusJson() const {
     cJSON_AddBoolToObject(root, "alert", alert);
     if (alert) {
         std::string why;
-        if (s.hunger <= tama::kAlertLow) why += "hungry ";
-        if (s.happy <= tama::kAlertLow) why += "unhappy ";
-        if (s.poop >= tama::kAlertPoop) why += "needs cleaning ";
+        if (e.bedtime()) why += "bedtime_lights_on ";
+        if (!e.resting()) {
+            if (s.hunger <= tama::kAlertLow) why += "hungry ";
+            if (s.happy <= tama::kAlertLow) why += "unhappy ";
+            if (s.poop >= tama::kAlertPoop) why += "needs cleaning ";
+        }
         if (s.sick) why += "sick ";
         if (!why.empty()) why.pop_back();
         cJSON_AddStringToObject(root, "alert_reasons", why.c_str());
     }
     cJSON_AddBoolToObject(root, "daycare", s.daycare != 0);
+    // Sleep cycle.
+    const char* sleep = e.sleep() == tama::Sleep::kNight ? "sleeping"
+                        : e.sleep() == tama::Sleep::kNap ? "napping"
+                                                         : "awake";
+    cJSON_AddStringToObject(root, "sleep", sleep);
+    cJSON_AddBoolToObject(root, "lights_on", s.lights_off == 0);
+    if (tama::SleepWindow w; !s.choosing_egg && tama::SleepWindowFor(s.egg, s.local, w)) {
+        char bed[24];
+        snprintf(bed, sizeof(bed), "%02u:%02u-%02u:%02u", static_cast<unsigned>(w.start / 60),
+                 static_cast<unsigned>(w.start % 60), static_cast<unsigned>(w.end / 60),
+                 static_cast<unsigned>(w.end % 60));
+        cJSON_AddStringToObject(root, "bedtime", bed);
+    }
+    if (e.bedtime()) {
+        cJSON_AddStringToObject(root, "bedtime_note",
+                                "asleep with the lights on: turn them off (lights_off) or it costs a care mistake");
+    }
+    if (offline_.minutes > 0) {
+        cJSON* off = cJSON_AddObjectToObject(root, "offline_catch_up");
+        cJSON_AddNumberToObject(off, "minutes", offline_.minutes);
+        cJSON_AddNumberToObject(off, "slept_minutes", offline_.slept_minutes);
+        cJSON_AddNumberToObject(off, "decay_paused_minutes", offline_.resting_minutes);
+        cJSON_AddNumberToObject(off, "care_mistakes_added", offline_.care_mistakes);
+        cJSON_AddNumberToObject(off, "daycare_actions", offline_.daycare_actions);
+        if (offline_.had_pet && offline_.local_after != offline_.local_before) {
+            cJSON_AddStringToObject(off, "evolved_from", tama::Species(offline_.egg, offline_.local_before).name);
+            cJSON_AddStringToObject(off, "evolved_to", tama::Species(offline_.egg, offline_.local_after).name);
+        }
+    }
     if (s.wear_equipped >= 0) {
         std::string w = std::string(tama::kWearColorNames[s.wear_equipped % 3]) + " " +
                         tama::kWearKindNames[s.wear_equipped / 3];

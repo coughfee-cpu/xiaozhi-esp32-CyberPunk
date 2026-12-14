@@ -153,9 +153,34 @@ ES7210 reference channel. The Cyberdeck differences are:
   sick), and a poop appears every 3 h (babies 1 h, max 4). Hunger or happiness at 0
   for 15 min is a care mistake (then one per hour). 3+ poops for 30 min makes the
   pet sick. The `!` alert shows at hunger ≤ 1, happiness ≤ 1, poop ≥ 2 or sick.
-- **Offline aging:** the save keeps the last RTC (PCF85063) time. On boot the
-  missed minutes are replayed (up to 7 days), so the pet ages and gets hungry
-  while the deck is off. Before the clock is set it ticks from uptime.
+- **Always running:** the pet's clock ticks once a second from a background
+  task whether the screen is on, locked (PWR) or timed out; only the habitat
+  drawing pauses while you can't see it.
+- **Offline aging:** the save keeps the last simulated RTC (PCF85063) minute,
+  and is written at once on a 2 s PWR power-off and before any reboot. On boot
+  the missed minutes are replayed in order (up to 7 days), each at its real
+  local time, so the pet ages, evolves, gets hungry and goes to bed exactly as
+  if the deck had stayed on. With ANYA DAY CARE on, she cares for it (and turns
+  the lights off at bedtime) the whole time, so it grows up with no care
+  mistakes. The habitat then shows "Back after 9h12m (slept 7h)" and
+  `self.tama.get_status` reports an `offline_catch_up` summary. Before the
+  clock is set it ticks from uptime (and has no bedtimes).
+- **Sleep cycle:** bedtimes follow the RTC:
+
+  | Stage | Asleep |
+  |-------|--------|
+  | Baby | 20:00–07:00, plus a 30 min nap after 1 h awake (it evolves when it wakes from it) |
+  | Teen | 21:00–07:30 |
+  | Adult | 22:00–08:00 (night owls Neko-Runner, Viper-Byte and Chrono-Owl: 23:30–09:00) |
+
+  At bedtime the pet stops roaming, climbs into bed with Zzz floating up, and
+  the `!` alert blinks until you tap **LIGHTS OFF** (WC, CARE or the `!`
+  screen). Lights off dims the room to a night palette and pauses hunger,
+  happiness, poop and neglect until morning, when it wakes and the lights come
+  back on. Leaving the lights on keeps the needs dropping and, after 30 min,
+  costs 1 care mistake (once a night). A sleeping pet can't eat, play, explore
+  or mate (cleaning still works), and taps only get a "Shh...". Evolutions due
+  at night happen when it wakes up.
 - **Screens:**
   - **STAT:** species and stage, GEN, age, hunger / happiness segments, poop,
     care mistakes, credits, stage steps, favourite meal + snack, PLAY (+1
@@ -170,7 +195,8 @@ ES7210 reference channel. The Cyberdeck differences are:
   - **Favourites:** each of the 24 characters has a favourite meal and snack
     (marked `<3` in yellow). Eating one gives +1 extra happiness, a bigger
     celebration jump and a burst of hearts.
-  - **WC:** CLEAN POOP (free) and DEEP CLEAN (20 credits, also cures sickness).
+  - **WC:** CLEAN POOP (free), DEEP CLEAN (20 credits, also cures sickness)
+    and LIGHTS ON / OFF.
   - **!:** what's wrong, with a one-tap fix for each.
   - **EXPL (adults only):** Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire,
     Undercity Sewer. A trip costs 1 hunger and has a 20 min cooldown: meet one of
@@ -183,12 +209,14 @@ ES7210 reference channel. The Cyberdeck differences are:
     next generation (GEN + 1) starts as a new egg choice and inherits the
     partner's accent colour.
   - **CARE:** ANYA DAY CARE on / off. Anya feeds, plays, cleans and cures for
-    free on every tick, offline too, so no care mistakes happen.
+    free on every tick, offline too, and turns the lights off at bedtime, so no
+    care mistakes happen. LIGHTS ON / OFF is here too.
 - **Credits:** 1 per 50 steps (100 to start), plus play tips and exploration finds.
-- **Saving:** NVS namespace `tama`, blob `pet` (versioned; v2 grew the menu, and
-  a v1 save is migrated with its inventory). Actions and events
-  are saved within a second; time-only changes every 5 min (lost minutes are
-  replayed from the saved time anyway).
+- **Saving:** NVS namespace `tama`, blob `pet` (versioned; v2 grew the menu, v3
+  added the sleep cycle; v1 and v2 saves are migrated with everything kept,
+  starting awake with the lights on). Actions and events are saved within a
+  second; time-only changes every 5 min (lost minutes are replayed from the
+  saved time anyway), and at once on PWR power-off or a reboot.
 - **Art on the microSD card (optional):** the firmware draws every sprite,
   wearable and room procedurally. `python3 tools/tama_assets.py --out <card>`
   writes richer versions to `/sdcard/tama/` (`pet/pet_<egg>_<nn>.bin` 64 × 32
@@ -202,11 +230,14 @@ ES7210 reference channel. The Cyberdeck differences are:
 - **Voice / MCP:**
   - `self.tama.get_status`: species, stage, generation, hunger, happiness, poop,
     sickness, credits, care mistakes, alert and reasons, day care, wearable, room,
-    favourite meal and snack (also included in `self.cyberdeck.get_status` as
-    `tama`).
+    favourite meal and snack, `sleep` (`awake` / `sleeping` / `napping`),
+    `lights_on`, `bedtime` (e.g. `22:00-08:00`) and, after a long time off,
+    `offline_catch_up` (minutes, slept minutes, decay-paused minutes, care
+    mistakes added, day-care actions, evolution). Also included in
+    `self.cyberdeck.get_status` as `tama`.
   - `self.tama.care`: `feed_food`, `feed_snack`, `clean_poop`, `clean_room`,
-    `play`, `daycare_on`, `daycare_off`, `explore`. Feeding prefers a stocked
-    favourite.
+    `play`, `daycare_on`, `daycare_off`, `explore`, `lights_off`, `lights_on`.
+    Feeding prefers a stocked favourite.
 
 ## MP3 player (`[ MP3 ]`)
 

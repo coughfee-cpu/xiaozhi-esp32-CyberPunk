@@ -1018,6 +1018,77 @@ void DrawHeartIcon(uint16_t* out) {
     Icon(c, rows, 8, 0, 1, pal);
 }
 
+void DrawZzzIcon(uint16_t* out) {
+    Canvas c{out, kIconSize, kIconSize};
+    c.Clear(kKey);
+    static const char* const rows[] = {
+        "11111111..", "12222221..", "1111221...", "...1221...", "..1221....",
+        ".1221111..", "12222221..", "11111111..",
+    };
+    const uint16_t pal[] = {Rgb(0x0D0A1A), Rgb(0x9FF6FF)};
+    Icon(c, rows, 8, 1, 1, pal);
+}
+
+// ============================================================== sleep
+
+void CloseEyes(uint16_t* sprite, Anchor a) {
+    Canvas c{sprite, kSprite, kSprite};
+    // Skin between the eyes (the visor screen for visor faces).
+    uint16_t skin = c.Get(a.hx - 1, a.hy - 1);
+    if (skin == kKey) {
+        return;
+    }
+    const uint16_t ink = Rgb(kInk);
+    for (int ex : {a.hx - 4, a.hx + 2}) {
+        c.Rect(ex, a.hy - 1, ex + 1, a.hy + 1, skin);
+        // A sleepy "u": lid line with the outer corner dipping down.
+        c.Px(ex, a.hy, ink);
+        c.Px(ex + 1, a.hy, ink);
+        c.Px(ex == a.hx - 4 ? ex - 1 : ex + 2, a.hy - 1, ink);
+    }
+}
+
+void DrawBed(uint16_t* out) {
+    Canvas c{out, kBedW, kBedH};
+    c.Clear(kKey);
+    const uint16_t frame = Rgb(0x3A2A5A), frame_hi = Rgb(0x6A4AA0), leg = Rgb(0x1A1030);
+    const uint16_t blanket = Rgb(0xFF2E97), blanket_dk = Rgb(0xA0185E), stripe = Rgb(0x00F0FF);
+    const uint16_t pillow = Rgb(0xE8F7FF), outline = Rgb(kInk);
+    // Headboard (left, behind the head) and footboard.
+    c.Rect(0, 0, 2, kBedH - 1, frame);
+    c.Rect(1, 0, 1, kBedH - 3, frame_hi);
+    c.Rect(kBedW - 3, 5, kBedW - 1, kBedH - 1, frame);
+    // Pillow peeking out at the head end.
+    c.Rect(3, 0, 12, kBedBlanketY - 1, pillow);
+    c.Rect(3, 0, 12, 0, outline);
+    // Blanket: top hem, neon stripes, darker fold along the bottom.
+    c.Rect(3, kBedBlanketY, kBedW - 4, kBedH - 4, blanket);
+    c.Rect(3, kBedBlanketY, kBedW - 4, kBedBlanketY, outline);
+    c.Rect(3, kBedBlanketY + 1, kBedW - 4, kBedBlanketY + 1, Rgb(0xFFC0E0));
+    for (int x = 8; x < kBedW - 4; x += 7) {
+        c.Rect(x, kBedBlanketY + 2, x + 1, kBedH - 5, stripe);
+    }
+    c.Rect(3, kBedH - 5, kBedW - 4, kBedH - 4, blanket_dk);
+    // Mattress base + legs.
+    c.Rect(0, kBedH - 3, kBedW - 1, kBedH - 3, frame_hi);
+    c.Rect(2, kBedH - 2, 3, kBedH - 1, leg);
+    c.Rect(kBedW - 4, kBedH - 2, kBedW - 3, kBedH - 1, leg);
+}
+
+void NightTint(uint16_t* px, int n) {
+    for (int i = 0; i < n; i++) {
+        uint16_t v = px[i];
+        if (v == kKey) {
+            continue;
+        }
+        int r = (v >> 11) & 0x1F, g = (v >> 5) & 0x3F, b = v & 0x1F;
+        r = r * 3 / 10;
+        g = g * 7 / 20;
+        b = std::min(0x1F, b * 11 / 20 + 3);  // a little moonlight blue
+        px[i] = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+    }
+}
+
 // ============================================================== backgrounds
 
 namespace {
