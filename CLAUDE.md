@@ -47,7 +47,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
    - keys: `brightness` (default 75), `volume`, `timeout_s`, `wifi_on`, `bt_on`, `dnd`,
      `affection`, `mp3_repeat`, `mp3_viz`, `steps`, `steps_day` (yyyymmdd)
    - the `[ TAMA ]` pet is a separate namespace **`tama`**, one versioned blob `pet`
-     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion`)
+     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 3)
    - NVS keys are persistent API: do not rename them without a migration
 4. **Ghost speech triggers:**
    - `ES7210` mic gain is `24 dB` (`AUDIO_INPUT_GAIN_DB`), not the 30 dB default.
@@ -118,8 +118,26 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 15. **TAMA pet architecture** (`tama_*`):
     - `tama_engine.*` + `tama_data.h` + `tama_art.*` are pure C++ (no ESP-IDF / LVGL) and are
       host-tested by `scripts/tests/test_cyberdeck_tama.py`. Keep them that way.
-    - The simulation advances only in one-minute ticks (`TickMinute`); offline time is replayed
-      from the saved RTC epoch by `CatchUpTo` (cap 7 days). Rendering never changes game state.
+    - The simulation advances only in one-minute ticks (`TickMinute(minute_of_day)`, -1 when
+      the clock is unknown); offline time is replayed from the saved RTC epoch by `CatchUpTo`
+      (cap 7 days), minute by minute in order with each minute's local time of day, so bedtimes,
+      decay and evolutions land as if the deck had stayed on. Rendering never changes game state.
+    - The sim runs from `AnyaBehaviorManager`'s task whether the screen is on, locked or asleep;
+      only the habitat timer pauses. `TamaGame::FlushNow()` saves (with the epoch caught up to
+      now) on the 2 s PWR power-off and from an `esp_register_shutdown_handler` (`try_lock`: it
+      must never block a restart).
+    - **Sleep cycle** (`SleepWindowFor`): baby 20:00-07:00 + one 30 min nap after 60 min awake
+      (a baby evolves only after its nap), teen 21:00-07:30, adult 22:00-08:00, night-owl adults
+      (Neko-Runner, Viper-Byte, Chrono-Owl) 23:30-09:00. `PetState::sleep` is awake / night /
+      nap. Night + lights off, or a nap = `resting()`: hunger / happiness / poop / dirty / neglect
+      timers freeze. Night + lights on = `bedtime()`: alert, decay continues, one care mistake
+      after `kLightsOnGraceMinutes` (once a night). Day care turns the lights off at bedtime.
+      Morning turns the lights back on. Evolutions wait until awake. Feed / snack / play /
+      explore / mate fail while asleep; cleaning works; `Pet()` returns ok without a hop.
+      Sleep art (`CloseEyes`, `DrawBed`, `DrawZzzIcon`, `NightTint`) is render-side only, so
+      `tools/tama_assets.py` has no port of it.
+    - `CatchUpTo(..., CatchUpReport*)`: catch-ups of >= 10 min are logged on the habitat and
+      kept for `self.tama.get_status.offline_catch_up`.
     - `TamaGame` owns the engine behind a mutex. It is ticked once a second from
       `AnyaBehaviorManager::TickSecond` (steps → credits) and saves NVS from that task. Actions
       go through `TamaGame::Do()`. It never touches LVGL.
@@ -135,8 +153,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       both together. A unit test checks the SD output is pixel-identical.
     - Backgrounds (10 rooms) must stay unchanged; wearables keep `kWearAnchor`.
     - Save v2 (`kSaveVersion 2`): 10 meals + 10 snacks. `PetStateT<foods, snacks>`
-      describes older layouts; `Engine::Load` migrates v1 (copy fields, never
+      describes the frozen v1 / v2 layouts; `Engine::Load` migrates v1 (copy fields, never
       memcpy across the 8-byte `last_epoch`, whose padding differs).
+    - Save v3 (`kSaveVersion 3`): `struct PetState : PetStateV2` adds the sleep fields after
+      the POD base, so a v2 blob is exactly the base (`Load` dispatches on the blob size).
+      Add future fields the same way (a new struct deriving from the previous one), never
+      inside `PetStateT`.
     - Tap-to-pet: `TamaGame::PetTap()` (18 s happiness cooldown); the page always
       hops + shows a heart, and the chirp callback is set by `CyberdeckDisplay`
       (idle, no music / clip, DND off).
@@ -242,6 +264,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   list, `scroll_limit 3` / `throw 11`, no elastic, RGB565 menu icons, top bar deferred
   during touch / scroll, flush task on core 0 with paired-pixel rotation. On-device check
   pending.
+- **TAMA sleep cycle + offline growth (PR #20):** RTC bedtimes per stage, baby nap, LIGHTS
+  ON / OFF (WC, CARE, `!`), bed + Zzz + night palette, decay paused with the lights off,
+  lights-on care mistake, ordered offline replay with local time + catch-up summary, save on
+  PWR power-off / reboot, `self.tama.care lights_off/lights_on`, save v3. On-device check
+  pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -260,7 +287,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 - **TAMA:**
   - pets don't die; neglect only adds care mistakes (worse adults) and sickness
   - SD sprite sheets have no sick variant (the sick icon still shows)
-  - the "night" for Glitch-Phantom and steps need a valid clock (RTC or network time)
+  - the "night" for Glitch-Phantom, steps and the sleep schedule need a valid clock (RTC or
+    network time); without one the pet never goes to bed (babies still nap)
+  - a catch-up uses the current time zone offset for the whole replayed span
 
 ## 1. Hardware, SDK & Zero-PC Build Constraints
 - **Target Board:** Waveshare `ESP32-S3-Touch-LCD-3.49B V2` (`Rev1.1` PCB revision — electrically identical to `ESP32-S3-Touch-LCD-3.49 V2`).

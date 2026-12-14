@@ -43,14 +43,16 @@ ENGINE_TEST = textwrap.dedent(
         Result ev;
         assert(e.TakeEvent(ev) && e.state().local == 1);  // hatched
 
-        // Perfect baby care -> first teen.
-        for (uint32_t m = 0; m < kBabyMinutes; m++) {
+        // Perfect baby care -> a nap after 1 h awake -> first teen on waking.
+        bool napped = false;
+        for (uint32_t m = 0; m < kBabyMinutes + kBabyNapMinutes + 5 && e.state().local == 1; m++) {
             e.TickMinute();
+            napped = napped || e.sleep() == Sleep::kNap;
             if (e.state().hunger < 3) e.Feed(0);
             if (e.state().happy < 3) e.Play();
             if (e.state().poop) e.CleanPoop();
         }
-        assert(e.state().local == kTeenFirst);
+        assert(napped && e.state().local == kTeenFirst && !e.asleep());
         while (e.TakeEvent(ev)) {}
 
         // Steps -> credits + Solar-Kitsune; neglect -> care mistakes.
@@ -86,6 +88,78 @@ ENGINE_TEST = textwrap.dedent(
         for (int i = 0; i < 3 * 1440; i++) d.TickMinute();
         assert(d.state().total_cm == 0 && !d.alert() && d.state().daycare_actions > 0);
 
+        // Sleep cycle on the clock: a teen sleeps 21:00-07:30.
+        auto teen = []() {
+            Engine t;
+            t.ChooseEgg(0);
+            while (t.stage() != Stage::kTeen) t.TickMinute();
+            Result drop;
+            while (t.TakeEvent(drop)) {}
+            return t;
+        };
+        auto mod = [](int h, int m) { return h * 60 + m; };
+        {
+            // Lights left on: bedtime alert, still decaying, one care mistake per night.
+            Engine t = teen();
+            t.Feed(0);
+            uint16_t cm = t.state().total_cm;
+            t.TickMinute(mod(20, 59));
+            assert(!t.asleep());
+            t.TickMinute(mod(21, 0));
+            assert(t.sleep() == Sleep::kNight && t.bedtime() && t.alert() && !t.resting());
+            assert(!t.Feed(0).ok && !t.Play().ok);
+            for (int m = 1; m < 120; m++) t.TickMinute(mod(21, 0) + m);
+            assert(t.state().total_cm == cm + 1);
+            // Lights off: no decay or poop until the morning, then lights on again.
+            assert(t.SetLights(true).ok && t.resting() && !t.bedtime());
+            PetState night = t.state();
+            for (int m = mod(23, 0); m < 1440 + mod(7, 30); m++) t.TickMinute(m % 1440);
+            assert(t.state().hunger == night.hunger && t.state().happy == night.happy);
+            assert(t.state().poop == night.poop && t.state().total_cm == cm + 1);
+            t.TickMinute(mod(7, 30));
+            assert(!t.asleep() && !t.state().lights_off);
+        }
+        {
+            // Day care turns the lights off itself: offline nights cost nothing.
+            Engine t = teen();
+            t.SetDaycare(true);
+            const int64_t start = 1765713600;  // 2025-12-14 12:00:00 UTC
+            CatchUpReport rep;
+            t.CatchUpTo(start);  // anchor
+            assert(t.CatchUpTo(start + 3 * 86400, 0, &rep) == 3 * 1440);
+            assert(rep.minutes == 3 * 1440 && rep.care_mistakes == 0 && rep.daycare_actions > 0);
+            // 3 nights (teen 21:00-07:30, then adult hours), all with the lights off.
+            assert(rep.slept_minutes == rep.resting_minutes && rep.slept_minutes >= 3 * 570);  // shortest night: owls 23:30-09:00
+            assert(rep.had_pet && rep.stage_before == static_cast<uint8_t>(Stage::kTeen));
+            assert(rep.stage_after == static_cast<uint8_t>(Stage::kAdult) && t.state().total_cm == 0);
+            // The time zone shifts the bedtime: UTC 12:00 is 21:00 at +9 h.
+            Engine z = teen();
+            z.CatchUpTo(start - 60);
+            z.CatchUpTo(start, 9 * 3600);
+            assert(z.sleep() == Sleep::kNight);
+        }
+        {
+            // A late adult keeps owl hours; evolution waits until it wakes.
+            SleepWindow w;
+            assert(!SleepWindowFor(0, 0, w));
+            assert(SleepWindowFor(1, 1, w) && w.start == mod(20, 0) && w.end == mod(7, 0));
+            int owls = 0;
+            for (int egg = 0; egg < kEggTypes; egg++)
+                for (int l = kAdultFirst; l < kLocalSpecies; l++) {
+                    assert(SleepWindowFor(egg, l, w));
+                    owls += w.start == mod(23, 30) && w.end == mod(9, 0);
+                    assert(InWindow(w, mod(23, 45)) && InWindow(w, mod(7, 59)) && !InWindow(w, mod(9, 0)));
+                }
+            assert(owls == 3);
+            Engine t = teen();
+            t.SetLights(true);
+            while (t.state().stage_min + 1 < kTeenMinutes) t.TickMinute(mod(12, 0));
+            for (int m = mod(22, 0); m < 1440; m++) t.TickMinute(m);  // due at night
+            assert(t.stage() == Stage::kTeen && t.asleep());
+            for (int m = 0; m <= mod(7, 30); m++) t.TickMinute(m);
+            assert(t.stage() == Stage::kAdult && !t.asleep());
+        }
+
         // Glitch-Phantom: once per night, only 22:00-04:00.
         assert(d.OnMotionEvent(23, 20261213) && !d.OnMotionEvent(1, 20261213) && !d.OnMotionEvent(12, 20261214));
 
@@ -118,6 +192,26 @@ ENGINE_TEST = textwrap.dedent(
         assert(m.state().credits == 777 && m.state().food_inv[2] == 5 && m.state().snack_inv[1] == 6);
         assert(m.state().food_inv[9] == 0 && m.state().wear_owned == 0x15 && m.state().wear_equipped == 2);
         assert(m.state().hearts[11] == 3 && m.state().last_epoch == 123456789);
+        assert(!m.state().lights_off && m.state().sleep == 0);
+
+        // A v2 save (no sleep fields) loads as v3: awake, lights on.
+        PetStateV2 v2 = {};
+        v2.magic = kSaveMagic;
+        v2.version = 2;
+        v2.local = 6;
+        v2.gen = 2;
+        v2.credits = 321;
+        v2.food_inv[9] = 4;
+        v2.daycare = 1;
+        v2.last_epoch = 987654321;
+        v2.daycare_actions = 42;
+        Engine m2;
+        assert(m2.Load(&v2, sizeof(v2)));
+        assert(m2.state().version == kSaveVersion && m2.state().local == 6 && m2.state().credits == 321);
+        assert(m2.state().food_inv[9] == 4 && m2.state().daycare && m2.state().daycare_actions == 42);
+        assert(m2.state().last_epoch == 987654321 && !m2.state().lights_off && !m2.asleep());
+        Engine m3;
+        assert(m3.Load(&m2.state(), sizeof(PetState)) && m3.state().credits == 321);
 
         // 10 meals + 10 snacks; every hatched character has a favourite of each.
         static_assert(kFoods == 10 && kSnacks == 10, "menu size");

@@ -52,6 +52,21 @@ void DrawPoop(uint16_t* out, int frame);  // 12 x 12, frame 0/1 = stink lines
 constexpr int kIconSize = 10;
 void DrawSickIcon(uint16_t* out);   // 10 x 10 skull bubble
 void DrawHeartIcon(uint16_t* out);  // 10 x 10
+void DrawZzzIcon(uint16_t* out);    // 10 x 10 "Z" (sleep)
+
+// Sleep cycle (render-side only: no SD files, so tools/tama_assets.py has no port).
+// Closes the eyes of a DrawPet() frame-0 sprite of this species in place (works
+// for SD sheets too: tama_assets.py draws the same eye positions).
+void CloseEyes(uint16_t* sprite, Anchor anchor);
+// Bed with the blanket pulled up: kBedW x kBedH (drawn 2x), kKey transparent.
+// The blanket's top edge is row kBedBlanketY.
+constexpr int kBedW = 40;
+constexpr int kBedH = 16;
+constexpr int kBedBlanketY = 3;
+void DrawBed(uint16_t* out);
+// Lights off: dim an RGB565 buffer into a blue night palette, in place.
+void NightTint(uint16_t* px, int n);
+
 constexpr int kFoodSize = 20;
 // 20 x 20 food icon: 0..kFoods-1 meals, kFoods.. snacks (tama::kFoodIcons).
 void DrawFood(uint16_t* out, int icon);

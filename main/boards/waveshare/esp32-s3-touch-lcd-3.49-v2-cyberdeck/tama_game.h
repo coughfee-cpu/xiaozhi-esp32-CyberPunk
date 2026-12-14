@@ -17,7 +17,10 @@ struct cJSON;
 //     or, before the clock is set, from uptime; converts steps to credits;
 //     saves to NVS namespace "tama" (blob "pet") within a second of an action
 //     or event, otherwise every 5 min while only time passed (lost minutes
-//     are replayed from the saved epoch after a power cut).
+//     are replayed from the saved epoch after a power cut). It runs whether
+//     the screen is on, locked or asleep: only the habitat drawing pauses.
+//   - FlushNow(): saves at once (PWR power-off, and a shutdown handler before
+//     any esp_restart()), so the next boot replays from the exact last minute.
 //   - Do(): runs a player action (UI, MCP) under the lock; the message and a
 //     hop request reach the page through the event sequence number.
 // The page and MCP tools read copies (Snapshot); nobody touches LVGL here.
@@ -30,6 +33,7 @@ public:
 
     void Load();
     void Tick(uint32_t daily_steps, int32_t today);
+    void FlushNow();
     // Lift / shake (pick-up or DIZZY): may summon the Glitch-Phantom at night.
     void OnMotionEvent();
 
@@ -53,7 +57,8 @@ public:
     // self.tama.get_status payload (ownership passes to the caller / MCP).
     cJSON* StatusJson() const;
     // self.tama.care: feed_food, feed_snack, clean_poop, clean_room, play,
-    // daycare_on, daycare_off, explore. Returns the result message.
+    // daycare_on, daycare_off, explore, lights_off, lights_on. Returns the
+    // result message.
     tama::Result Care(const std::string& action);
     // Tap on the pet in the habitat: +1 happiness at most once per
     // kPetCooldownUs; taps inside the cooldown only show affection.
@@ -63,6 +68,8 @@ public:
 private:
     TamaGame() = default;
     void SaveLocked();
+    // Offline replay from the RTC; a long one is reported (log + MCP).
+    void CatchUpLocked(time_t now);
     void PublishLocked(const tama::Result& r);
 
     mutable std::mutex mutex_;
@@ -73,6 +80,7 @@ private:
     int64_t last_save_us_ = 0;
     int64_t last_uptime_tick_us_ = 0;
     int64_t last_pet_grant_us_ = 0;
+    tama::CatchUpReport offline_ = {};  // the last catch-up of >= kReportMinutes
     Event event_;
     std::atomic<uint32_t> event_seq_{0};
 };

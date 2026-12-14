@@ -56,6 +56,7 @@ private:
     lv_obj_t* AddButton(const char* text, uint32_t color, uint8_t action, int arg, bool enabled = true,
                         int icon = -1);
     lv_obj_t* AddBar(const char* label, int value, int max, uint32_t color);
+    void AddLightsButton();
     uint32_t PanelSignature() const;
 
     void LoadAssets();
@@ -63,6 +64,7 @@ private:
     void SetScrolling(bool scrolling);
     void UpdateRoaming();
     void Render();
+    void RenderSleeper(int x, bool in_bed);
     void ShowLog(const char* text, bool ok);
     const char* Money() const { return yen_glyph_ ? "\xC2\xA5" : "CR "; }
 
@@ -91,6 +93,9 @@ private:
     uint16_t* poop_[2] = {};         // 12 x 12
     uint16_t* sick_icon_ = nullptr;  // 10 x 10
     uint16_t* heart_icon_ = nullptr; // 10 x 10
+    uint16_t* zzz_icon_ = nullptr;   // 10 x 10
+    uint16_t* bed_ = nullptr;        // kBedW x kBedH
+    uint16_t* sleep_pet_ = nullptr;  // 32 x 32: frame 0 with closed eyes
     uint16_t* food_ = nullptr;       // kFoodIcons x 20 x 20 (kKey transparent, habitat)
     uint8_t* food_ui_ = nullptr;     // kFoodIcons x RGB565 copies on kBg for the menu rows
     lv_image_dsc_t food_dsc_[tama::kFoodIcons] = {};

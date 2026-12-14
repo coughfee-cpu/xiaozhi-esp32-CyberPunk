@@ -41,6 +41,9 @@ constexpr int kPetY = art::kFloorY - kPetPx + 1;
 constexpr int kRoamMin = 6;
 constexpr int kRoamMax = kHabW - kPetPx - 6;
 constexpr int kLogTicks = 28;  // 3.5 s
+constexpr int kBedX = 24;      // the bed stands at the left wall
+constexpr int kBedY = art::kFloorY - 2 * art::kBedH + 1;
+constexpr int kBedPetX = kBedX + 6;
 
 const char* const kIconNames[static_cast<int>(Screen::kCount)] = {
     "STAT", "FEED", "WC", "!", "EXPL", "ITEM", "LOVE", "CARE",
@@ -66,6 +69,7 @@ enum Action : uint8_t {
     kActDaycare,
     kActEgg,
     kActItemMode,
+    kActLights,
 };
 
 void NoScroll(lv_obj_t* obj) {
@@ -125,7 +129,9 @@ void TamaPage::Build(lv_obj_t* page) {
     frame_ = static_cast<uint16_t*>(heap_caps_calloc(hab, 2, MALLOC_CAP_SPIRAM));
     room_ = static_cast<uint16_t*>(heap_caps_calloc(hab, 2, MALLOC_CAP_SPIRAM));
     uint16_t* small = static_cast<uint16_t*>(heap_caps_calloc(
-        spr * 4 + art::kPoopSize * art::kPoopSize * 2 + art::kIconSize * art::kIconSize * 2, 2,
+        spr * 5 + art::kPoopSize * art::kPoopSize * 2 + art::kIconSize * art::kIconSize * 3 +
+            art::kBedW * art::kBedH,
+        2,
         MALLOC_CAP_SPIRAM));
     if (frame_ == nullptr || room_ == nullptr || small == nullptr) {
         ESP_LOGE(TAG, "No PSRAM for the habitat");
@@ -142,7 +148,12 @@ void TamaPage::Build(lv_obj_t* page) {
     poop_[1] = poop_[0] + art::kPoopSize * art::kPoopSize;
     sick_icon_ = poop_[1] + art::kPoopSize * art::kPoopSize;
     heart_icon_ = sick_icon_ + art::kIconSize * art::kIconSize;
+    zzz_icon_ = heart_icon_ + art::kIconSize * art::kIconSize;
+    sleep_pet_ = zzz_icon_ + art::kIconSize * art::kIconSize;
+    bed_ = sleep_pet_ + spr;
     art::DrawPoop(poop_[0], 0);
+    art::DrawZzzIcon(zzz_icon_);
+    art::DrawBed(bed_);
     art::DrawPoop(poop_[1], 1);
     art::DrawSickIcon(sick_icon_);
     art::DrawHeartIcon(heart_icon_);
@@ -442,6 +453,7 @@ uint32_t TamaPage::PanelSignature() const {
     mix(st_.explore_cd);
     mix(st_.play_cd > 0);
     mix(st_.daycare_actions);
+    mix(st_.sleep | (st_.lights_off << 8));
     for (int i = 0; i < kFoods; i++) mix(st_.food_inv[i]);
     for (int i = 0; i < kSnacks; i++) mix(st_.snack_inv[i]);
     for (int i = 0; i < kNpcs; i++) mix(st_.hearts[i]);
@@ -515,8 +527,29 @@ void TamaPage::BuildStatus() {
         snprintf(buf, sizeof(buf), "<3 %s + %s", kFoodTable[fav.meal].name, kSnackTable[fav.snack].name);
         AddText(buf, kMagenta);
     }
+    SleepWindow w;
+    if (SleepWindowFor(st_.egg, st_.local, w)) {
+        const char* now = st_.sleep == static_cast<uint8_t>(Sleep::kNight) ? "ZZZ asleep"
+                          : st_.sleep == static_cast<uint8_t>(Sleep::kNap) ? "ZZZ napping"
+                                                                           : "awake";
+        snprintf(buf, sizeof(buf), "%s   BED %02u:%02u-%02u:%02u", now, static_cast<unsigned>(w.start / 60),
+                 static_cast<unsigned>(w.start % 60), static_cast<unsigned>(w.end / 60),
+                 static_cast<unsigned>(w.end % 60));
+        AddText(buf, st_.sleep ? kCyan : kDim);
+    }
     if (stg != Stage::kEgg) {
-        AddButton(st_.play_cd > 0 ? "PLAY\tresting" : "PLAY\t+1 HAP", kCyan, kActPlay, 0, st_.play_cd == 0);
+        AddButton(st_.play_cd > 0 ? "PLAY\tresting" : "PLAY\t+1 HAP", kCyan, kActPlay, 0,
+                  st_.play_cd == 0 && st_.sleep == 0);
+    }
+}
+
+// LIGHTS ON / OFF row (WC + CARE screens).
+void TamaPage::AddLightsButton() {
+    const bool night = st_.sleep == static_cast<uint8_t>(Sleep::kNight);
+    if (st_.lights_off) {
+        AddButton("LIGHTS\tOFF", kDim, kActLights, 0);
+    } else {
+        AddButton(night ? "LIGHTS\tON  (bedtime!)" : "LIGHTS\tON", night ? kRed : kYellow, kActLights, 1);
     }
 }
 
@@ -536,7 +569,7 @@ void TamaPage::BuildFeed() {
             snprintf(buf, sizeof(buf), "%s%s\t%s%u +%u", heart, fi.name, Money(), static_cast<unsigned>(fi.price),
                      static_cast<unsigned>(fi.hunger));
         }
-        bool can = fi.price == 0 || st_.food_inv[f] > 0 || st_.credits >= fi.price;
+        bool can = (fi.price == 0 || st_.food_inv[f] > 0 || st_.credits >= fi.price) && st_.sleep == 0;
         AddButton(buf, fav.meal == f ? kYellow : kGreen, kActFeed, f, can, f);
     }
     AddText("-- SNACKS (+HAP) --", kDim);
@@ -551,7 +584,7 @@ void TamaPage::BuildFeed() {
                      static_cast<unsigned>(fi.happy));
         }
         AddButton(buf, fav.snack == s ? kYellow : kMagenta, kActSnack, s,
-                  st_.snack_inv[s] > 0 || st_.credits >= fi.price, kFoods + s);
+                  (st_.snack_inv[s] > 0 || st_.credits >= fi.price) && st_.sleep == 0, kFoods + s);
     }
 }
 
@@ -564,18 +597,25 @@ void TamaPage::BuildToilet() {
     snprintf(buf, sizeof(buf), "DEEP CLEAN\t%s%u", Money(), static_cast<unsigned>(kCleanRoomPrice));
     AddButton(buf, kCyan, kActCleanRoom, 0, (st_.poop > 0 || st_.sick) && st_.credits >= kCleanRoomPrice);
     AddText("3+ poops for 30 min makes your pet sick.", kDim);
+    AddLightsButton();
 }
 
 void TamaPage::BuildAlert() {
     lv_label_set_text(panel_title_, "ALERT");
     bool any = false;
-    if (StageOf(st_.local) != Stage::kEgg) {
+    const bool night = st_.sleep == static_cast<uint8_t>(Sleep::kNight);
+    const bool resting = st_.sleep == static_cast<uint8_t>(Sleep::kNap) || (night && st_.lights_off);
+    if (night && !st_.lights_off) {
+        AddButton("BEDTIME - lights off", kRed, kActLights, 0);
+        any = true;
+    }
+    if (StageOf(st_.local) != Stage::kEgg && !resting) {
         if (st_.hunger <= kAlertLow) {
-            AddButton("HUNGRY - feed a ration", kRed, kActFeed, 0);
+            AddButton("HUNGRY - feed a ration", kRed, kActFeed, 0, st_.sleep == 0);
             any = true;
         }
         if (st_.happy <= kAlertLow) {
-            AddButton("SAD - play together", kRed, kActPlay, 0, st_.play_cd == 0);
+            AddButton("SAD - play together", kRed, kActPlay, 0, st_.play_cd == 0 && st_.sleep == 0);
             any = true;
         }
         if (st_.poop >= kAlertPoop) {
@@ -587,8 +627,12 @@ void TamaPage::BuildAlert() {
             any = true;
         }
     }
+    if (StageOf(st_.local) != Stage::kEgg && resting && st_.sick) {
+        AddButton("SICK - clean room (cure)", kAmber, kActCleanRoom, 0, st_.credits >= kCleanRoomPrice);
+        any = true;
+    }
     if (!any) {
-        AddText("All good! No care needed right now.", kGreen);
+        AddText(resting ? "Sleeping soundly. Zzz..." : "All good! No care needed right now.", kGreen);
     }
     AddText(st_.daycare ? "ANYA DAY CARE is ON: she handles alerts." : "Tip: turn on ANYA DAY CARE when busy.",
             kDim);
@@ -740,6 +784,9 @@ void TamaPage::BuildCare() {
     AddText("Anya feeds, plays and cleans for free, even offline (RTC ticks).", kText);
     snprintf(buf, sizeof(buf), "She has helped %lu times.", static_cast<unsigned long>(st_.daycare_actions));
     AddText(buf, kDim);
+    AddLightsButton();
+    AddText("At bedtime turn the lights off (day care does it). Lights on for 30 min = 1 care mistake.",
+            kDim);
 }
 
 // ============================================================== actions
@@ -778,6 +825,7 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
             case kActMate: return eng.Mate(arg);
             case kActDaycare: return eng.SetDaycare(arg == 1);
             case kActEgg: return eng.ChooseEgg(arg);
+            case kActLights: return eng.SetLights(arg == 0);
             default: return Result{};
         }
     });
@@ -798,6 +846,10 @@ void TamaPage::OnHabitatPressed(lv_event_t* e) {
     int px = static_cast<int>(self->pet_x_);
     constexpr int kSlop = 10;  // fingers are wider than pixels
     if (x < px - kSlop || x > px + kPetPx + kSlop || y < kPetY - 20 - kSlop || y > art::kFloorY + kSlop) {
+        return;
+    }
+    if (self->st_.sleep != 0) {
+        TamaGame::GetInstance().PetTap();  // "Shh... sleeping": no hop, no chirp
         return;
     }
     // The hop + heart always play; TamaGame decides whether happiness rises
@@ -942,14 +994,25 @@ void TamaPage::UpdateRoaming() {
         rng_ ^= rng_ << 5;
         return n == 0 ? 0u : rng_ % n;
     };
-    if (hop_ticks_ > 0) {
+    if (hop_ticks_ > 0 && st_.sleep == 0) {
         hop_ticks_--;
         return;
     }
+    hop_ticks_ = st_.sleep != 0 ? 0 : hop_ticks_;
     Stage stg = StageOf(st_.local);
     if (st_.choosing_egg || stg == Stage::kEgg) {
         motion_ = Motion::kIdle;
         pet_x_ = target_x_ = (kHabW - kPetPx) / 2.0f;
+        return;
+    }
+    if (st_.sleep != 0) {
+        // No roaming while asleep: in bed at night, where it stood for a nap.
+        motion_ = Motion::kIdle;
+        motion_ticks_ = 10;
+        if (st_.sleep == static_cast<uint8_t>(Sleep::kNight)) {
+            pet_x_ = target_x_ = static_cast<float>(kBedPetX);
+            face_left_ = false;
+        }
         return;
     }
     float speed = st_.sick ? 0.8f : (st_.happy <= kAlertLow || st_.hunger <= kAlertLow) ? 1.2f : 2.2f;
@@ -990,6 +1053,10 @@ void TamaPage::Render() {
         return;
     }
     Stage stg = StageOf(st_.local);
+    if (st_.sleep != 0 && stg != Stage::kEgg) {
+        RenderSleeper(static_cast<int>(pet_x_), st_.sleep == static_cast<uint8_t>(Sleep::kNight));
+        return;
+    }
     int frame;
     if (stg == Stage::kEgg) {
         frame = (ticks_ / 3) & 1;  // wobble
@@ -1049,6 +1116,56 @@ void TamaPage::Render() {
         art::Blit(frame_, kHabW, kHabH, heart_icon_, art::kIconSize, art::kIconSize, x + 6, hy, 2, false);
         art::Blit(frame_, kHabW, kHabH, heart_icon_, art::kIconSize, art::kIconSize, x + 40, hy + 6, 1, false);
     }
+    if (st_.lights_off) {
+        art::NightTint(frame_, kHabW * kHabH);
+    }
+}
+
+// Asleep: eyes closed, tucked into bed at night (napping on the floor by
+// day), Zzz floating up. Lights off dims the room into the night palette.
+void TamaPage::RenderSleeper(int x, bool in_bed) {
+    memcpy(sleep_pet_, pet_[0], static_cast<size_t>(art::kSprite) * art::kSprite * 2);
+    const art::Anchor a = art::PetAnchor(st_.egg, st_.local);
+    art::CloseEyes(sleep_pet_, a);
+    int y = kPetY;
+    if (in_bed) {
+        // Head on the pillow just above the blanket's hem.
+        y = std::max(0, kBedY + 2 * art::kBedBlanketY - 2 * (a.hy + 3));
+        art::Blit(frame_, kHabW, kHabH, bed_, art::kBedW, art::kBedH, kBedX, kBedY, 2, false);
+    }
+    art::Blit(frame_, kHabW, kHabH, sleep_pet_, art::kSprite, art::kSprite, x, y, 2, false);
+    if (in_bed) {
+        // The blanket again, over the body: everything below its hem.
+        const int hem = kBedY + 2 * art::kBedBlanketY;
+        for (int row = hem; row < kBedY + 2 * art::kBedH && row < kHabH; row++) {
+            int sy = (row - kBedY) / 2;
+            for (int sx = 3; sx < art::kBedW - 3; sx++) {
+                uint16_t c = bed_[sy * art::kBedW + sx];
+                if (c == art::kKey) {
+                    continue;
+                }
+                int px = kBedX + sx * 2;
+                if (px >= 0 && px + 1 < kHabW) {
+                    frame_[row * kHabW + px] = c;
+                    frame_[row * kHabW + px + 1] = c;
+                }
+            }
+        }
+    }
+    if (st_.sick) {
+        art::Blit(frame_, kHabW, kHabH, sick_icon_, art::kIconSize, art::kIconSize, x + 52, y - 6, 2, false);
+    }
+    if (st_.lights_off) {
+        art::NightTint(frame_, kHabW * kHabH);
+    }
+    // Three Zs drifting up and growing, drawn after the tint so they glow.
+    for (int k = 0; k < 3; k++) {
+        int phase = static_cast<int>((ticks_ / 2 + static_cast<uint32_t>(k) * 6) % 18);
+        int zx = x + 46 + phase;
+        int zy = y + 10 - phase * 2;
+        art::Blit(frame_, kHabW, kHabH, zzz_icon_, art::kIconSize, art::kIconSize, zx, zy, phase > 8 ? 2 : 1,
+                  false);
+    }
 }
 
 void TamaPage::Tick() {
@@ -1077,9 +1194,13 @@ void TamaPage::Tick() {
     }
     if (st_.daycare_actions != seen_daycare_) {
         if (st_.daycare_actions > seen_daycare_ && log_until_tick_ <= ticks_) {
-            ShowLog("ANYA DAY CARE: fed, played & cleaned up", true);
-            hop_ticks_ = 12;
-            big_hop_ = false;
+            if (st_.sleep != 0) {
+                ShowLog("ANYA DAY CARE: tucked in, lights off", true);
+            } else {
+                ShowLog("ANYA DAY CARE: fed, played & cleaned up", true);
+                hop_ticks_ = 12;
+                big_hop_ = false;
+            }
         }
         seen_daycare_ = st_.daycare_actions;
     }
