@@ -21,47 +21,85 @@ DOUBLE_TAP_TEST = textwrap.dedent(
     #include <cstdio>
     #include "lock_gesture.h"
 
+    using D = DoubleTapDetector;
+    const int64_t ms = 1000;
+    D Make() { return D(500 * ms, 45, 50 * ms, 800 * ms); }
+
+    // One tap: press at t, release `hold` ms later.
+    D::Result Tap(D& d, int64_t t, int x, int y, int64_t hold = 80) {
+        d.Down(t * ms, x, y);
+        return d.Up((t + hold) * ms);
+    }
+
     int main() {
-        const int64_t ms = 1000;
-        DoubleTapDetector d(400 * ms, 30);
-
-        // A single tap never unlocks.
-        assert(!d.Press(1000 * ms, 100, 50));
-        // Second tap 250 ms later, 10 px away: unlock.
-        assert(d.Press(1250 * ms, 108, 56));
-        // The detector disarms: a third tap right after is a new first tap.
-        assert(!d.Press(1300 * ms, 108, 56));
-
-        // Too slow (> 400 ms): the late tap becomes a new first tap ...
-        DoubleTapDetector slow(400 * ms, 30);
-        assert(!slow.Press(0, 10, 10));
-        assert(!slow.Press(401 * ms, 10, 10));
-        // ... and a quick follow-up to it unlocks.
-        assert(slow.Press(600 * ms, 12, 12));
-
-        // Exactly 400 ms still counts.
-        DoubleTapDetector edge(400 * ms, 30);
-        assert(!edge.Press(0, 0, 0));
-        assert(edge.Press(400 * ms, 0, 0));
-
-        // Too far apart (>= 30 px): no unlock (two different brushes of the glass).
-        DoubleTapDetector far(400 * ms, 30);
-        assert(!far.Press(0, 0, 0));
-        assert(!far.Press(100 * ms, 30, 0));
-        assert(!far.Press(150 * ms, 600, 150));
-        assert(far.Press(300 * ms, 590, 140));
-
-        // Reset() (lock / wake) forgets a pending first tap.
-        DoubleTapDetector reset(400 * ms, 30);
-        assert(!reset.Press(0, 5, 5));
-        reset.Reset();
-        assert(!reset.Press(100 * ms, 5, 5));
-
-        // A clock that went backwards never pairs taps.
-        DoubleTapDetector back(400 * ms, 30);
-        assert(!back.Press(500 * ms, 5, 5));
-        assert(!back.Press(200 * ms, 5, 5));
-
+        {   // A single tap never unlocks; the second (release within 500 ms) does.
+            D d = Make();
+            assert(Tap(d, 1000, 100, 50) == D::kFirstTap);
+            assert(Tap(d, 1250, 130, 80) == D::kDoubleTap);  // ~42 px away
+            // Disarmed afterwards: the next tap is a new first tap.
+            assert(Tap(d, 1500, 130, 80) == D::kFirstTap);
+        }
+        {   // The tap counts on release, not on press.
+            D d = Make();
+            d.Down(0, 10, 10);
+            d.Down(10 * ms, 10, 10);  // repeated press reports are ignored
+            assert(d.Up(90 * ms) == D::kFirstTap);
+            d.Down(300 * ms, 10, 10);
+            assert(d.Up(380 * ms) == D::kDoubleTap);
+        }
+        {   // Exactly 500 ms between releases and exactly 45 px still count.
+            D d = Make();
+            assert(Tap(d, 0, 0, 0) == D::kFirstTap);
+            assert(Tap(d, 420, 27, 36) == D::kDoubleTap);  // release at 500 ms, 45 px
+        }
+        {   // Too slow: the late tap becomes a new first tap, a quick follow-up unlocks.
+            D d = Make();
+            assert(Tap(d, 0, 10, 10) == D::kFirstTap);
+            assert(Tap(d, 510, 10, 10) == D::kFirstTap);  // released 510 ms after the first
+            assert(Tap(d, 810, 12, 12) == D::kDoubleTap);
+        }
+        {   // Too far apart (> 45 px): two different brushes of the glass.
+            D d = Make();
+            assert(Tap(d, 0, 0, 0) == D::kFirstTap);
+            assert(Tap(d, 150, 46, 0) == D::kFirstTap);
+            assert(Tap(d, 300, 600, 150) == D::kFirstTap);
+            assert(Tap(d, 450, 590, 140) == D::kDoubleTap);
+        }
+        {   // Bounce: a one-sample dropout during the first tap is still one tap.
+            D d = Make();
+            d.Down(0, 50, 50);
+            assert(d.Up(70 * ms) == D::kFirstTap);   // dropout ...
+            d.Down(105 * ms, 50, 50);                // ... finger was still there (35 ms)
+            assert(d.Up(150 * ms) == D::kNone);      // real release: not a second tap
+            assert(Tap(d, 400, 52, 50) == D::kDoubleTap);
+        }
+        {   // A dropout during the second tap still unlocks (once).
+            D d = Make();
+            assert(Tap(d, 0, 50, 50) == D::kFirstTap);
+            d.Down(250 * ms, 50, 50);
+            assert(d.Up(290 * ms) == D::kDoubleTap);
+        }
+        {   // A long press is not a tap and clears a pending first tap.
+            D d = Make();
+            assert(Tap(d, 0, 5, 5) == D::kFirstTap);
+            assert(Tap(d, 150, 5, 5, 900) == D::kNone);
+            assert(Tap(d, 1200, 5, 5) == D::kFirstTap);
+        }
+        {   // Reset() (lock / wake) forgets a pending first tap.
+            D d = Make();
+            assert(Tap(d, 0, 5, 5) == D::kFirstTap);
+            d.Reset();
+            assert(Tap(d, 150, 5, 5) == D::kFirstTap);
+        }
+        {   // A clock that went backwards never pairs taps.
+            D d = Make();
+            assert(Tap(d, 500, 5, 5) == D::kFirstTap);
+            assert(Tap(d, 200, 5, 5) == D::kFirstTap);
+        }
+        {   // A release without a press is ignored.
+            D d = Make();
+            assert(d.Up(10 * ms) == D::kNone);
+        }
         std::puts("double tap ok");
         return 0;
     }
@@ -88,8 +126,18 @@ class DoubleTapTest(unittest.TestCase):
 
     def test_config_matches_firmware(self):
         config = (BOARD / "config.h").read_text()
-        self.assertIn("#define LOCK_DOUBLE_TAP_MS         400", config)
-        self.assertIn("#define LOCK_DOUBLE_TAP_PX         30", config)
+        self.assertIn("#define LOCK_DOUBLE_TAP_MS         500", config)
+        self.assertIn("#define LOCK_DOUBLE_TAP_PX         45", config)
+        self.assertIn("#define LOCK_TAP_DEBOUNCE_MS       50", config)
+        self.assertIn("#define LOCK_TAP_MAX_HOLD_MS       800", config)
+        self.assertIn("#define LOCK_TOUCH_READ_MS         35", config)
+
+    def test_panel_stays_on_while_locked(self):
+        # SLPIN on lock broke the AXS15231B's charge pump on wake (distorted,
+        # fading, black screen until a reboot) and powers down the touch the
+        # double tap needs: the lock only turns the backlight off.
+        config = (BOARD / "config.h").read_text()
+        self.assertIn("#define LCD_SLEEP_ON_LOCK          0", config)
 
 
 class LockPowerConfigTest(unittest.TestCase):

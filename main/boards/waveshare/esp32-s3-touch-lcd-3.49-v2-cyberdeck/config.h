@@ -100,14 +100,19 @@
 #define LVGL_FLUSH_TASK_CORE    0
 #define LVGL_FLUSH_TASK_STACK   3072
 
-// Screen lock power (see CLAUDE.md "Screen-lock power"). While locked the panel
-// sleeps, LVGL stops rendering and its 5 ms tick esp_timer, touch is polled at
-// 20 Hz for the double-tap unlock, and the chip may enter automatic light sleep.
-#define LCD_SLEEP_ON_LOCK          1    // DISPOFF + SLPIN on lock, SLPOUT + DISPON on wake
+// Screen lock power (see CLAUDE.md "Screen-lock power"). While locked the
+// backlight is off (the panel controller stays on, see LCD_SLEEP_ON_LOCK), LVGL
+// stops rendering and its 5 ms tick esp_timer, touch is polled at ~29 Hz for
+// the double-tap unlock, and the chip may enter automatic light sleep.
+#define LCD_SLEEP_ON_LOCK          0    // 1 = DISPOFF + SLPIN on lock: breaks the panel's charge
+                                        // pump on wake (distorted, fading, black), keep 0
 #define LCD_SLPOUT_DELAY_MS        20   // after SLPOUT before the first frame
-#define LOCK_TOUCH_READ_MS         50   // touch polling while locked
-#define LOCK_DOUBLE_TAP_MS         400  // max time between the two unlock taps
-#define LOCK_DOUBLE_TAP_PX         30   // max distance between them
+#define LOCK_TOUCH_READ_MS         35   // touch polling while locked (~29 Hz)
+#define LOCK_DOUBLE_TAP_MS         500  // max time between the two unlock taps (release to release)
+#define LOCK_DOUBLE_TAP_PX         45   // max distance between their press points
+#define LOCK_TAP_DEBOUNCE_MS       50   // a re-press this soon after a release is the same touch
+#define LOCK_TAP_MAX_HOLD_MS       800  // longer touches are not taps
+#define LOCK_WAKE_BACKLIGHT_MS     300  // backlight fallback if no frame follows a wake
 #define PM_MIN_CPU_FREQ_MHZ        40   // DFS floor (XTAL) when nothing holds a PM lock
 #define PM_MAX_CPU_FREQ_MHZ        240
 #define LOCK_TICK_MS               500  // anya_behavior loop while locked (2 Hz)

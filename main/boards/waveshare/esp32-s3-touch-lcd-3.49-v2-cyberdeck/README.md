@@ -123,10 +123,13 @@ ES7210 reference channel. The Cyberdeck differences are:
 ### Screen lock and battery
 
 - The screen locks after the timeout or on a PWR click. Locking turns off the
-  backlight and puts the panel to sleep, stops all drawing, and lets the chip drop
-  its clock and enter automatic light sleep when nothing needs it.
-- **Unlock** with a PWR press or a **double tap** (two taps within 0.4 s, close
-  together; neither tap presses anything underneath). A single tap, picking the
+  backlight, stops all drawing, and lets the chip drop its clock and enter automatic
+  light sleep when nothing needs it. The panel itself stays powered (putting it to
+  sleep broke it on wake), and on unlock the backlight comes on only after a fresh
+  frame is drawn.
+- **Unlock** with a PWR press or a **double tap** (two quick taps, lifted within
+  0.5 s of each other and close together; neither tap presses anything
+  underneath). The serial log shows `Lock: first tap` / `Lock: second tap`. A single tap, picking the
   deck up, a low battery or Anya getting bored never wakes it.
 - **LOCK VOICE WAKE** (SET tab, off by default): off means the microphones and the
   wake word stop while locked (best battery). On keeps "Hi 小雯" / "Anya" working
