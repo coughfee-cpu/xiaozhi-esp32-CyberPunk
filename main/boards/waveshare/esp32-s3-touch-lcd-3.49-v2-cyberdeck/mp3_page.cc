@@ -28,7 +28,7 @@ constexpr int kVizX = 436;
 constexpr int kVizY = 4;
 
 enum ButtonId : intptr_t {
-    kBtnPrev = 0, kBtnPlay, kBtnNext, kBtnRepeat, kBtnViz, kBtnRescan, kBtnRadio, kBtnDj, kBtnRadioClose
+    kBtnPrev = 0, kBtnPlay, kBtnNext, kBtnRepeat, kBtnViz, kBtnRescan, kBtnRadio, kBtnSd, kBtnRadioClose
 };
 
 const char* const kRepeatNames[3] = {"RPT OFF", "RPT ALL", "RPT ONE"};
@@ -183,8 +183,10 @@ void Mp3Page::Build(lv_obj_t* page) {
         lv_obj_remove_flag(viz_img_, LV_OBJ_FLAG_CLICKABLE);
     }
     viz_btn_ = Button(page, "DRIVE", 434, 106, 76, 44, kMagenta, kBtnViz, OnButton, this);
-    radio_btn_ = Button(page, "RADIO", 514, 106, 62, 44, kCyan, kBtnRadio, OnButton, this);
-    dj_btn_ = Button(page, "DJ", 580, 106, 56, 44, kYellow, kBtnDj, OnButton, this);
+    radio_btn_ = Button(page, "RADIO", 514, 106, 58, 44, kCyan, kBtnRadio, OnButton, this);
+    // SD CARD leaves online mode (radio / podcast / music API) for the microSD
+    // playlist. DJ mode is voice-only (self.audio.start_dj_session).
+    sd_btn_ = Button(page, "SD CARD", 576, 106, 62, 44, kGreen, kBtnSd, OnButton, this);
 
     // "No SD / no music" overlay over the info + transport area.
     empty_panel_ = lv_obj_create(page);
@@ -445,11 +447,10 @@ void Mp3Page::RefreshButtons() {
             lv_obj_remove_flag(seek_slider_, LV_OBJ_FLAG_HIDDEN);
         }
     }
-    int dj = OnlineAudio::GetInstance().dj_active() ? 1 : 0;
-    if (dj != shown_dj_ && dj_btn_ != nullptr) {
-        shown_dj_ = dj;
-        SetButtonText(dj_btn_, dj ? "DJ ON" : "DJ");
-        lv_obj_set_style_bg_color(dj_btn_, lv_color_hex(dj ? 0x3A3000 : kPanel), 0);
+    // SD CARD lights up while an online stream plays (the way back).
+    if (const int sd = streaming ? 1 : 0; sd != shown_sd_ && sd_btn_ != nullptr) {
+        shown_sd_ = sd;
+        lv_obj_set_style_bg_color(sd_btn_, lv_color_hex(streaming ? 0x0A3A12 : kPanel), 0);
     }
     if (repeat != shown_repeat_) {
         shown_repeat_ = repeat;
@@ -512,18 +513,13 @@ void Mp3Page::OnButton(lv_event_t* e) {
         case kBtnRadioClose:
             self->ShowRadio(false);
             break;
-        case kBtnDj: {
-            auto& online = OnlineAudio::GetInstance();
-            if (online.dj_active()) {
-                online.StopDj();
-            } else {
-                // Anya opens the show by voice: hand the speaker to her first.
-                Application::GetInstance().EndConversationNow();
-                online.StartDjFromUi();
-            }
-            self->RefreshButtons();
+        case kBtnSd:
+            // Back to the microSD playlist: stops the stream, clears the
+            // online queue and rescans the card (OnlineAudio / MusicPlayer
+            // tasks do the work; this only queues it).
+            self->ShowRadio(false);
+            OnlineAudio::GetInstance().ExitToSd();
             break;
-        }
         default:
             break;
     }

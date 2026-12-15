@@ -67,6 +67,9 @@ public:
     void Stop();
     void Pause();   // no-op unless playing
     void Resume();  // resumes, or starts the current / first track
+    // [ MP3 ] SD CARD: stops any online stream, rescans the card and leaves
+    // the SD playlist stopped (tap PLAY). Local playback is left alone.
+    void ExitStream();
 
     // ---- online audio (online_audio.h resolves the URL)
     struct StreamRequest {
@@ -132,7 +135,7 @@ public:
 private:
     MusicPlayer() = default;
 
-    enum class Cmd : uint8_t { kPlay, kToggle, kNext, kPrev, kSeek, kRescan, kStop, kPause, kResume, kPlayStream };
+    enum class Cmd : uint8_t { kPlay, kToggle, kNext, kPrev, kSeek, kRescan, kStop, kPause, kResume, kPlayStream, kExitStream };
     struct Command {
         Cmd cmd;
         int32_t arg;

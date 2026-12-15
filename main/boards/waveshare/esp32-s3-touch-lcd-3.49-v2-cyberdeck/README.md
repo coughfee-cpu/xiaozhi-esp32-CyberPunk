@@ -327,7 +327,10 @@ ES7210 reference channel. The Cyberdeck differences are:
   seek bar (`mm:ss / mm:ss`, drag to seek), **PREV / PLAY / NEXT**,
   **RPT** (`OFF` → `ALL` → `ONE`, saved in NVS), the visualizer mode button
   (`DRIVE` / `MATRIX` / `CITY`; also tap the visualizer), **RADIO** (the station
-  list) and **DJ** (Radio DJ Host Mode). **RESCAN** is on the "NO SD" panel.
+  list) and **SD CARD** (leaves radio / podcasts / online music: stops the
+  stream and DJ mode, clears the online queue and reloads the microSD playlist,
+  stopped; it is lit while a stream plays). **RESCAN** is on the "NO SD" panel.
+  Radio DJ Host Mode has no button: ask Anya.
 - **Metadata:**
   - ID3v2.2–2.4 (`TIT2`, `TPE1`, `TALB`, `APIC`) and ID3v1 are read.
   - When the artist tag is missing, a title tag of the form "Artist - Title" is
@@ -355,13 +358,16 @@ on core 1. Formats: MP3 and AAC / AAC+ (ADTS) over HTTP or HTTPS, chunked or not
 are not supported. Wi-Fi must be on.
 
 - **Radio** (`self.audio.play_radio`, or **RADIO** on the MP3 tab): 21 built-in
-  stations (Cyberpunk / synthwave: Nightride FM, Darksynth, Chillsynth, DEF CON
-  Radio, SomaFM; Malaysia: Hitz, Era, Fly FM, BFM 89.9; Japan: J-Pop Powerplay,
-  Shonan Beach FM, Vocaloid Radio; China / Taiwan: Hit FM, ICRT; UK: Capital,
-  Heart, Absolute; USA: KEXP, WNYC, KCRW). Stations without a fixed URL, and
-  anything else ("radio from Brazil", "jazz"), are looked up on the public
+  stations, all at or below 128 kbit/s (Cyberpunk / synthwave: Darksynth Radio,
+  SomaFM Vaporwaves, DEF CON Radio, Space Station Soma, Synphaera, Groove Salad;
+  Malaysia: Hitz, 988 FM, Fly FM, BFM 89.9; Japan: J-Pop Powerplay, Shonan Beach
+  FM, Vocaloid Radio; China / Taiwan: Huaiji Music, ICRT; UK: Capital FM, Heart
+  UK, Absolute; USA: KEXP, WNYC, Radio Paradise). Stations without a fixed URL,
+  and anything else ("radio from Brazil", "jazz"), are looked up on the public
   [Radio Browser](https://www.radio-browser.info/) API by name, country or tag
-  (MP3 / AAC only, most votes first). The time shows `LIVE`; the ICY
+  (MP3 / AAC only; streams up to 128 kbit/s first, then unknown bitrates, then
+  higher; most votes within each). Decoding starts once 24 KB is buffered, and
+  Wi-Fi power save stays off while a stream plays (back on pause or stop). The time shows `LIVE`; the ICY
   `StreamTitle` replaces the title. NEXT / PREV switch stations. After a voice
   chat or a pause, live radio skips the stale buffer.
 - **Podcasts** (`self.audio.play_podcast`): iTunes podcast search, then the
@@ -380,14 +386,15 @@ are not supported. Wi-Fi must be on.
   - `auto` guesses from the URL. The first three search results are tried; NEXT
     plays the next one. Saved in NVS (`music_api`, `music_api_t`, `music_src`).
 - **Radio DJ Host Mode** (`self.audio.start_dj_session` with `source` sd / radio /
-  music / podcast and a `query`, or the **DJ** button): Anya opens the show in
+  music / podcast and a `query`; voice only, there is no button): any stream that
+  is playing stops first, then Anya opens the show in
   character (time, battery, steps, a music fact), then the first track starts when
   she finishes. At each track end (or a voice "next") the device sends
   `[DJ_NEXT] Up next: Title - Artist | 23:41 | battery 78% | 4210 steps` as a
   wake-word invocation; she answers with a short transition and the music waits
   for her (up to 20 s). On radio, a new ICY title gets a `[DJ_RADIO]` comment at
   most every 10 minutes. Cues are skipped with DND on, Wi-Fi off or while a chat
-  is open. `self.audio.stop_dj_session` (or the button) turns it off. Add the
+  is open. `self.audio.stop_dj_session` (or **SD CARD**) turns it off. Add the
   `[DJ_*]` lines from `CLAUDE.md` §4 to the xiaozhi.me role prompt.
 - `self.cyberdeck.get_status` `mp3` reports `source`, `live`, `buffering`,
   `error`, `dj_mode` and the configured `music_api`.

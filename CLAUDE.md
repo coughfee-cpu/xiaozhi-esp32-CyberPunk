@@ -329,6 +329,28 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `PropertyList` set needs its own frame under `-Werror=frame-larger-than=1536`.
     - ANYA tab (same PR): the boredom bar is gone; mood is a bordered badge; the subtitle is a
       482 × 74 `LONG_WRAP` label in a scroll container that auto-scrolls when it overflows.
+    - **Stream fixes (PR #26, from the PR #24 device test: some stations broke up):**
+      - **Wi-Fi PS_NONE while a stream plays:** `CyberdeckPower::Update()` sets
+        `net_streaming()` (streaming + state playing, voice-chat holds included) and
+        re-applies the idle level on every change; `CyberdeckBoard::SetPowerSaveLevel` then
+        forces `PERFORMANCE`, like a voice session. Pausing or stopping restores the idle
+        level (MAX_MODEM, or MIN_MODEM locked with LOCK VOICE WAKE).
+      - **Buffering:** 128 KB `ByteRing` (`kStreamRingBytes`); decoding starts after 24 KB
+        for live radio too (`kLivePrebuffer`, was 16 KB) and again after an underrun.
+      - **Light streams:** Radio Browser searches ask for `bitrateMax=128` first (uncapped
+        only if nothing playable comes back; `hidebroken=true` drops failed checks), and
+        `PickRadioBrowser()` ranks <= 128 kbit/s, then unknown, then higher bitrates before
+        votes. The 21 presets are all <= 128 kbit/s: Nightride FM / Chillsynth (320 only),
+        KCRW (192+), Hit FM (no playable stream) and "Era" (matched another station) were
+        replaced. A unit test fails on a Nightride preset or a table that isn't 21 rows.
+      - **MP3 tab:** no DJ button (DJ mode is voice-only); its slot is **SD CARD**
+        (`OnlineAudio::ExitToSd()`): stops DJ mode and the stream (`MusicPlayer::ExitStream`,
+        `kExitStream` → `CloseTrack` + `Scan`), clears the online queue and bumps `epoch_`,
+        so lookups queued or in flight never start a stream afterwards (`Cancelled()` in
+        `Handle` / `PlayItem`). The SD playlist is left stopped. SD CARD is lit while a
+        stream plays.
+      - `StartDj()` (`self.audio.start_dj_session`) stops a playing stream first
+        (`ExitStream` is queued before the new source, so the player runs them in order).
 
 20. **Battery fixes** (PR #25, from a 6 h locked drain test on battery, Wi-Fi off, LOCK VOICE
     WAKE off: ~70 mA; RESET on battery powered the board off; 0 steps while locked):
@@ -439,6 +461,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   internet radio (curated + Radio Browser), iTunes podcasts, a user-configured music API,
   RADIO / DJ buttons on the MP3 tab and Radio DJ Host Mode (§0.2 rule 19). On-device check
   pending.
+- **Stream fixes (PR #26), from the PR #24 device test:** Wi-Fi PS_NONE while a stream
+  plays, 24 KB pre-buffer for live radio, <= 128 kbit/s Radio Browser picks and presets,
+  SD CARD button replaces DJ (DJ mode voice-only; it stops a live stream first)
+  (§0.2 rule 19). On-device check pending.
 - **Battery fixes (PR #25), from the PR #24 device test:** RESET on battery no longer
   powers off (`Tca9554Latch`), codecs + I2S closed at once when locked and idle, PM lock
   dump on lock, 80 ms locked touch poll, locked steps from the QMI8658 FIFO (§0.2 rule 20).
@@ -460,6 +486,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - no HLS (`.m3u8`), MP4 / M4A, Ogg or FLAC streams
   - no music API is built in, and the SET tab can't edit it (MCP or `/sdcard/music_api.txt`)
   - some curated station URLs may move; the Radio Browser lookup is the fallback
+  - Wi-Fi stays at full power while a stream plays (battery cost; it drops back on pause / stop)
+  - SD CARD leaves the SD playlist stopped: tap PLAY to start a song
   - DJ transitions need the `[DJ_*]` lines in the xiaozhi.me role prompt (§4)
 - **Voice barge-in:** half-duplex muting means you can't interrupt Anya by talking over her.
   Use TALK, or wait for the 350 ms after she stops.

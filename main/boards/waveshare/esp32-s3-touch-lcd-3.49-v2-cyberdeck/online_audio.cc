@@ -149,7 +149,7 @@ void OnlineAudio::Post(JobKind kind, const std::string& query, int arg) {
     if (queue_ == nullptr) {
         return;
     }
-    auto* job = new Job{kind, query, arg, nullptr};
+    auto* job = new Job{kind, query, arg, nullptr, epoch_.load()};
     if (xQueueSend(queue_, &job, 0) != pdTRUE) {
         delete job;
     }
@@ -170,7 +170,7 @@ OnlineAudio::Outcome OnlineAudio::Run(JobKind kind, const std::string& query, in
         out.detail = "out of memory";
         return out;
     }
-    auto* job = new Job{kind, query, arg, result};
+    auto* job = new Job{kind, query, arg, result, epoch_.load()};
     if (xQueueSend(queue_, &job, 0) != pdTRUE) {
         delete job;
         out.detail = "busy, try again";
@@ -201,6 +201,14 @@ void OnlineAudio::WorkerTask() {
 
 void OnlineAudio::Handle(Job& job) {
     Outcome out;
+    job_epoch_ = job.epoch;
+    if (Cancelled() && job.kind != JobKind::kNotify) {
+        // Queued before SD CARD was tapped: drop it quietly.
+        if (job.result != nullptr) {
+            job.result->outcome.detail = "cancelled: back to the microSD card";
+        }
+        return;
+    }
     switch (job.kind) {
         case JobKind::kMusic:
             out = DoMusic(job.query);
@@ -234,31 +242,11 @@ void OnlineAudio::Handle(Job& job) {
             out = PlayItem(next);
             break;
         }
-        case JobKind::kDjStart: {
-            auto& player = MusicPlayer::GetInstance();
-            if (player.streaming()) {
-                auto info = player.GetInfo();
-                DjAnnounce(DjCue::kStart, info.title.empty() ? info.album : info.title, info.artist);
-                return;
-            }
-            int pick = PickSdTrack(player.GetInfo().index);
-            if (pick < 0) {
-                Notify("DJ: no music on the SD card - try the RADIO list");
-                dj_active_ = false;
-                return;
-            }
-            auto paths = player.GetTrackPaths();
-            auto label = MusicPlayer::DescribeTrack(paths[pick], true);
-            dj_sd_last_ = pick;
-            DjAnnounce(DjCue::kStart, label.title, label.artist);
-            player.PlayIndex(pick);
-            return;
-        }
         case JobKind::kNotify:
             Notify(job.query);
             return;
     }
-    if (!out.ok && !out.pending && job.result == nullptr) {
+    if (!out.ok && !out.pending && job.result == nullptr && !Cancelled()) {
         Notify(out.detail.empty() ? "Online audio: not found" : out.detail);
     }
     if (job.result != nullptr) {
@@ -532,6 +520,11 @@ OnlineAudio::Outcome OnlineAudio::PlayItem(size_t index) {
         }
         item_index_ = static_cast<int>(index);
     }
+    if (Cancelled()) {
+        // SD CARD was tapped while this lookup ran: never start the stream.
+        out.detail = "cancelled: back to the microSD card";
+        return out;
+    }
     MusicPlayer::StreamRequest req;
     req.url = item.url;
     req.title = item.title;
@@ -552,11 +545,16 @@ OnlineAudio::Outcome OnlineAudio::PlayItem(size_t index) {
 
 namespace {
 
-bool RadioBrowserSearch(const std::string& params, std::vector<stream_util::RbStation>& out,
-                        std::string& error) {
+// One Radio Browser query. `capped`: only streams up to kRbMaxKbps (bitrate 0,
+// unknown, still passes); hidebroken drops stations whose last check failed.
+bool RadioBrowserQuery(const std::string& params, bool capped, std::vector<stream_util::RbStation>& out,
+                       std::string& error) {
     for (const char* host : kRadioBrowserHosts) {
         std::string url = std::string("https://") + host + "/json/stations/search?" + params +
                           "&hidebroken=true&order=votes&reverse=true&limit=20";
+        if (capped) {
+            url += "&bitrateMax=" + std::to_string(stream_util::kRbMaxKbps);
+        }
         std::string body;
         net::GetOptions opt;
         opt.max_bytes = 96 * 1024;
@@ -590,6 +588,21 @@ bool RadioBrowserSearch(const std::string& params, std::vector<stream_util::RbSt
         return true;
     }
     return false;
+}
+
+// Prefers light streams (<= 128 kbit/s: high bitrates broke up over Wi-Fi):
+// capped first, then uncapped only if the capped search found nothing
+// playable. PickRadioBrowser() still ranks the results by bitrate.
+bool RadioBrowserSearch(const std::string& params, std::vector<stream_util::RbStation>& out,
+                        std::string& error) {
+    const size_t before = out.size();
+    bool ok = RadioBrowserQuery(params, true, out, error);
+    for (size_t i = before; i < out.size(); i++) {
+        if (stream_util::RbPlayable(out[i])) {
+            return true;
+        }
+    }
+    return RadioBrowserQuery(params, false, out, error) || ok;
 }
 
 }  // namespace
@@ -927,6 +940,16 @@ void OnlineAudio::DjTick() {
 
 std::string OnlineAudio::StartDj(DjSource source, const std::string& query) {
     auto& player = MusicPlayer::GetInstance();
+    if (player.streaming()) {
+        // A live station (or any stream) is playing: stop it cleanly first,
+        // so the session starts from a known state instead of racing it.
+        // Commands run in order on the player task, so the new source below
+        // always comes after the stop.
+        ESP_LOGI(TAG, "DJ: stopping the current stream before the show");
+        epoch_++;
+        ClearQueue();
+        player.ExitStream();
+    }
     dj_active_ = true;
     dj_source_ = static_cast<uint8_t>(source);
     dj_last_talk_us_ = esp_timer_get_time();
@@ -980,23 +1003,26 @@ std::string OnlineAudio::StartDj(DjSource source, const std::string& query) {
     return brief;
 }
 
-void OnlineAudio::StartDjFromUi() {
-    auto& player = MusicPlayer::GetInstance();
-    dj_active_ = true;
-    DjSource source = DjSource::kSd;
-    if (player.streaming()) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        source = player.stream_live()        ? DjSource::kRadio
-                 : queue_kind_ == "podcast" ? DjSource::kPodcast
-                                            : DjSource::kMusic;
-    }
-    dj_source_ = static_cast<uint8_t>(source);
-    dj_meta_seen_ = player.stream_meta_version();
-    Post(JobKind::kDjStart);
-}
-
 void OnlineAudio::StopDj() {
     dj_active_ = false;
+}
+
+void OnlineAudio::ClearQueue() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    items_.clear();
+    item_index_ = -1;
+    station_index_ = -1;
+    queue_kind_.clear();
+}
+
+void OnlineAudio::ExitToSd() {
+    ESP_LOGI(TAG, "Exit online audio: back to the microSD playlist");
+    epoch_++;
+    dj_active_ = false;
+    ClearQueue();
+    auto& player = MusicPlayer::GetInstance();
+    player.ArmVoiceGate(0);  // drop a pending DJ intro gate (expires at once)
+    player.ExitStream();
 }
 
 std::string OnlineAudio::DjSkip() {
