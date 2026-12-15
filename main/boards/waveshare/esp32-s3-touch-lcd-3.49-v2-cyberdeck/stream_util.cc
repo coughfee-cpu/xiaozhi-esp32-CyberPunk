@@ -581,17 +581,22 @@ void RssScanner::Scan() {
 
 // ============================================================== radio
 
+// Every fixed URL is <= 128 kbit/s: SomaFM and KEXP were checked live, the
+// others are Radio Browser entries that passed its last check (Dec 2026) at
+// <= 128 kbit/s. Stations without a URL are looked up on
+// Radio Browser (capped at kRbMaxKbps first). 320 kbit/s streams (Nightride,
+// Chillsynth) and KCRW (192+ only) were dropped: they broke up over Wi-Fi.
 const Station kStations[] = {
     // Cyberpunk / synthwave
-    {"Nightride FM", "Cyberpunk", "synthwave retrowave", "https://stream.nightride.fm/nightride.mp3", "Nightride FM", ""},
-    {"Darksynth", "Cyberpunk", "darksynth cyberpunk", "https://stream.nightride.fm/darksynth.mp3", "Darksynth", ""},
-    {"Chillsynth FM", "Cyberpunk", "chillsynth chill lofi", "https://stream.nightride.fm/chillsynth.mp3", "Chillsynth", ""},
+    {"Darksynth Radio", "Cyberpunk", "darksynth cyberpunk synthwave retrowave", "http://stream.laut.fm/darksynthradio", "Darksynth Radio", ""},
+    {"Vaporwaves", "Cyberpunk", "vaporwave synthwave retro chillsynth", "http://ice1.somafm.com/vaporwaves-128-mp3", "SomaFM Vaporwaves", ""},
     {"DEF CON Radio", "Cyberpunk", "hacker electronic", "http://ice1.somafm.com/defcon-128-mp3", "DEF CON Radio", ""},
     {"Space Station Soma", "Cyberpunk", "ambient space electronic", "http://ice1.somafm.com/spacestation-128-mp3", "Space Station Soma", ""},
+    {"Synphaera", "Cyberpunk", "ambient electronic chill lofi", "http://ice1.somafm.com/synphaera-128-mp3", "Synphaera", ""},
     {"Groove Salad", "Cyberpunk", "chill downtempo ambient", "http://ice1.somafm.com/groovesalad-128-mp3", "Groove Salad", ""},
     // Malaysia
     {"Hitz", "Malaysia", "pop hits english", "", "Hitz", "MY"},
-    {"Era", "Malaysia", "pop malay", "", "Era", "MY"},
+    {"988 FM", "Malaysia", "chinese mandarin pop", "", "988 FM", "MY"},
     {"Fly FM", "Malaysia", "pop hits", "", "Fly FM", "MY"},
     {"BFM 89.9", "Malaysia", "news business talk", "", "BFM", "MY"},
     // Japan
@@ -599,16 +604,16 @@ const Station kStations[] = {
     {"Shonan Beach FM", "Japan", "jazz chill", "", "Shonan Beach", "JP"},
     {"Vocaloid Radio", "Japan", "vocaloid anime jpop", "", "Vocaloid Radio", ""},
     // China / Taiwan
-    {"Hit FM", "China", "pop mandarin cpop", "", "Hit FM", "CN"},
+    {"Huaiji Music", "China", "music mandarin cpop chinese", "https://lhttp.qingting.fm/live/4804/64k.mp3", "怀集音乐之声", "CN"},
     {"ICRT", "Taiwan", "pop english news", "", "ICRT", "TW"},
     // UK
-    {"Capital FM", "UK", "pop hits", "", "Capital", "GB"},
-    {"Heart UK", "UK", "pop adult", "", "Heart", "GB"},
+    {"Capital FM", "UK", "pop hits", "http://media-ice.musicradio.com/CapitalMP3", "Capital", "GB"},
+    {"Heart UK", "UK", "pop adult", "http://media-ice.musicradio.com/HeartUKMP3", "Heart UK", "GB"},
     {"Absolute Radio", "UK", "rock", "", "Absolute Radio", "GB"},
     // USA
     {"KEXP", "USA", "indie alternative", "https://kexp-mp3-128.streamguys1.com/kexp128.mp3", "KEXP", "US"},
     {"WNYC", "USA", "news talk public", "", "WNYC", "US"},
-    {"KCRW Eclectic24", "USA", "eclectic indie", "", "KCRW", "US"},
+    {"Radio Paradise", "USA", "eclectic indie rock", "http://stream.radioparadise.com/aac-128", "Radio Paradise", "US"},
 };
 const int kStationCount = static_cast<int>(sizeof(kStations) / sizeof(kStations[0]));
 
@@ -718,11 +723,9 @@ int PickRadioBrowser(const std::vector<RbStation>& results) {
         if (!RbPlayable(s)) {
             continue;
         }
-        // Votes dominate; MP3 and moderate bitrates (decode cost, Wi-Fi) win ties.
-        long score = static_cast<long>(std::min(s.votes, 100000)) * 10;
+        const long tier = s.bitrate <= 0 ? 1 : s.bitrate <= kRbMaxKbps ? 2 : 0;
+        long score = tier * 10000000L + static_cast<long>(std::min(s.votes, 100000)) * 10;
         if (Lower(s.codec) == "mp3") score += 5;
-        if (s.bitrate > 0 && s.bitrate <= 192) score += 3;
-        if (s.bitrate > 256) score -= 5;
         if (best < 0 || score > best_score) {
             best = static_cast<int>(i);
             best_score = score;

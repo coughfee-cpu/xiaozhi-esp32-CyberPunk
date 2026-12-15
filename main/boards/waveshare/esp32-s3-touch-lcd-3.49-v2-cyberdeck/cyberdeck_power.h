@@ -46,6 +46,9 @@ public:
     bool mic_parked() const { return mic_parked_.load(); }
     // Screen locked with LOCK VOICE WAKE on: Wi-Fi stays at MIN_MODEM.
     bool locked_listening() const { return locked_listening_.load(); }
+    // An online stream (radio / podcast / music API) is playing: Wi-Fi power
+    // save stays off (PS_NONE) until it stops. Set by Update().
+    bool net_streaming() const { return net_streaming_.load(); }
 
 private:
     CyberdeckPower() = default;
@@ -61,6 +64,7 @@ private:
     bool audio_held_ = false;
     std::atomic<bool> mic_parked_{false};
     std::atomic<bool> locked_listening_{false};
+    std::atomic<bool> net_streaming_{false};
     int64_t last_park_request_us_ = 0;
     int64_t last_power_down_us_ = 0;
     int next_dump_ = 0;  // index into the post-lock esp_pm_dump_locks() schedule

@@ -762,8 +762,8 @@ private:
 
         mcp.AddTool(
             "self.audio.play_radio",
-            "Play live internet radio on the deck (MP3 tab). query: a station name (e.g. Nightride "
-            "FM, KEXP, BFM, J-Pop Powerplay, Capital FM), a genre (synthwave, cyberpunk, jazz, "
+            "Play live internet radio on the deck (MP3 tab). query: a station name (e.g. Darksynth "
+            "Radio, KEXP, BFM, J-Pop Powerplay, Capital FM), a genre (synthwave, cyberpunk, jazz, "
             "lofi, jpop, news...) or a country (Malaysia, Japan, China, Taiwan, UK, USA, or any "
             "other: searched on Radio Browser). Or index: 1-based number of a built-in station "
             "(see the RADIO list). Needs Wi-Fi. Say one short sentence; the radio starts when you "
@@ -1002,6 +1002,12 @@ public:
                           app.IsAudioChannelOpened();
         if (in_session && level != PowerSaveLevel::PERFORMANCE) {
             ESP_LOGI(TAG, "Wi-Fi power save kept off: voice session open");
+            level = PowerSaveLevel::PERFORMANCE;
+        } else if (CyberdeckPower::GetInstance().net_streaming() &&
+                   level != PowerSaveLevel::PERFORMANCE) {
+            // Online radio / podcast / music API playing (CyberdeckPower
+            // re-applies the idle level once it stops).
+            ESP_LOGI(TAG, "Wi-Fi power save kept off: online stream playing");
             level = PowerSaveLevel::PERFORMANCE;
         } else if (level == PowerSaveLevel::LOW_POWER &&
                    CyberdeckPower::GetInstance().locked_listening()) {

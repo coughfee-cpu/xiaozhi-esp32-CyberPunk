@@ -39,7 +39,7 @@ constexpr size_t kMaxTracks = 256;
 constexpr size_t kMaxCoverBytes = 2 * 1024 * 1024;
 constexpr int kMaxDecodeErrors = 4000;      // consecutive bad bytes/frames before skipping
 constexpr size_t kStreamPrebuffer = 24 * 1024;      // compressed bytes before (re)starting a stream
-constexpr size_t kLivePrebuffer = 16 * 1024;        // live radio: start sooner
+constexpr size_t kLivePrebuffer = 24 * 1024;        // live radio too: rides out TCP / TLS jitter
 constexpr int64_t kLiveStaleAfterUs = 3000000;      // a hold longer than this makes live audio stale
 const float kBandHz[MusicPlayer::kBands] = {60, 150, 400, 1000, 2500, 5000, 8000, 11000};
 
@@ -202,6 +202,8 @@ void MusicPlayer::TogglePlay() { Send(Cmd::kToggle); }
 void MusicPlayer::Next() { Send(Cmd::kNext); }
 void MusicPlayer::Prev() { Send(Cmd::kPrev); }
 void MusicPlayer::Stop() { Send(Cmd::kStop); }
+
+void MusicPlayer::ExitStream() { Send(Cmd::kExitStream); }
 void MusicPlayer::Pause() { Send(Cmd::kPause); }
 void MusicPlayer::Resume() { Send(Cmd::kResume); }
 
@@ -654,6 +656,16 @@ void MusicPlayer::Handle(const Command& c) {
             break;
         case Cmd::kPlayStream:
             OpenStream();
+            break;
+        case Cmd::kExitStream:
+            if (streaming_) {
+                ESP_LOGI(TAG, "Leaving the online stream: back to the microSD playlist");
+                CloseTrack();
+                state_ = State::kStopped;
+                Scan();  // not streaming any more: resets the info and reloads the card
+            } else if (state_ == State::kNoCard || state_ == State::kEmpty) {
+                Scan();
+            }
             break;
         case Cmd::kToggle:
             if (streaming_) {

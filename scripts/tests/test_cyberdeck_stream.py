@@ -123,8 +123,10 @@ int main() {
     }
 
     // Radio
-    int n = FindStation("nightride");
-    assert(n >= 0 && strcmp(kStations[n].name, "Nightride FM") == 0);
+    int n = FindStation("darksynth");
+    assert(n >= 0 && strcmp(kStations[n].name, "Darksynth Radio") == 0);
+    n = FindStation("vaporwave");
+    assert(n >= 0 && strcmp(kStations[n].name, "Vaporwaves") == 0);
     n = FindStation("synthwave");
     assert(n >= 0);
     n = FindStation("Japan");
@@ -150,6 +152,16 @@ int main() {
     rb[3].last_check_ok = false;
     assert(PickRadioBrowser(rb) == 1);
     assert(PickRadioBrowser({}) == -1);
+    // Bitrate tiers: <= 128 kbit/s beats more votes at 320, unknown beats 192.
+    std::vector<RbStation> br(3);
+    br[0] = {"Hi", "http://a/s", "MP3", "US", 320, 50000, false, true};
+    br[1] = {"Lo", "http://b/s", "MP3", "US", 128, 10, false, true};
+    br[2] = {"Unk", "http://c/s", "AAC", "US", 0, 5, false, true};
+    assert(PickRadioBrowser(br) == 1);
+    br[1].bitrate = 192;
+    assert(PickRadioBrowser(br) == 2);
+    br[2].bitrate = 256;
+    assert(PickRadioBrowser(br) == 0);  // all high: most votes
 
     // Music API
     MusicApi t;
@@ -218,6 +230,36 @@ class CyberdeckStreamUtilTest(unittest.TestCase):
         # Lyrics stay removed (PR #14): the online audio code must not call LRCLIB.
         for path in BOARD.glob("*.cc"):
             self.assertNotIn("lrclib", path.read_text(encoding="utf-8").lower(), path.name)
+
+    def test_mp3_tab_buttons(self):
+        # PR #26: the DJ button is gone (DJ mode is voice-only) and SD CARD
+        # leaves online mode for the microSD playlist.
+        page = (BOARD / "mp3_page.cc").read_text(encoding="utf-8")
+        self.assertNotIn("kBtnDj", page)
+        self.assertNotIn('"DJ"', page)
+        self.assertIn('"SD CARD"', page)
+        self.assertIn("ExitToSd()", page)
+        online = (BOARD / "online_audio.cc").read_text(encoding="utf-8")
+        self.assertNotIn("StartDjFromUi", online)
+        # start_dj_session stops a playing stream before the show starts.
+        start = online[online.index("std::string OnlineAudio::StartDj("):]
+        self.assertLess(start.index("ExitStream()"), start.index("dj_active_ = true"))
+
+    def test_stream_power_and_buffering(self):
+        power = (BOARD / "cyberdeck_power.cc").read_text(encoding="utf-8")
+        self.assertIn("net_streaming_", power)
+        board = (BOARD / "cyberdeck_board.cc").read_text(encoding="utf-8")
+        self.assertIn("net_streaming()", board)
+        player = (BOARD / "music_player.cc").read_text(encoding="utf-8")
+        self.assertIn("kLivePrebuffer = 24 * 1024", player)
+        self.assertIn("kStreamPrebuffer = 24 * 1024", player)
+        net = (BOARD / "net_stream.cc").read_text(encoding="utf-8")
+        self.assertIn("kStreamRingBytes = 128 * 1024", net)
+        # No 320 kbit/s presets (they broke up over Wi-Fi).
+        util = (BOARD / "stream_util.cc").read_text(encoding="utf-8")
+        table = util[util.index("const Station kStations[]"):util.index("const int kStationCount")]
+        self.assertNotIn("nightride", table.lower())
+        self.assertEqual(sum(1 for line in table.splitlines() if line.strip().startswith('{"')), 21)
 
 
 if __name__ == "__main__":

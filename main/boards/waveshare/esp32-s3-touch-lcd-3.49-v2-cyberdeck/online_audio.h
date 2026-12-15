@@ -51,6 +51,10 @@ public:
     Outcome PlayPodcast(const std::string& query, int episode, uint32_t wait_ms);
     // [ MP3 ] RADIO list: plays a built-in station without waiting.
     void PlayStationAsync(int index);
+    // [ MP3 ] SD CARD: leaves online mode. Stops DJ mode and the stream,
+    // clears the online queue, cancels lookups still in flight (they never
+    // start a stream afterwards) and reloads the microSD playlist.
+    void ExitToSd();
 
     // Music API (saved in cyberdeck_cfg). An SD file /sdcard/music_api.txt
     // (lines: url, type, source) is imported at boot when present.
@@ -63,8 +67,6 @@ public:
     // From the MCP tool (mid-conversation): queues the first track behind a
     // voice gate and returns the intro brief for the assistant's reply.
     std::string StartDj(DjSource source, const std::string& query);
-    // From the [ MP3 ] DJ button (idle): same, and Anya is invoked to speak.
-    void StartDjFromUi();
     void StopDj();
     bool dj_active() const { return dj_active_; }
     // Voice "next" in DJ mode: the next track starts after the reply; returns
@@ -77,7 +79,7 @@ public:
 private:
     OnlineAudio() = default;
 
-    enum class JobKind : uint8_t { kMusic, kRadio, kPodcast, kStation, kSkip, kDjNext, kDjStart, kNotify };
+    enum class JobKind : uint8_t { kMusic, kRadio, kPodcast, kStation, kSkip, kDjNext, kNotify };
     // Shared by the waiting caller and the worker; whoever drops it last
     // deletes the semaphore, so a caller that timed out is never a problem.
     struct Result {
@@ -91,6 +93,7 @@ private:
         std::string query;
         int arg = 0;
         std::shared_ptr<Result> result;  // null: nobody waits
+        uint32_t epoch = 0;              // epoch_ when queued (ExitToSd cancels)
     };
     // A playable item of the current online queue (search results, episodes).
     struct Item {
@@ -124,6 +127,11 @@ private:
     int item_index_ = -1;
     int station_index_ = -1;    // built-in station playing (-1: other)
     std::string queue_kind_;    // "music" / "podcast" / "radio"
+
+    std::atomic<uint32_t> epoch_{0};  // bumped by ExitToSd
+    uint32_t job_epoch_ = 0;          // worker: epoch of the job being handled
+    void ClearQueue();
+    bool Cancelled() const { return job_epoch_ != epoch_.load(); }
 
     std::atomic<bool> dj_active_{false};
     std::atomic<uint8_t> dj_source_{0};

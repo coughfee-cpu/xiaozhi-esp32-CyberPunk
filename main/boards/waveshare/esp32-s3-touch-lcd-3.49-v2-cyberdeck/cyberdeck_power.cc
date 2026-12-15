@@ -104,6 +104,17 @@ void CyberdeckPower::Update() {
     bool codec_open = codec != nullptr && (codec->input_enabled() || codec->output_enabled());
     int64_t now = esp_timer_get_time();
 
+    // Online audio: modem sleep (beacon-interval wake-ups) starved the TCP
+    // stream and live radio broke up. Keep Wi-Fi at PS_NONE while a stream
+    // plays (held for voice chat included: the fetch task keeps reading);
+    // the idle level comes back once it stops or pauses.
+    const bool net = music.streaming() && music.state() == MusicPlayer::State::kPlaying;
+    if (net_streaming_.exchange(net) != net) {
+        ESP_LOGI(TAG, "Online stream %s: Wi-Fi power save %s", net ? "playing" : "stopped",
+                 net ? "off" : "back to the idle level");
+        ScheduleWifiPowerSave();
+    }
+
     bool park = false;
     bool unpark = false;
     bool power_down = false;

@@ -125,8 +125,11 @@ struct RbStation {
     bool last_check_ok = true;
 };
 bool RbPlayable(const RbStation& s);
-// Best playable result (MP3 / AAC, not HLS, last check ok, most votes,
-// bitrate up to 192 kbit/s preferred); -1 if none.
+// Radio Browser searches ask for streams up to this bitrate first.
+constexpr int kRbMaxKbps = 128;
+// Best playable result (MP3 / AAC, not HLS, last check ok); -1 if none.
+// Bitrate tiers come first: <= kRbMaxKbps, then unknown (0), then higher
+// (high bitrates broke up over Wi-Fi); votes, then MP3, decide within a tier.
 int PickRadioBrowser(const std::vector<RbStation>& results);
 
 // ------------------------------------------------------------ music API
