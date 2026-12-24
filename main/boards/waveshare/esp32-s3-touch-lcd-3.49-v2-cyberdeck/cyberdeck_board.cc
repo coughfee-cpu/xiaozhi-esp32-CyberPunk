@@ -811,7 +811,10 @@ private:
     __attribute__((noinline)) void RegisterTamaTools(McpServer& mcp) {
         mcp.AddTool(
             "self.tama.get_status",
-            "Get the [ TAMA ] virtual pet's full status: species, stage (egg / baby / teen / adult), "
+            "Get the [ TAMA ] virtual pet's full status: species (+ species_id like egg3_14), stage "
+            "(egg, Stage I-VI, Super Ultimate; stage_number), attribute (Vaccine / Data / Virus), "
+            "cm (care mistakes), trainings, effort hearts, battles / wins / win_ratio, xp, encounters, "
+            "trophies per cup, the field guide, a waiting wild foe, "
             "generation, hunger and happiness (0-5), poop count, sickness, credits, care mistakes, "
             "whether it needs care (alert + reasons), ANYA DAY CARE, its sleep state (awake / "
             "sleeping / napping, lights_on, bedtime window), offline_catch_up (what happened while "
@@ -832,8 +835,8 @@ private:
             "Holo-Mochi, Yuzu-Fizz; unstocked food is bought with credits), pet (a head pat, +1 "
             "happiness at most every 18 s), clean_poop, clean_room (deep clean that cures "
             "sickness, 20 credits), play, daycare_on / daycare_off (Anya auto-cares offline and "
-            "turns the lights off at bedtime), explore (adults only; `item` = Neon Alley, Akiba "
-            "Grid, Chrome Docks, Sky-Spire or Undercity Sewer, else random), mate (adults with 5/5 "
+            "turns the lights off at bedtime), explore (Stage IV+; `item` = Neon Alley, Akiba "
+            "Grid, Chrome Docks, Sky-Spire or Undercity Sewer, else random), mate (Stage IV+ with 5/5 "
             "hearts; `item` = the partner's name, else the first eligible one; then a new egg "
             "must be chosen with self.tama.select_egg), lights_off / lights_on (at bedtime turn "
             "the lights off, or it costs a care mistake after 30 min; a sleeping pet can't eat or "
@@ -864,8 +867,9 @@ private:
     __attribute__((noinline)) void RegisterTamaShopTools(McpServer& mcp) {
         mcp.AddTool(
             "self.tama.select_egg",
-            "Choose the [ TAMA ] egg: egg = neon_bio (Neon Bio-Egg: Bit-Slime line) or chrome_core "
-            "(Chrome Core-Egg: Micro-Bot line). Use it when there is no pet yet or after mating "
+            "Choose the [ TAMA ] egg: egg = egg_1..egg_7 or its name: neon_bio (Neon Bio-Egg), "
+            "chrome_core (Chrome Core-Egg), plasma_ember, tide_circuit, glitch_void, solar_prism, "
+            "omega_holo. Use it when there is no pet yet or after mating "
             "(get_status species \"none\"). restart = true replaces a living pet with a brand-new "
             "egg (generation 1; credits, items and relationships reset): only when the user "
             "clearly asks to start over, and confirm with them first.",
@@ -896,6 +900,45 @@ private:
                     return game.ShopJson(category);
                 }
                 tama::Result r = game.ShopEquip(action, category, properties["item"].value<std::string>(), 0);
+                return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
+            });
+
+        RegisterTamaBattleTools(mcp);
+    }
+
+    __attribute__((noinline)) void RegisterTamaBattleTools(McpServer& mcp) {
+        mcp.AddTool(
+            "self.tama.train",
+            "Train the [ TAMA ] pet once (Stage I+, awake, not starving; about one session a minute). "
+            "A good session fills an effort heart (max 4), which makes it stronger in battle and "
+            "steers Stage III-V evolutions. From Stage III a wild foe may show up (more likely after "
+            "many steps today); with fight = true (default) it is fought at once. Returns what happened.",
+            PropertyList({Property("fight", kPropertyTypeBoolean, true)}),
+            [](const PropertyList& properties) -> ReturnValue {
+                tama::Result r = TamaGame::GetInstance().Train(properties["fight"].value<bool>());
+                return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
+            });
+
+        mcp.AddTool(
+            "self.tama.battle_wild",
+            "Make the [ TAMA ] pet (Stage III+) fight a wild foe: the one a training session found, "
+            "else a new one of about its stage. Battles count toward the win ratio that decides "
+            "evolutions from Stage IV up (>= 80% always, 60-79% half the time, 40-59% a quarter, "
+            "< 40% never) and earn XP and credits. Returns win / loss and the new win ratio.",
+            PropertyList(), [](const PropertyList&) -> ReturnValue {
+                tama::Result r = TamaGame::GetInstance().BattleWild();
+                return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
+            });
+
+        mcp.AddTool(
+            "self.tama.colosseum",
+            "Enter the [ TAMA ] pet in a Stadium cup and fight every round: cup = rookie (Stage III+, "
+            "3 rounds), champion (IV+, 3), ultimate (V+, 4) or mega_masters (VI+, 4). A loss ends the "
+            "run. Winning gives a trophy, credits and (the first time) a wearable or room; a Mega "
+            "Masters trophy is needed for the Super Ultimate evolution.",
+            PropertyList({Property("cup", kPropertyTypeString)}),
+            [](const PropertyList& properties) -> ReturnValue {
+                tama::Result r = TamaGame::GetInstance().Colosseum(properties["cup"].value<std::string>());
                 return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
             });
     }

@@ -99,7 +99,7 @@ private:
     void OnUiTick();       // 100 ms, LVGL task
     void OnSleepCheck();   // 500 ms, LVGL task
     void OnMp3Tick();      // 66 ms (15 FPS cap), LVGL task
-    void OnTamaTick();     // 125 ms (8 FPS), LVGL task
+    void OnTamaTick();     // 125 ms (8 FPS; 40 ms during a TAMA battle), LVGL task
     // Run the MP3 / visualizer and TAMA habitat timers only while their tab is
     // shown and the screen is awake (LVGL lock held).
     void UpdateMp3TimerLocked();
@@ -181,6 +181,7 @@ private:
     lv_timer_t* mp3_timer_ = nullptr;
     lv_timer_t* tama_timer_ = nullptr;
     bool tama_timer_running_ = true;  // lv_timer_create() starts it running
+    uint32_t tama_period_ms_ = TamaPage::kTickMs;
     lv_draw_buf_t draw_bufs_[2] = {};
     std::atomic<bool> ui_busy_{false};             // read by UpdateStatusBar (main task)
     std::atomic<bool> status_deferred_{false};

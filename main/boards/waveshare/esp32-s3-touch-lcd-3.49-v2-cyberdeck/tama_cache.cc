@@ -12,6 +12,9 @@
 #ifndef TAMA_SD_ROOT
 #define TAMA_SD_ROOT "/sdcard/tama"  // overridable for host tests
 #endif
+#ifndef TAMA_SPRITE_ROOT
+#define TAMA_SPRITE_ROOT "/sdcard/tama_sprites"
+#endif
 
 namespace {
 constexpr const char* TAG = "TamaCache";
@@ -116,6 +119,8 @@ void TamaCache::Load() {
         }
     }
     ready_.store(true, std::memory_order_release);
+    preloaded_.store(true, std::memory_order_release);
+    LoadSprites();  // anything the page asked for before the card was mounted
     ESP_LOGI(TAG, "%d SD images cached (%u KB PSRAM) in %lld ms", files,
              static_cast<unsigned>(bytes / 1024), static_cast<long long>((esp_timer_get_time() - t0) / 1000));
 }
@@ -138,4 +143,100 @@ const uint16_t* TamaCache::background(int index) const {
 
 const uint16_t* TamaCache::food(int icon) const {
     return ready() && icon >= 0 && icon < tama::kFoodIcons ? food_[icon] : nullptr;
+}
+
+// ============================================================== frame sets
+
+const char* TamaCache::SpriteFrameName(int frame) {
+    static constexpr const char* kNames[kSpriteFrames] = {
+        "idle_0", "idle_1", "eat_0", "eat_1", "sleep_0", "sleep_1", "refuse",
+        "happy", "angry", "hurt_0", "hurt_1", "attack", "sad", "cutin"};
+    return frame >= 0 && frame < kSpriteFrames ? kNames[frame] : "";
+}
+
+void TamaCache::SpeciesId(int species_index, char* out, size_t size) {
+    const int egg = species_index / tama::kLocalSpecies, local = species_index % tama::kLocalSpecies;
+    snprintf(out, size, "egg%d_%02d", egg + 1, local);
+}
+
+void TamaCache::RequestSprites(int slot, int species_index) {
+    if (slot < 0 || slot >= kSpriteSlots || species_index >= tama::kSpeciesTotal) {
+        return;
+    }
+    if (sprite_want_[slot].exchange(species_index) == species_index) {
+        return;
+    }
+    if (preloaded_.load(std::memory_order_acquire)) {
+        KickSpriteTask();
+    }
+}
+
+const uint16_t* TamaCache::sprite(int slot, int species_index, int frame) const {
+    if (slot < 0 || slot >= kSpriteSlots || frame < 0 || frame >= kSpriteFrames || species_index < 0 ||
+        sprite_have_[slot].load(std::memory_order_acquire) != species_index || sprites_[slot] == nullptr ||
+        ((sprite_mask_[slot] >> frame) & 1u) == 0) {
+        return nullptr;
+    }
+    return sprites_[slot] + static_cast<size_t>(frame) * tama::art::kSprite * tama::art::kSprite;
+}
+
+void TamaCache::KickSpriteTask() {
+    bool expected = false;
+    if (!sprite_task_.compare_exchange_strong(expected, true)) {
+        return;  // running: it re-checks the requests before it exits
+    }
+    if (xTaskCreate(
+            [](void* arg) {
+                auto* self = static_cast<TamaCache*>(arg);
+                for (;;) {
+                    self->LoadSprites();
+                    self->sprite_task_.store(false);
+                    bool pending = false;
+                    for (int s = 0; s < kSpriteSlots; s++) {
+                        pending = pending || self->sprite_want_[s].load() != self->sprite_have_[s].load();
+                    }
+                    bool idle = false;
+                    if (!pending || !self->sprite_task_.compare_exchange_strong(idle, true)) {
+                        break;
+                    }
+                }
+                vTaskDelete(nullptr);
+            },
+            "tama_sprites", kLoaderStack, this, kLoaderPriority, nullptr) != pdPASS) {
+        sprite_task_.store(false);
+        ESP_LOGW(TAG, "No sprite task: built-in art");
+    }
+}
+
+void TamaCache::LoadSprites() {
+    constexpr size_t kSpr = static_cast<size_t>(tama::art::kSprite) * tama::art::kSprite;
+    char path[80];
+    char id[16];
+    for (int slot = 0; slot < kSpriteSlots; slot++) {
+        int want = sprite_want_[slot].load();
+        while (want != sprite_have_[slot].load()) {
+            sprite_have_[slot].store(-2, std::memory_order_release);  // readers fall back while we write
+            uint16_t mask = 0;
+            if (want >= 0) {
+                if (sprites_[slot] == nullptr) {
+                    sprites_[slot] = Alloc(kSpr * kSpriteFrames);
+                }
+                SpeciesId(want, id, sizeof(id));
+                for (int f = 0; f < kSpriteFrames && sprites_[slot] != nullptr; f++) {
+                    snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/%s.bin", id, SpriteFrameName(f));
+                    if (LoadBin(path, sprites_[slot] + kSpr * f, nullptr, tama::art::kSprite, tama::art::kSprite)) {
+                        mask = static_cast<uint16_t>(mask | (1u << f));
+                    } else if (f == kIdle0) {
+                        break;  // no idle_0: no frame set for this species
+                    }
+                }
+                if (mask != 0) {
+                    ESP_LOGI(TAG, "Sprites %s: %d frames", id, __builtin_popcount(mask));
+                }
+            }
+            sprite_mask_[slot] = mask;
+            sprite_have_[slot].store(want, std::memory_order_release);
+            want = sprite_want_[slot].load();
+        }
+    }
 }

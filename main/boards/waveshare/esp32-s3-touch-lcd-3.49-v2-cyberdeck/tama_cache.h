@@ -2,6 +2,7 @@
 #define CYBERDECK_TAMA_CACHE_H
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 #include "tama_art.h"
@@ -31,6 +32,23 @@ public:
     const uint16_t* background(int index) const;  // kHabitatW x kHabitatH
     const uint16_t* food(int icon) const;         // kFoodSize x kFoodSize
 
+    // ---- per-species frame sets: /sdcard/tama_sprites/<species_id>/<frame>.bin
+    // (tools/convert_tama_sprites.py), each a "TMA1" 32 x 32 image. Two slots
+    // (0: the pet, 1: the current foe) are loaded on demand by a background
+    // task, never on the LVGL thread. sprite() returns nullptr until the
+    // requested species is loaded or when that frame file is missing.
+    enum SpriteFrame : uint8_t {
+        kIdle0 = 0, kIdle1, kEat0, kEat1, kSleep0, kSleep1, kRefuse, kHappy, kAngry,
+        kHurt0, kHurt1, kAttack, kSad, kCutin, kSpriteFrames
+    };
+    static constexpr int kSpriteSlots = 2;
+    static const char* SpriteFrameName(int frame);
+    // "egg3_14": egg line 1..7 and slot 00..19 (see the board README table).
+    static void SpeciesId(int species_index, char* out, size_t size);
+    // Any task. The newest request per slot wins; -1 clears the slot.
+    void RequestSprites(int slot, int species_index);
+    const uint16_t* sprite(int slot, int species_index, int frame) const;
+
     // "TMA1" w h + RGB565 LE (see tama_art.h). Reads `w` x `h` into `dst`, or
     // splits a 2w x h sheet into dst / dst2 when dst2 is given.
     static bool LoadBin(const char* path, uint16_t* dst, uint16_t* dst2, int w, int h);
@@ -38,6 +56,8 @@ public:
 private:
     TamaCache() = default;
     void Load();
+    void LoadSprites();     // serves the pending slot requests (loader / sprite task)
+    void KickSpriteTask();  // starts the sprite task unless it is running
 
     static constexpr int kPets = tama::kSpeciesTotal;
     std::atomic<bool> ready_{false};
@@ -46,6 +66,13 @@ private:
     uint16_t* wear_[tama::kWearables] = {};
     uint16_t* bg_[tama::kBackgrounds] = {};
     uint16_t* food_[tama::kFoodIcons] = {};
+
+    std::atomic<bool> preloaded_{false};      // SD card mounted + preload done
+    std::atomic<bool> sprite_task_{false};    // the sprite task is running
+    std::atomic<int> sprite_want_[kSpriteSlots] = {-1, -1};
+    std::atomic<int> sprite_have_[kSpriteSlots] = {-1, -1};  // -2 while loading
+    uint16_t* sprites_[kSpriteSlots] = {};                    // kSpriteFrames x 32 x 32 each
+    uint16_t sprite_mask_[kSpriteSlots] = {};                 // frames present
 };
 
 #endif  // CYBERDECK_TAMA_CACHE_H

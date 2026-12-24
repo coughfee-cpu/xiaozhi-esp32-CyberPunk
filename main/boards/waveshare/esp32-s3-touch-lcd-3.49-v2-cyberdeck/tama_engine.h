@@ -25,13 +25,17 @@
 namespace tama {
 
 constexpr uint32_t kSaveMagic = 0x544D4131;  // "TMA1"
-constexpr uint16_t kSaveVersion = 3;  // v3: sleep cycle; v2: 10 meals + 10 snacks (v1 had 4 + 3)
+constexpr uint16_t kSaveVersion = 4;  // v4: Stage I-VI, training, battles, colosseum; v3: sleep cycle;
+                                      // v2: 10 meals + 10 snacks (v1 had 4 + 3)
 constexpr uint32_t kMaxCatchUpMinutes = 7 * 24 * 60;
 constexpr uint16_t kExploreCooldownMinutes = 20;
 constexpr uint16_t kPlayCooldownMinutes = 2;
 constexpr uint16_t kLightsOnGraceMinutes = 30;  // lights left on past bedtime -> 1 care mistake
 constexpr uint16_t kBabyNapAfterMinutes = 60;   // a baby naps after 1 h awake ...
 constexpr uint16_t kBabyNapMinutes = 30;        // ... for 30 min, then evolves
+constexpr uint8_t kTrainCooldownMinutes = 1;
+constexpr uint8_t kDisturbCooldownMinutes = 10;  // waking a sleeper counts at most every 10 min
+constexpr int kGuideBytes = (kSpeciesTotal + 7) / 8;
 
 // The v1 / v2 save layout, parameterised on the inventory sizes so older blobs
 // can be described exactly and migrated by Engine::Load. Frozen: new fields go
@@ -88,7 +92,8 @@ enum class Sleep : uint8_t { kAwake = 0, kNight, kNap };
 
 // v3: the v2 fields (a POD base, so they keep their exact offsets and the new
 // fields start after its padding) + the sleep cycle. A v2 blob is the base.
-struct PetState : PetStateV2 {
+// Frozen: new fields go in PetState below.
+struct PetStateV3 : PetStateV2 {
     uint8_t lights_off;       // 1: the room lights are off
     uint8_t sleep;            // Sleep: state at the last simulated minute
     uint8_t napped;           // baby: had its nap this stage (evolves after it)
@@ -98,8 +103,40 @@ struct PetState : PetStateV2 {
     uint16_t lights_late_min; // minutes asleep at night with the lights on
     uint16_t reserved;
 };
+
+// v4: Stage I-VI evolution inputs, training, battles, field guide, colosseum.
+// Engine::Load copies an older blob's bytes in, then sets every field below
+// to its default (the compiler may place the first ones in the v3 base's tail
+// padding, so the defaults must come after the copy).
+struct PetState : PetStateV3 {
+    uint16_t trainings;        // training sessions in the current stage
+    uint16_t trainings_total;  // this pet's lifetime
+    uint8_t effort;            // effort hearts 0..kMaxEffort (a good training fills one)
+    uint8_t overfeeds;         // feeding a full pet, this stage
+    uint8_t disturb;           // woken up while asleep, this stage
+    uint8_t disturb_cd;        // minutes until a disturbance counts again
+    uint8_t train_cd;
+    uint8_t cup_active;        // 0: none, else cup index + 1
+    uint8_t cup_round;         // rounds won in the active cup
+    uint8_t trophies[kCups];   // cups won (per cup)
+    int16_t pending_foe;       // wild encounter waiting from TRAIN (species index, -1 none)
+    int16_t cup_foes[kMaxCupRounds];
+    uint16_t stage_battles;    // battles in the current stage
+    uint16_t stage_wins;
+    uint16_t evo_wait;         // minutes until a failed evolution roll may retry
+    uint16_t encounters;       // wild encounters met (lifetime)
+    uint32_t battles_total;    // this pet's lifetime
+    uint32_t wins_total;
+    uint32_t xp;
+    uint8_t guide_seen[kGuideBytes];    // Field Guide: species met in battle (bit per index)
+    uint8_t guide_beaten[kGuideBytes];  // species beaten
+    uint32_t reserved4;
+};
 static_assert(std::is_trivially_copyable_v<PetState>, "PetState is saved as a raw blob");
-static_assert(sizeof(PetState) > sizeof(PetStateV2), "sizes tell the versions apart");
+static_assert(sizeof(PetStateV3) > sizeof(PetStateV2) && sizeof(PetState) > sizeof(PetStateV3),
+              "sizes tell the versions apart");
+
+enum class BattleKind : uint8_t { kWild = 0, kSpar, kCup };
 
 // Local bedtime window [start, end) in minutes after midnight (wraps past
 // midnight). Eggs never sleep (returns false).
@@ -126,10 +163,11 @@ struct Result {
     bool hop = false;        // hop in the habitat
     bool celebrate = false;  // favourite food: big jump + hearts
     int8_t food_icon = -1;   // eaten: 0..kFoods-1 meal, kFoods.. snack
+    int16_t foe = -1;        // a foe to battle next (species index): wild encounter / cup round
     char msg[64] = {};
 };
 
-enum class Screen : uint8_t { kStatus = 0, kFeed, kToilet, kAlert, kExplore, kItem, kLove, kCare, kCount };
+enum class Screen : uint8_t { kStatus = 0, kFeed, kToilet, kAlert, kExplore, kItem, kLove, kCare, kBattle, kCount };
 
 class Engine {
 public:
@@ -183,6 +221,27 @@ public:
     Result Mate(int npc);
     Result SetDaycare(bool on);
     Result SetLights(bool off);
+    // TRAIN: `hits` 0..3 from the training mini-game (>= 2 fills an effort
+    // heart). Stage III+ may meet a wild foe (Result::foe, kept in pending_foe);
+    // the chance grows with today's steps.
+    Result Train(int hits);
+    // A sparring / wild foe of about this pet's stage (species index).
+    int WildFoe();
+    // Battle needs: a hatched, awake, fed pet of Stage III or later.
+    bool CanBattle(Result& r);
+    // Record a finished battle against `foe`: win ratio, XP, credits, Field
+    // Guide, cup progress and rewards. Evolution may follow on the next tick.
+    Result RecordBattle(int foe, bool won, BattleKind kind);
+    // Colosseum: enter cup 0..kCups-1 (Result::foe = round 1), or leave it.
+    Result StartCup(int cup);
+    Result QuitCup();
+    int cup_foe() const;  // foe of the active cup's next round, -1 none
+    int win_ratio() const { return WinRatioPercent(s_.wins_total, s_.battles_total); }
+    // Minutes until the next evolution check (0: due now, -1: final stage).
+    int32_t minutes_to_next_stage() const;
+    // Why a due evolution from Stage IV up is held back (empty: nothing).
+    const char* evolution_gate() const;
+
     // Tap on the pet. `grant`: the caller's petting cooldown has passed, so
     // happiness goes up by one; otherwise it's just affection (no stat change,
     // but still ok + hop so the habitat reacts).
@@ -205,11 +264,16 @@ public:
     bool owns_bg(int i) const { return (s_.bg_owned >> i) & 1u; }
     bool met(int npc) const { return (s_.npc_met >> npc) & 1u; }
     bool can_mate(int npc) const;
-    const Favorite& favorite() const { return FavoriteOf(s_.egg, s_.local); }
+    Favorite favorite() const { return FavoriteOf(s_.egg, s_.local); }
 
 private:
     uint32_t Rand(uint32_t n);
-    void Evolve();
+    void Evolve();     // the stage's next species (gated evolutions use TryEvolve)
+    void TryEvolve();  // battle-count + win-ratio gates from Stage IV up
+    int NextLocal() const;
+    int RandomOfStage(Stage st);
+    void MarkGuide(int foe, bool beaten);
+    static void InitV4(PetState& s);
     void Daycare();
     void AddHeart(int npc);
     Result Fail(const char* fmt, ...) __attribute__((format(printf, 2, 3)));

@@ -91,15 +91,49 @@ int MatchEgg(const std::string& query) {
     if (q.empty()) {
         return -1;
     }
-    if (q.find("neon") != std::string::npos || q.find("bio") != std::string::npos || q == "1" ||
-        q == "first") {
-        return 0;
+    // "egg_3", "egg 3", "3", "#3", "third"
+    static const char* const kOrdinals[tama::kEggTypes] = {"first", "second", "third", "fourth",
+                                                           "fifth", "sixth", "seventh"};
+    std::string digits;
+    for (char c : q) {
+        if (c >= '0' && c <= '9') digits.push_back(c);
     }
-    if (q.find("chrome") != std::string::npos || q.find("core") != std::string::npos || q == "2" ||
-        q == "second") {
-        return 1;
+    if (digits.size() == 1 && (q == digits || q == "egg" + digits)) {
+        int n = digits[0] - '0';
+        return n >= 1 && n <= tama::kEggTypes ? n - 1 : -1;
+    }
+    for (int i = 0; i < tama::kEggTypes; i++) {
+        if (q == kOrdinals[i] || q == std::string(kOrdinals[i]) + "egg") {
+            return i;
+        }
+    }
+    // Any word of the egg's name: neon / bio, chrome / core, plasma / ember, ...
+    static const char* const kWords[tama::kEggTypes][2] = {
+        {"neon", "bio"}, {"chrome", "core"}, {"plasma", "ember"}, {"tide", "circuit"},
+        {"glitch", "void"}, {"solar", "prism"}, {"omega", "holo"}};
+    for (int i = 0; i < tama::kEggTypes; i++) {
+        for (const char* w : kWords[i]) {
+            if (q.find(w) != std::string::npos) {
+                return i;
+            }
+        }
     }
     return -1;
+}
+
+int MatchCup(const std::string& query) {
+    const std::string q = Key(query);
+    if (q.empty()) {
+        return -1;
+    }
+    static const char* const kWords[tama::kCups] = {"rookie", "champion", "ultimate", "mega"};
+    for (int i = 0; i < tama::kCups; i++) {
+        if (q.find(kWords[i]) != std::string::npos) {
+            return i;
+        }
+    }
+    int n = Number(query);
+    return n >= 1 && n <= tama::kCups ? n - 1 : -1;
 }
 
 bool MatchWear(const std::string& query, int& kind, int& color) {

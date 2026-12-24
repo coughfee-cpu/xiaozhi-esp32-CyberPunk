@@ -21,8 +21,9 @@ int MatchSnack(const std::string& query);        // kSnackTable
 int MatchBackground(const std::string& query);   // kBackgroundNames
 int MatchDestination(const std::string& query);  // kDestinationNames
 int MatchNpc(const std::string& query);          // kNpcTable
-// "neon_bio" / "neon" / "bio" -> 0, "chrome_core" / "chrome" / "core" -> 1, else -1.
-int MatchEgg(const std::string& query);
+// Eggs by number or any name word ("neon_bio" -> 0, "chrome_core" -> 1, "egg_7" / "omega" -> 6), else -1.
+int MatchEgg(const std::string& query);   // 0..kEggTypes-1: "egg_3", "3", "third", "plasma"
+int MatchCup(const std::string& query);   // 0..kCups-1: "rookie", "mega masters", "2"
 // "neon visor", "gold crown", "headphones", "7" (1-based index of the 30).
 // kind 0..9 (-1: none); color 0 Neon / 1 Chrome / 2 Gold, -1 when not said.
 bool MatchWear(const std::string& query, int& kind, int& color);

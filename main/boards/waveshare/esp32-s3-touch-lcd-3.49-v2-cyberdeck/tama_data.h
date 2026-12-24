@@ -8,21 +8,50 @@
 // the UI.
 namespace tama {
 
-constexpr int kEggTypes = 2;           // 0 Neon Bio-Egg, 1 Chrome Core-Egg
-constexpr int kLocalSpecies = 13;      // per egg: 0 egg, 1 baby, 2-4 teens, 5-12 adults
+// 7 egg lines ("egg_1".."egg_7"), 20 species slots each. Slots 0-12 of every
+// line keep the original layout (0 egg, 1 baby, 2-4 teens, 5-12 adults), so
+// saves and SD art from before the Stage I-VI upgrade still match; the new
+// stages were appended as slots 13-19.
+constexpr int kEggTypes = 7;
+constexpr int kLocalSpecies = 20;
 constexpr int kSpeciesTotal = kEggTypes * kLocalSpecies;
-constexpr int kTeenFirst = 2;
-constexpr int kAdultFirst = 5;
+constexpr int kLegacyLocals = 13;      // slots that existed before the upgrade
+constexpr int kTeenFirst = 2;          // Stage III: slots 2-4
+constexpr int kAdultFirst = 5;         // Stage IV: slots 5-12
 constexpr int kAdults = 8;
+constexpr int kSlotBaby2 = 13;         // Stage II
+constexpr int kPerfectFirst = 14;      // Stage V: slots 14-16
+constexpr int kUltimateFirst = 17;     // Stage VI: slots 17-18
+constexpr int kSlotSuper = 19;         // Super Ultimate
 
-enum class Stage : uint8_t { kEgg = 0, kBaby, kTeen, kAdult };
+// Stage I = kBaby, II = kBaby2, III = kTeen (child), IV = kAdult, V = kPerfect,
+// VI = kUltimate, then kSuper. Ordered: "stage >= Stage::kAdult" = IV or later.
+enum class Stage : uint8_t { kEgg = 0, kBaby, kBaby2, kTeen, kAdult, kPerfect, kUltimate, kSuper };
+constexpr int kStages = 8;
 
 inline Stage StageOf(int local) {
-    return local == 0 ? Stage::kEgg
-           : local == 1 ? Stage::kBaby
-           : local < kAdultFirst ? Stage::kTeen
-                                 : Stage::kAdult;
+    if (local <= 0) return Stage::kEgg;
+    if (local == 1) return Stage::kBaby;
+    if (local < kAdultFirst) return Stage::kTeen;
+    if (local < kSlotBaby2) return Stage::kAdult;
+    if (local == kSlotBaby2) return Stage::kBaby2;
+    if (local < kUltimateFirst) return Stage::kPerfect;
+    if (local < kSlotSuper) return Stage::kUltimate;
+    return Stage::kSuper;
 }
+inline bool IsBabyStage(Stage s) { return s == Stage::kBaby || s == Stage::kBaby2; }
+inline bool AtLeast(Stage s, Stage min) { return static_cast<uint8_t>(s) >= static_cast<uint8_t>(min); }
+// "I".."VI", "Egg", "Super".
+inline const char* StageRoman(Stage s) {
+    static constexpr const char* kNames[kStages] = {"Egg", "I", "II", "III", "IV", "V", "VI", "Super"};
+    return kNames[static_cast<int>(s)];
+}
+
+// Egg lines, in order: species id prefix "egg_1".."egg_7" (see the README table).
+inline constexpr const char* kEggNames[kEggTypes] = {
+    "Neon Bio-Egg", "Chrome Core-Egg", "Plasma Ember-Egg", "Tide Circuit-Egg",
+    "Glitch Void-Egg", "Solar Prism-Egg", "Omega Holo-Egg",
+};
 
 // Procedural body plans (tama_art.cc draws each one at 32 x 32).
 enum class Shape : uint8_t {
@@ -71,9 +100,14 @@ struct SpeciesInfo {
     uint32_t eye;
 };
 
-// Index = egg * kLocalSpecies + local.
+// Index = egg * kLocalSpecies + local. Slot layout of every line (kSlot*):
+//   0 egg | 1 Stage I | 13 Stage II | 2-4 Stage III | 5-12 Stage IV | 14-16 Stage V
+//   17-18 Stage VI | 19 Super Ultimate
+// Slots 0-12 of the first two lines are the original 13 characters, unchanged
+// (save files and /sdcard/tama/pet/ art keep working); 13-19 were appended.
+// Keep one entry per line: tools/tama_assets.py parses this table.
 inline constexpr SpeciesInfo kSpecies[kSpeciesTotal] = {
-    // ---- Neon Bio-Egg
+    // ---- egg_1: Neon Bio-Egg
     {"Neon Bio-Egg", Shape::kEgg, kFeatPattern, 0x39FF88, 0xFF2E97, 0x101020},
     {"Bit-Slime", Shape::kBlob, 0, 0x5CFFA8, 0x00F5FF, 0x0D0A1A},
     {"Volt-Kit", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatBolt, 0xFFC23F, 0x00F5FF, 0x0D0A1A},
@@ -87,7 +121,14 @@ inline constexpr SpeciesInfo kSpecies[kSpeciesTotal] = {
     {"Plasma-Lynx", Shape::kQuad, kFeatCatEars | kFeatTail | kFeatSpikes, 0xC060FF, 0x39FF14, 0x0D0A1A},
     {"Viper-Byte", Shape::kSerpent, kFeatHorns, 0x30D070, 0xFF2E97, 0x0D0A1A},
     {"Sludge-Byte", Shape::kBlob, kFeatDrip | kFeatSpikes, 0x8A9A30, 0xC060FF, 0x0D0A1A},
-    // ---- Chrome Core-Egg
+    {"Glow-Larva", Shape::kWorm, kFeatAntenna, 0x7CFFB8, 0xFF2E97, 0x0D0A1A},
+    {"Kitsune-Nova", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatMane | kFeatWings, 0xFF9A3C, 0x00F5FF, 0xFFF0C0},
+    {"Oni-Warlord", Shape::kKnight, kFeatHorns | kFeatSpikes | kFeatMane, 0xB02030, 0xFFD600, 0xFFD600},
+    {"Hydra-Byte", Shape::kSerpent, kFeatHorns | kFeatSpikes | kFeatDrip, 0x20A060, 0xC060FF, 0xFF2E97},
+    {"Raijin-Emperor", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatBolt | kFeatMane | kFeatWings, 0x3A8CFF, 0xFFD600, 0xFFFFFF},
+    {"Neon-Leviathan", Shape::kSerpent, kFeatHorns | kFeatWings | kFeatBolt, 0x00C8B0, 0xFF2E97, 0xFFD600},
+    {"Omni-Kitsune", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatMane | kFeatWings | kFeatBolt, 0xFFF0C0, 0xFF2E97, 0x00F5FF},
+    // ---- egg_2: Chrome Core-Egg
     {"Chrome Core-Egg", Shape::kEgg, kFeatPattern, 0xC8D4E8, 0x00F5FF, 0x101020},
     {"Micro-Bot", Shape::kBot, kFeatAntenna, 0xC8D4E8, 0x00F5FF, 0x00F5FF},
     {"Drone-Pup", Shape::kBot, kFeatFloppyEars | kFeatTail | kFeatVisor, 0x90A0B8, 0xFF2E97, 0x00F5FF},
@@ -101,6 +142,118 @@ inline constexpr SpeciesInfo kSpecies[kSpeciesTotal] = {
     {"Orbit-Sphinx", Shape::kSphere, kFeatWings | kFeatVisor, 0xE0C050, 0x00F5FF, 0x00F5FF},
     {"Giga-Gorilla", Shape::kApe, kFeatVisor | kFeatSpikes, 0x505868, 0xFF7A1C, 0xFF2E97},
     {"Scrap-Can", Shape::kCube, kFeatRust | kFeatAntenna, 0x8A8270, 0xC08050, 0x0D0A1A},
+    {"Bolt-Bug", Shape::kMantis, kFeatAntenna, 0xA8B8D0, 0x00F5FF, 0x00F5FF},
+    {"Valkyrie-Zero", Shape::kKnight, kFeatWings | kFeatVisor | kFeatHorns, 0xF0F8FF, 0xFF2E97, 0x00F5FF},
+    {"Titan-Gorilla", Shape::kApe, kFeatVisor | kFeatSpikes | kFeatBolt, 0x384050, 0xFFD600, 0x00F5FF},
+    {"Owl-Oracle", Shape::kBird, kFeatWings | kFeatBeak | kFeatVisor, 0x7A6040, 0x00F5FF, 0xFFD600},
+    {"Aegis-Paladin", Shape::kKnight, kFeatHorns | kFeatVisor | kFeatWings | kFeatMane, 0x4050A0, 0xFFD23F, 0xFFFFFF},
+    {"Orbit-Colossus", Shape::kSphere, kFeatWings | kFeatVisor | kFeatSpikes, 0xD0A030, 0xFF2E97, 0x00F5FF},
+    {"Mecha-Seraph", Shape::kKnight, kFeatWings | kFeatVisor | kFeatBolt | kFeatHorns, 0xFFFFFF, 0xFFD600, 0xFF2E97},
+    // ---- egg_3: Plasma Ember-Egg
+    {"Plasma Ember-Egg", Shape::kEgg, kFeatPattern, 0xFF7A1C, 0xFFD600, 0x101020},
+    {"Ember-Mote", Shape::kBlob, 0, 0xFF9A50, 0xFFD600, 0x0D0A1A},
+    {"Flare-Pup", Shape::kQuad, kFeatFloppyEars | kFeatTail, 0xFF7A1C, 0xFFD600, 0x0D0A1A},
+    {"Cinder-Bot", Shape::kBot, kFeatAntenna, 0xC05030, 0xFF9F1C, 0xFFD600},
+    {"Soot-Grub", Shape::kWorm, kFeatSpikes, 0x705040, 0xFF5A1C, 0x0D0A1A},
+    {"Blaze-Lynx", Shape::kQuad, kFeatCatEars | kFeatTail | kFeatSpikes, 0xFF5A1C, 0xFFD600, 0x0D0A1A},
+    {"Magma-Ape", Shape::kApe, kFeatSpikes, 0x8A3020, 0xFF9F1C, 0xFFD600},
+    {"Pyro-Tengu", Shape::kBird, kFeatWings | kFeatBeak, 0xD04020, 0xFFD600, 0x0D0A1A},
+    {"Furnace-Can", Shape::kCube, kFeatRust | kFeatAntenna, 0x904830, 0xFF7A1C, 0xFFD600},
+    {"Ash-Viper", Shape::kSerpent, kFeatHorns, 0x504040, 0xFF3B3B, 0xFFD600},
+    {"Kiln-Knight", Shape::kKnight, kFeatHorns | kFeatVisor, 0xA04030, 0xFFD600, 0xFF9F1C},
+    {"Spark-Mantis", Shape::kMantis, kFeatAntenna | kFeatWings, 0xFFB040, 0xFF2E97, 0x0D0A1A},
+    {"Smog-Slime", Shape::kBlob, kFeatDrip, 0x6A6A50, 0xFF7A1C, 0x0D0A1A},
+    {"Ember-Kit", Shape::kQuad, kFeatFoxEars, 0xFFA860, 0xFF3B3B, 0x0D0A1A},
+    {"Inferno-Wolf", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatMane | kFeatBolt, 0xE03010, 0xFFD600, 0xFFD600},
+    {"Phoenix-Drive", Shape::kBird, kFeatWings | kFeatBeak | kFeatMane, 0xFF6A20, 0xFFF0C0, 0x00F5FF},
+    {"Volcano-Golem", Shape::kApe, kFeatSpikes | kFeatRust, 0x602818, 0xFF5A1C, 0xFFD600},
+    {"Solar-Dragoon", Shape::kSerpent, kFeatHorns | kFeatWings | kFeatSpikes, 0xFF8A20, 0xFFD600, 0x00F5FF},
+    {"Pyre-Sovereign", Shape::kKnight, kFeatHorns | kFeatWings | kFeatMane, 0xC02010, 0xFFD600, 0xFFFFFF},
+    {"Nova-Phoenix", Shape::kBird, kFeatWings | kFeatBeak | kFeatMane | kFeatBolt, 0xFFE070, 0xFF3B3B, 0x00F5FF},
+    // ---- egg_4: Tide Circuit-Egg
+    {"Tide Circuit-Egg", Shape::kEgg, kFeatPattern, 0x2A8CFF, 0x00F5FF, 0x101020},
+    {"Drip-Drop", Shape::kBlob, 0, 0x5AB0FF, 0x00F5FF, 0x0D0A1A},
+    {"Bubble-Bot", Shape::kBot, kFeatAntenna, 0x80C8FF, 0xFF2E97, 0x00F5FF},
+    {"Reef-Pup", Shape::kQuad, kFeatFloppyEars | kFeatTail, 0x3A9AD0, 0xFFD600, 0x0D0A1A},
+    {"Kelp-Worm", Shape::kWorm, kFeatAntenna, 0x2AA080, 0x39FF14, 0x0D0A1A},
+    {"Surf-Lynx", Shape::kQuad, kFeatCatEars | kFeatTail, 0x2A70C0, 0x00F5FF, 0xFFD600},
+    {"Coral-Knight", Shape::kKnight, kFeatHorns, 0xFF7A9A, 0x00F5FF, 0x0D0A1A},
+    {"Hydro-Owl", Shape::kBird, kFeatWings | kFeatBeak, 0x3A5A9A, 0x00F5FF, 0xFFD600},
+    {"Eel-Byte", Shape::kSerpent, kFeatBolt, 0x205080, 0xFFD600, 0xFFD600},
+    {"Abyss-Orb", Shape::kSphere, kFeatVisor, 0x1A2A5A, 0x00F5FF, 0x00F5FF},
+    {"Tank-Crab", Shape::kCube, kFeatSpikes, 0xD05040, 0x00F5FF, 0x0D0A1A},
+    {"Mist-Mantis", Shape::kMantis, kFeatWings, 0x90C0E0, 0xFF2E97, 0x0D0A1A},
+    {"Bilge-Slime", Shape::kBlob, kFeatDrip | kFeatRust, 0x507060, 0x00F5FF, 0x0D0A1A},
+    {"Ripple-Kit", Shape::kQuad, kFeatCatEars, 0x70B8F0, 0x00F5FF, 0x0D0A1A},
+    {"Tsunami-Wolf", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatMane, 0x1A60D0, 0xFFFFFF, 0x00F5FF},
+    {"Kraken-Core", Shape::kSphere, kFeatSpikes | kFeatVisor, 0x402A70, 0x00F5FF, 0xFF2E97},
+    {"Leviathan-Mk2", Shape::kSerpent, kFeatHorns | kFeatSpikes, 0x1A4A80, 0x39FF14, 0xFFD600},
+    {"Trident-Paladin", Shape::kKnight, kFeatHorns | kFeatVisor | kFeatWings, 0x2A80E0, 0xFFD600, 0x00F5FF},
+    {"Deep-Sea-Titan", Shape::kApe, kFeatVisor | kFeatSpikes, 0x1A3050, 0x00F5FF, 0x00F5FF},
+    {"Ocean-Seraph", Shape::kBird, kFeatWings | kFeatBeak | kFeatMane | kFeatVisor, 0xA0E8FF, 0xFFD600, 0xFF2E97},
+    // ---- egg_5: Glitch Void-Egg
+    {"Glitch Void-Egg", Shape::kEgg, kFeatPattern, 0x5A3A9A, 0xFF2E97, 0x101020},
+    {"Null-Blip", Shape::kBlob, 0, 0x8A6AD0, 0xFF2E97, 0x0D0A1A},
+    {"Hex-Imp", Shape::kKnight, kFeatHorns, 0x6A4AB0, 0x39FF14, 0xFFD600},
+    {"Static-Bat", Shape::kBird, kFeatWings, 0x4A3A6A, 0xFF2E97, 0xFF3B3B},
+    {"Bug-Crawler", Shape::kMantis, kFeatAntenna, 0x5A7A3A, 0xC060FF, 0x0D0A1A},
+    {"Shade-Cat", Shape::kQuad, kFeatCatEars | kFeatTail | kFeatVisor, 0x2A1A4A, 0xC060FF, 0x39FF14},
+    {"Wraith-Knight", Shape::kKnight, kFeatHorns | kFeatVisor | kFeatSpikes, 0x3A2A5A, 0xFF3B3B, 0xFF3B3B},
+    {"Virus-Viper", Shape::kSerpent, kFeatHorns | kFeatSpikes, 0x6A2A8A, 0x39FF14, 0xFFD600},
+    {"Trojan-Cube", Shape::kCube, kFeatVisor | kFeatAntenna, 0x4A4A5A, 0xFF2E97, 0xFF3B3B},
+    {"Grim-Owl", Shape::kBird, kFeatWings | kFeatBeak | kFeatHorns, 0x2A2A3A, 0xC060FF, 0xFFD600},
+    {"Daemon-Ape", Shape::kApe, kFeatHorns | kFeatSpikes, 0x4A1A3A, 0xFF3B3B, 0xFFD600},
+    {"Phase-Orb", Shape::kSphere, kFeatVisor | kFeatWings, 0x7A4AD0, 0x00F5FF, 0xFF2E97},
+    {"Glitch-Ooze", Shape::kBlob, kFeatDrip | kFeatSpikes, 0x5A4A7A, 0x39FF14, 0x0D0A1A},
+    {"Bit-Wisp", Shape::kSphere, kFeatAntenna, 0xB090FF, 0xFF2E97, 0x0D0A1A},
+    {"Nightmare-Lynx", Shape::kQuad, kFeatCatEars | kFeatTail | kFeatSpikes | kFeatMane, 0x2A0A3A, 0xFF2E97, 0xFF3B3B},
+    {"Rootkit-Lord", Shape::kKnight, kFeatHorns | kFeatVisor | kFeatWings, 0x1A1A2A, 0x39FF14, 0x39FF14},
+    {"Worm-Hydra", Shape::kWorm, kFeatHorns | kFeatSpikes, 0x5A2A6A, 0xFF3B3B, 0xFFD600},
+    {"Blackout-Dragon", Shape::kSerpent, kFeatHorns | kFeatWings | kFeatSpikes, 0x0A0A1A, 0xC060FF, 0xFF3B3B},
+    {"Abyss-Emperor", Shape::kKnight, kFeatHorns | kFeatWings | kFeatMane | kFeatVisor, 0x2A1A3A, 0xFF2E97, 0xFFD600},
+    {"Zero-Day", Shape::kSphere, kFeatWings | kFeatSpikes | kFeatVisor | kFeatBolt, 0x101018, 0xFF3B3B, 0x00F5FF},
+    // ---- egg_6: Solar Prism-Egg
+    {"Solar Prism-Egg", Shape::kEgg, kFeatPattern, 0xFFE070, 0xFFFFFF, 0x101020},
+    {"Sun-Speck", Shape::kBlob, 0, 0xFFE890, 0xFF7A1C, 0x0D0A1A},
+    {"Halo-Bot", Shape::kBot, kFeatAntenna, 0xF0E0A0, 0xFFD600, 0x00F5FF},
+    {"Lumi-Pup", Shape::kQuad, kFeatFloppyEars | kFeatTail, 0xFFF0C0, 0xFF7A1C, 0x0D0A1A},
+    {"Prism-Moth", Shape::kMantis, kFeatWings, 0xE0C0FF, 0xFFD600, 0x0D0A1A},
+    {"Sun-Lion", Shape::kQuad, kFeatCatEars | kFeatTail | kFeatMane, 0xFFC040, 0xFF7A1C, 0x0D0A1A},
+    {"Angel-Knight", Shape::kKnight, kFeatWings | kFeatVisor, 0xFFFFFF, 0xFFD600, 0x00F5FF},
+    {"Dawn-Hawk", Shape::kBird, kFeatWings | kFeatBeak, 0xFFB060, 0xFFFFFF, 0x0D0A1A},
+    {"Mirror-Cube", Shape::kCube, kFeatVisor, 0xD0E0F0, 0xFFD600, 0x00F5FF},
+    {"Star-Orb", Shape::kSphere, kFeatWings, 0xFFF080, 0xFF2E97, 0x0D0A1A},
+    {"Gilded-Ape", Shape::kApe, kFeatVisor, 0xC0A040, 0xFFFFFF, 0x00F5FF},
+    {"Beam-Serpent", Shape::kSerpent, kFeatBolt, 0xFFE0A0, 0x00F5FF, 0x0D0A1A},
+    {"Wax-Blob", Shape::kBlob, kFeatDrip, 0xE0D0A0, 0xFF7A1C, 0x0D0A1A},
+    {"Glim-Kit", Shape::kQuad, kFeatFoxEars, 0xFFF4B0, 0xFFD600, 0x0D0A1A},
+    {"Radiant-Lion", Shape::kQuad, kFeatCatEars | kFeatTail | kFeatMane | kFeatWings, 0xFFD040, 0xFFFFFF, 0x00F5FF},
+    {"Seraph-Guard", Shape::kKnight, kFeatWings | kFeatVisor | kFeatHorns, 0xFFF8E0, 0xFFD600, 0x00F5FF},
+    {"Aurora-Moth", Shape::kMantis, kFeatWings | kFeatAntenna | kFeatBolt, 0xC0A0FF, 0x00F5FF, 0xFFD600},
+    {"Corona-Sphinx", Shape::kSphere, kFeatWings | kFeatVisor | kFeatMane, 0xFFD000, 0xFF7A1C, 0x00F5FF},
+    {"Zenith-Archon", Shape::kKnight, kFeatWings | kFeatVisor | kFeatMane, 0xFFFFFF, 0xFF7A1C, 0xFFD600},
+    {"Prism-Sovereign", Shape::kBird, kFeatWings | kFeatBeak | kFeatMane | kFeatVisor, 0xFFFFFF, 0xFF2E97, 0x00F5FF},
+    // ---- egg_7: Omega Holo-Egg
+    {"Omega Holo-Egg", Shape::kEgg, kFeatPattern, 0xC0FFFF, 0xFF2E97, 0x101020},
+    {"Holo-Bit", Shape::kBlob, 0, 0xA0FFF0, 0xFF2E97, 0x0D0A1A},
+    {"Pixel-Fox", Shape::kQuad, kFeatFoxEars | kFeatTail, 0x60F0E0, 0xFF2E97, 0x0D0A1A},
+    {"Synth-Bot", Shape::kBot, kFeatAntenna | kFeatHeadset, 0xB0B0FF, 0x39FF14, 0x00F5FF},
+    {"Cassette-CRT", Shape::kCrt, kFeatAntenna, 0x8080A0, 0xFF2E97, 0x39FF14},
+    {"Arcade-Knight", Shape::kKnight, kFeatVisor | kFeatSpikes, 0x40D0C0, 0xFF2E97, 0xFFD600},
+    {"Vapor-Cat", Shape::kQuad, kFeatCatEars | kFeatTail | kFeatHeadset, 0xFF90E0, 0x00F5FF, 0x0D0A1A},
+    {"Holo-Tengu", Shape::kBird, kFeatWings | kFeatBeak | kFeatVisor, 0x60A0FF, 0xFF2E97, 0xFFD600},
+    {"Laser-Viper", Shape::kSerpent, kFeatBolt | kFeatHorns, 0x40FF90, 0xFF2E97, 0xFFD600},
+    {"Disco-Orb", Shape::kSphere, kFeatSpikes, 0xE0E0FF, 0xFF2E97, 0x00F5FF},
+    {"Synth-Ape", Shape::kApe, kFeatVisor | kFeatHeadset, 0x6040A0, 0x00F5FF, 0x39FF14},
+    {"Neon-Locust", Shape::kMantis, kFeatAntenna | kFeatWings, 0x39FF14, 0xFF2E97, 0x0D0A1A},
+    {"Lag-Slime", Shape::kBlob, kFeatDrip | kFeatAntenna, 0x80A0C0, 0xFF2E97, 0x0D0A1A},
+    {"Glitch-Kit", Shape::kQuad, kFeatCatEars | kFeatVisor, 0x90F0FF, 0xFF2E97, 0x0D0A1A},
+    {"Chroma-Wolf", Shape::kQuad, kFeatFoxEars | kFeatTail | kFeatMane | kFeatVisor, 0x40C0FF, 0xFF2E97, 0xFFD600},
+    {"Mega-Arcade", Shape::kCube, kFeatVisor | kFeatAntenna | kFeatBolt, 0x3030A0, 0x39FF14, 0xFF2E97},
+    {"Hologram-Hydra", Shape::kSerpent, kFeatHorns | kFeatWings, 0xA0FFFF, 0xC060FF, 0xFF2E97},
+    {"Synthwave-Titan", Shape::kKnight, kFeatHorns | kFeatWings | kFeatVisor, 0xFF2E97, 0x00F5FF, 0xFFD600},
+    {"Vector-Dragon", Shape::kSerpent, kFeatHorns | kFeatWings | kFeatSpikes | kFeatBolt, 0x00F5FF, 0xFF2E97, 0xFFD600},
+    {"Omega-Glitch", Shape::kKnight, kFeatHorns | kFeatWings | kFeatVisor | kFeatBolt | kFeatMane, 0xFFFFFF, 0xFF2E97, 0x00F5FF},
 };
 
 inline const SpeciesInfo& Species(int egg, int local) {
@@ -131,10 +284,111 @@ inline int AdultFor(int teen_local, int teen_cm, uint32_t teen_steps) {
     return kAdultBranch[t][teen_cm <= kGoodCareMaxCm ? 1 : 0][teen_steps >= kActiveSteps ? 1 : 0];
 }
 
+// ---------------------------------------------------------------- Stage I-VI
+// Care score for the branch choices: care mistakes, plus every 3 overfeeds
+// (feeding a full pet) and every 2 sleep disturbances (waking it to play).
+inline int CareScore(int cm, int overfeeds, int disturb) { return cm + overfeeds / 3 + disturb / 2; }
+
+// Battle record -> chance that a due evolution from Stage IV up happens:
+// win ratio >= 80 % guaranteed, 60-79 % 50 %, 40-59 % 25 %, < 40 % none.
+inline int WinRatioPercent(uint32_t wins, uint32_t battles) {
+    return battles == 0 ? 0 : static_cast<int>(wins * 100u / battles);
+}
+inline int WinChancePercent(uint32_t wins, uint32_t battles) {
+    const int r = WinRatioPercent(wins, battles);
+    return battles == 0 ? 0 : r >= 80 ? 100 : r >= 60 ? 50 : r >= 40 ? 25 : 0;
+}
+constexpr uint16_t kBattlesForPerfect = 10;   // IV -> V: battles fought in Stage IV
+constexpr uint16_t kBattlesForUltimate = 15;  // V -> VI
+constexpr uint16_t kBattlesForSuper = 20;     // VI -> Super (+ a Mega Masters trophy)
+constexpr uint32_t kEvoRetryMinutes = 12 * 60;  // after a failed evolution roll
+constexpr int kActiveTrainings = 12;          // "trained" for the IV branch
+constexpr int kEliteTrainings = 20;           // "trained" for the V branch
+constexpr int kMaxEffort = 4;                 // effort hearts
+
+inline int PerfectFor(int score, int trainings) {
+    const bool good = score <= 2, trained = trainings >= kActiveTrainings;
+    return kPerfectFirst + (good && trained ? 0 : (good || trained) ? 1 : 2);
+}
+inline int UltimateFor(int score, int trainings) {
+    return score <= 2 && trainings >= kEliteTrainings ? kUltimateFirst : kUltimateFirst + 1;
+}
+
+// Slots of one stage inside a line.
+inline void StageSlots(Stage s, int& first, int& count) {
+    switch (s) {
+        case Stage::kEgg: first = 0; count = 1; return;
+        case Stage::kBaby: first = 1; count = 1; return;
+        case Stage::kBaby2: first = kSlotBaby2; count = 1; return;
+        case Stage::kTeen: first = kTeenFirst; count = 3; return;
+        case Stage::kAdult: first = kAdultFirst; count = kAdults; return;
+        case Stage::kPerfect: first = kPerfectFirst; count = 3; return;
+        case Stage::kUltimate: first = kUltimateFirst; count = 2; return;
+        default: first = kSlotSuper; count = 1; return;
+    }
+}
+
+// Battle attributes: Vaccine beats Virus, Virus beats Data, Data beats Vaccine.
+// Stages I-II are Free (no advantage either way).
+enum class Attr : uint8_t { kVaccine = 0, kData, kVirus, kFree };
+inline Attr AttrOf(int egg, int local) {
+    const Stage s = StageOf(local);
+    return s == Stage::kEgg || IsBabyStage(s) ? Attr::kFree : static_cast<Attr>((egg * 5 + local) % 3);
+}
+inline const char* AttrName(Attr a) {
+    static constexpr const char* kNames[4] = {"Vaccine", "Data", "Virus", "Free"};
+    return kNames[static_cast<int>(a)];
+}
+// +1 when `a` has the advantage over `b`, -1 when `b` has it, else 0.
+inline int Advantage(Attr a, Attr b) {
+    if (a == Attr::kFree || b == Attr::kFree || a == b) return 0;
+    const bool a_wins = (a == Attr::kVaccine && b == Attr::kVirus) || (a == Attr::kVirus && b == Attr::kData) ||
+                        (a == Attr::kData && b == Attr::kVaccine);
+    return a_wins ? 1 : -1;
+}
+
+// Colosseum cups: escalating rounds; a loss ends the run.
+struct CupInfo {
+    const char* name;
+    Stage min_stage;
+    uint8_t rounds;
+    Stage foes[4];
+    uint16_t credits;
+    int8_t wear;   // wearable unlocked on the first win, -1 none
+    int8_t wear2;
+    int8_t bg;     // room unlocked on the first win, -1 none
+};
+constexpr int kCups = 4;
+constexpr int kMaxCupRounds = 4;
+inline constexpr CupInfo kCupTable[kCups] = {
+    {"Rookie Cup", Stage::kTeen, 3, {Stage::kTeen, Stage::kTeen, Stage::kAdult, Stage::kAdult}, 150, 21, -1, -1},
+    {"Champion Cup", Stage::kAdult, 3, {Stage::kAdult, Stage::kAdult, Stage::kPerfect, Stage::kPerfect}, 300, -1, -1, 7},
+    {"Ultimate Cup", Stage::kPerfect, 4, {Stage::kAdult, Stage::kPerfect, Stage::kPerfect, Stage::kUltimate}, 500, 20, -1, -1},
+    {"Mega Masters", Stage::kUltimate, 4, {Stage::kPerfect, Stage::kUltimate, Stage::kUltimate, Stage::kSuper}, 1000, 8, -1, 9},
+};
+constexpr int kCupMegaMasters = 3;
+
 // Stage lengths in simulated minutes.
 constexpr uint32_t kEggMinutes = 3;
 constexpr uint32_t kBabyMinutes = 60;
+constexpr uint32_t kBaby2Minutes = 6 * 60;
 constexpr uint32_t kTeenMinutes = 24 * 60;
+constexpr uint32_t kAdultMinutes = 36 * 60;
+constexpr uint32_t kPerfectMinutes = 48 * 60;
+constexpr uint32_t kUltimateMinutes = 72 * 60;
+// Minutes a stage lasts before the next evolution check (0 = final stage).
+inline uint32_t StageMinutes(Stage s) {
+    switch (s) {
+        case Stage::kEgg: return kEggMinutes;
+        case Stage::kBaby: return kBabyMinutes;
+        case Stage::kBaby2: return kBaby2Minutes;
+        case Stage::kTeen: return kTeenMinutes;
+        case Stage::kAdult: return kAdultMinutes;
+        case Stage::kPerfect: return kPerfectMinutes;
+        case Stage::kUltimate: return kUltimateMinutes;
+        default: return 0;
+    }
+}
 
 // ---------------------------------------------------------------- food
 // No pork or alcohol anywhere on the menu.
@@ -179,13 +433,18 @@ struct Favorite {
     int8_t meal;
     int8_t snack;
 };
-inline constexpr Favorite kFavorites[kSpeciesTotal] = {
+inline constexpr Favorite kLegacyFavorites[kEggTypes > 1 ? 2 * kLegacyLocals : 0] = {
     // Neon Bio-Egg line
     {-1, -1}, {1, 4}, {4, 2}, {2, 5}, {8, 3}, {3, 6}, {5, 7}, {6, 8}, {9, 2}, {7, 9}, {6, 1}, {8, 0}, {0, 3},
     // Chrome Core-Egg line
     {-1, -1}, {0, 8}, {2, 7}, {1, 5}, {4, 0}, {9, 9}, {3, 3}, {9, 1}, {5, 6}, {8, 0}, {7, 4}, {6, 5}, {0, 2},
 };
-inline const Favorite& FavoriteOf(int egg, int local) { return kFavorites[egg * kLocalSpecies + local]; }
+// Legacy characters keep their hand-picked favourites; the rest use a fixed formula.
+inline Favorite FavoriteOf(int egg, int local) {
+    if (local <= 0) return {-1, -1};
+    if (egg < 2 && local < kLegacyLocals) return kLegacyFavorites[egg * kLegacyLocals + local];
+    return {static_cast<int8_t>((egg * 7 + local * 3) % 10), static_cast<int8_t>((egg * 3 + local * 7 + 1) % 10)};
+}
 
 // ---------------------------------------------------------------- wearables
 enum class WearKind : uint8_t {
