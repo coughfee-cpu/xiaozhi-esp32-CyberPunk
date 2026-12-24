@@ -118,6 +118,13 @@ void TamaCache::Load() {
             bytes += static_cast<size_t>(tama::art::kFoodSize) * tama::art::kFoodSize * 2;
         }
     }
+    for (int i = 0; i < tama::kShots; i++) {
+        snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/fx/shot_%02d.bin", i);
+        if ((shots_[i] = LoadOne(path, tama::kShotSize, tama::kShotSize)) != nullptr) {
+            files++;
+            bytes += static_cast<size_t>(tama::kShotSize) * tama::kShotSize * 2;
+        }
+    }
     ready_.store(true, std::memory_order_release);
     preloaded_.store(true, std::memory_order_release);
     LoadSprites();  // anything the page asked for before the card was mounted
@@ -180,6 +187,19 @@ const uint16_t* TamaCache::sprite(int slot, int species_index, int frame) const 
     return sprites_[slot] + static_cast<size_t>(frame) * tama::art::kSprite * tama::art::kSprite;
 }
 
+const uint16_t* TamaCache::shot(int slot, int species_index) const {
+    if (species_index < 0 || species_index >= tama::kSpeciesTotal) {
+        return nullptr;
+    }
+    if (slot >= 0 && slot < kSpriteSlots && sprite_have_[slot].load(std::memory_order_acquire) == species_index &&
+        sprite_shot_ok_[slot]) {
+        return sprite_shot_[slot];
+    }
+    return ready() ? shots_[tama::ShotFor(species_index / tama::kLocalSpecies,
+                                          species_index % tama::kLocalSpecies)]
+                   : nullptr;
+}
+
 void TamaCache::KickSpriteTask() {
     bool expected = false;
     if (!sprite_task_.compare_exchange_strong(expected, true)) {
@@ -217,6 +237,7 @@ void TamaCache::LoadSprites() {
         while (want != sprite_have_[slot].load()) {
             sprite_have_[slot].store(-2, std::memory_order_release);  // readers fall back while we write
             uint16_t mask = 0;
+            bool shot_ok = false;
             if (want >= 0) {
                 if (sprites_[slot] == nullptr) {
                     sprites_[slot] = Alloc(kSpr * kSpriteFrames);
@@ -230,11 +251,19 @@ void TamaCache::LoadSprites() {
                         break;  // no idle_0: no frame set for this species
                     }
                 }
-                if (mask != 0) {
-                    ESP_LOGI(TAG, "Sprites %s: %d frames", id, __builtin_popcount(mask));
+                // Its own projectile, with or without a frame set.
+                if (sprite_shot_[slot] == nullptr) {
+                    sprite_shot_[slot] = Alloc(static_cast<size_t>(tama::kShotSize) * tama::kShotSize);
+                }
+                snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/shot.bin", id);
+                shot_ok = sprite_shot_[slot] != nullptr &&
+                          LoadBin(path, sprite_shot_[slot], nullptr, tama::kShotSize, tama::kShotSize);
+                if (mask != 0 || shot_ok) {
+                    ESP_LOGI(TAG, "Sprites %s: %d frames%s", id, __builtin_popcount(mask), shot_ok ? " + shot" : "");
                 }
             }
             sprite_mask_[slot] = mask;
+            sprite_shot_ok_[slot] = shot_ok;
             sprite_have_[slot].store(want, std::memory_order_release);
             want = sprite_want_[slot].load();
         }

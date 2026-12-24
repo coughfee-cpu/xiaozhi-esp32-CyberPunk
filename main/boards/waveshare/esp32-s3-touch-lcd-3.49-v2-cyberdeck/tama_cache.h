@@ -48,6 +48,10 @@ public:
     // Any task. The newest request per slot wins; -1 clears the slot.
     void RequestSprites(int slot, int species_index);
     const uint16_t* sprite(int slot, int species_index, int frame) const;
+    // 16 x 16 battle projectile of `species_index` firing from `slot`: the
+    // species folder's shot.bin when that slot holds it, else
+    // /sdcard/tama_sprites/fx/shot_<ShotFor>.bin, else nullptr (built-in shot).
+    const uint16_t* shot(int slot, int species_index) const;
 
     // "TMA1" w h + RGB565 LE (see tama_art.h). Reads `w` x `h` into `dst`, or
     // splits a 2w x h sheet into dst / dst2 when dst2 is given.
@@ -66,6 +70,7 @@ private:
     uint16_t* wear_[tama::kWearables] = {};
     uint16_t* bg_[tama::kBackgrounds] = {};
     uint16_t* food_[tama::kFoodIcons] = {};
+    uint16_t* shots_[tama::kShots] = {};  // fx/shot_NN.bin
 
     std::atomic<bool> preloaded_{false};      // SD card mounted + preload done
     std::atomic<bool> sprite_task_{false};    // the sprite task is running
@@ -73,6 +78,8 @@ private:
     std::atomic<int> sprite_have_[kSpriteSlots] = {-1, -1};  // -2 while loading
     uint16_t* sprites_[kSpriteSlots] = {};                    // kSpriteFrames x 32 x 32 each
     uint16_t sprite_mask_[kSpriteSlots] = {};                 // frames present
+    uint16_t* sprite_shot_[kSpriteSlots] = {};                // <species>/shot.bin, 16 x 16
+    bool sprite_shot_ok_[kSpriteSlots] = {};
 };
 
 #endif  // CYBERDECK_TAMA_CACHE_H

@@ -348,6 +348,23 @@ ES7210 reference channel. The Cyberdeck differences are:
   32 × 32 and writes one folder per mapped row (`ROW SPECIES_ID` lines, e.g.
   `0 egg3_01`; `--face left` for sheets that face left). Only convert art you
   have the rights to use.
+- **Battle projectiles (optional):** `/sdcard/tama_sprites/fx/shot_00.bin` ..
+  `shot_43.bin` (16 × 16 TMA1, loaded into PSRAM with the other SD art).
+  Stage I-II pets always blow `shot_00` (the bubble); Stage III and later use
+  `shot_<(egg × 5 + slot) mod 43 + 1>`, where egg is 0-6 and slot is the `NN` of
+  the species id. A species folder can hold its own
+  `/sdcard/tama_sprites/egg<E>_<NN>/shot.bin`, which wins. The shot flies in an
+  arc from the attacker's attack pose to the defender, drawn 2× (mirrored when
+  the foe fires). Dark pixels take the attacker's accent colour, so monochrome
+  icons show up on the dark arenas. A CRITICAL is drawn 3× and flickers white /
+  hot pink. A missing file uses the built-in glowing orb. Make the set from your
+  own icon sheet with
+  `python3 tools/convert_tama_fx.py attacks.png --out <card> [--preview fx.png]`:
+  it finds the light tiles (e.g. 11 × 4 on light gray with white gaps), keys out
+  the tile colour and white, detects the icons' own pixel grid (an 8 × 8 icon
+  becomes exact 2 × 2 blocks) and writes `shot_00..` row by row.
+  `--single N --to <card>/tama_sprites/egg3_14/shot.bin` writes one species'
+  shot; `--show-grid` prints what it found.
 - **Voice / MCP:**
   - `self.tama.get_status`: species, stage, generation, hunger, happiness, poop,
     sickness, credits, care mistakes, alert and reasons, day care, wearable, room,

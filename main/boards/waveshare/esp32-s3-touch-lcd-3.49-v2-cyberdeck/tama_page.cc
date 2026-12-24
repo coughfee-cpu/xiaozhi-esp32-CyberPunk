@@ -120,6 +120,20 @@ void Whiten(uint16_t* dst, const uint16_t* src, int n) {
     }
 }
 
+// Projectile tint: dark pixels (luma < ~38 %) take `ink`; `whole` paints every
+// opaque pixel (a CRITICAL's white flash). Colour icons keep their light parts.
+void TintShot(uint16_t* dst, const uint16_t* src, uint16_t ink, bool whole) {
+    for (int i = 0; i < tama::kShotSize * tama::kShotSize; i++) {
+        const uint16_t c = src[i];
+        if (c == art::kKey) {
+            dst[i] = art::kKey;
+            continue;
+        }
+        const int r = (c >> 11) << 3, g = ((c >> 5) & 63) << 2, b = (c & 31) << 3;
+        dst[i] = whole || (r * 299 + g * 587 + b * 114) < 96 * 1000 ? ink : c;
+    }
+}
+
 }  // namespace
 
 bool TamaPage::AlertActive() { return TamaGame::GetInstance().EngineCopy().alert(); }
@@ -1757,8 +1771,22 @@ void TamaPage::RenderBattle() {
         const int y = kPetY + 30 - static_cast<int>(10.0f * std::sin(3.14159f * bt_ / kShotTicks));
         const bool crit = mine && ex_.zone == battle::Zone::kCritical;
         const SpeciesInfo& sp = mine ? Species(st_.egg, st_.local) : kSpecies[std::max(0, bfoe_)];
-        FillCircle(frame_, x, y, crit ? 6 : 4, C565(crit ? 0xFF2E97 : sp.accent));
-        FillCircle(frame_, x, y, crit ? 3 : 2, 0xFFFF);
+        const int who = mine ? st_.egg * kLocalSpecies + st_.local : bfoe_;
+        const uint16_t* shot = TamaCache::GetInstance().shot(mine ? 0 : 1, who);
+        if (shot != nullptr) {
+            // SD projectile (16 x 16, drawn 2x, 3x on a CRITICAL): dark ink takes
+            // the attacker's accent so monochrome icons show on the dark arena;
+            // a CRITICAL flickers white / hot pink. Mirrored when the foe fires.
+            const uint16_t ink = crit ? ((bt_ & 1) ? 0xFFFF : C565(0xFF2E97)) : C565(sp.accent);
+            TintShot(shot_buf_, shot, ink, crit && (bt_ & 1));
+            const int scale = crit ? 3 : 2;
+            const int half = tama::kShotSize * scale / 2;
+            art::Blit(frame_, kHabW, kHabH, shot_buf_, tama::kShotSize, tama::kShotSize, x - half, y - half, scale,
+                      !mine);
+        } else {
+            FillCircle(frame_, x, y, crit ? 6 : 4, C565(crit ? 0xFF2E97 : sp.accent));
+            FillCircle(frame_, x, y, crit ? 3 : 2, 0xFFFF);
+        }
     }
 
     // Floating damage number.

@@ -347,6 +347,17 @@ inline int Advantage(Attr a, Attr b) {
     return a_wins ? 1 : -1;
 }
 
+// Battle projectiles: optional SD frames /sdcard/tama_sprites/fx/shot_00..43.bin
+// (16 x 16, tools/convert_tama_fx.py). Stage I-II always blow shot 0 (the
+// bubble); Stage III+ get one of shots 1..43 from the species slot. A species
+// folder's own shot.bin overrides this (TamaCache::shot).
+constexpr int kShots = 44;
+constexpr int kShotSize = 16;
+inline int ShotFor(int egg, int local) {
+    if (!AtLeast(StageOf(local), Stage::kTeen)) return 0;
+    return (egg * 5 + local) % (kShots - 1) + 1;
+}
+
 // Colosseum cups: escalating rounds; a loss ends the run.
 struct CupInfo {
     const char* name;
