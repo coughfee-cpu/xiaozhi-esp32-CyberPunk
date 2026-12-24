@@ -120,7 +120,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - The music player holds while the device isn't idle, so ending the session is what
       starts the music.
 15. **TAMA pet architecture** (`tama_*`):
-    - `tama_engine.*` + `tama_data.h` + `tama_art.*` + `tama_battle.*` + `tama_voice.*` (voice
+    - `tama_engine.*` + `tama_data.h` + `tama_art.*` + `tama_battle.*` + `tama_evo_rules.*` +
+      `tama_voice.*` (voice
       name matching for meals, snacks, wearables, rooms, places, NPCs, eggs, cups) are pure C++
       (no ESP-IDF / LVGL) and are host-tested by `scripts/tests/test_cyberdeck_tama.py`. Keep
       them that way.
@@ -468,6 +469,17 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       flicker); the foe's shot is mirrored. `tools/convert_tama_fx.py` (tile-colour grid
       detection, native icon grid, exact integer upscale) makes the set from the user's own
       sheet. No icon sheet is committed.
+    - **SD evolution rules** (PR #30): optional `/sdcard/tama_sprites/evo_rules.txt`, CSV
+      `egg(1-7),from_local,to_local,min_cm,max_cm,min_train,max_train,min_overfeed,max_overfeed,
+      min_disturb,max_disturb,min_battles` (-1 = no limit; `#` comments). `tama_evo_rules.*`
+      (pure, host-tested) parses it; `TamaCache::LoadEvoRules()` reads it once in the preload
+      and `TamaGame::LoadEvoRules()` publishes an immutable `EvoRules` table (never freed:
+      `EngineCopy()` copies keep the pointer). `Engine::matched_rule()` = first rule for
+      (egg, local) whose per-stage `stage_cm` / `trainings` / `overfeeds` / `disturb` limits hold
+      and `stage_battles >= (min_battles >= 0 ? min_battles : DefaultBattles(stage))`. A match
+      picks `NextLocal` and replaces the battle gate (VI still needs the Mega Masters trophy;
+      the win-ratio roll is unchanged); no match = the built-in `TeenFor` / `AdultFor` /
+      `PerfectFor` / `UltimateFor`. `to_local` must be a later stage (no loops). No save change.
     - **Voice:** `self.tama.train` (`fight`), `self.tama.battle_wild`, `self.tama.colosseum`
       (`cup`), registered in `RegisterTamaBattleTools` (noinline). `select_egg` takes
       `egg_1`..`egg_7` or a name word. `get_status` adds `species_id`, `stage_number`,
@@ -574,6 +586,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 - **TAMA battle projectiles (PR #29):** optional SD shot icons (`fx/shot_00..43`, per-species
   `shot.bin`), stage-aware choice, accent tint, mirrored foe shots, CRITICAL flash,
   `tools/convert_tama_fx.py` (§0.2 rule 22). On-device check pending.
+- **TAMA SD evolution rules (PR #30):** optional `/sdcard/tama_sprites/evo_rules.txt` per-egg
+  branch rules on separate per-stage counters (cm, trainings, overfeeds, disturbances,
+  battles), first match wins, `min_battles` overrides the stage requirement, built-in
+  branches as the fallback (§0.2 rule 22). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps

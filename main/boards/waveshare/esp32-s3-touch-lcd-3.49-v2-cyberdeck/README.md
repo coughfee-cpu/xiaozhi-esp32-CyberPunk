@@ -193,6 +193,34 @@ ES7210 reference channel. The Cyberdeck differences are:
   minutes left and what the evolution is waiting for. The first 13 slots of
   `egg1` / `egg2` are the original 26 characters, unchanged (old saves keep
   their pet; an old baby continues into Stage II, an old adult into Stage V).
+- **Custom evolution rules (optional):** put `/sdcard/tama_sprites/evo_rules.txt`
+  on the card to define your own branches per egg line. It's read once at boot
+  with the SD art. One rule per line, CSV, `#` comments and blank lines ignored:
+
+  ```
+  # egg,from_local,to_local,min_cm,max_cm,min_train,max_train,min_overfeed,max_overfeed,min_disturb,max_disturb,min_battles
+  3,13,4,-1,-1,-1,-1,3,-1,-1,-1,-1     # egg3 Stage II overfed 3+ times -> slot 04
+  3,13,3,-1,-1,-1,-1,-1,-1,2,-1,-1     # woken 2+ times -> slot 03
+  3,13,2,-1,1,-1,-1,-1,-1,-1,-1,-1     # at most 1 care mistake -> slot 02
+  3,5,16,-1,-1,20,-1,-1,-1,-1,-1,-1    # Stage IV with 20+ trainings -> slot 16
+  3,5,14,-1,-1,-1,9,-1,-1,-1,-1,5      # 0-9 trainings, only 5 battles needed -> slot 14
+  ```
+
+  - `egg` is 1-7 and the locals are the `NN` slots of the species ids below.
+    `-1` means no limit. Every count is for the current stage only: care
+    mistakes, trainings, overfeeds, sleep disturbances and battles are checked
+    separately, not added into the care score.
+  - When the stage ends, the first rule in file order that matches the pet's egg
+    and slot, and whose limits all hold, picks the next form.
+  - `min_battles` replaces the stage's battle requirement (10 / 15 / 20 from
+    Stage IV, none below); `-1` keeps it. The win-ratio roll and the Mega
+    Masters trophy for Super Ultimate still apply.
+  - If the file is missing or no rule matches, the built-in branches decide.
+  - `to_local` must be a later stage than `from_local`. Lines that break the
+    format are skipped, and the serial log shows how many and the first line
+    number.
+  - `self.tama.get_status` shows `custom_rules` (rules loaded) and
+    `custom_rule_next` (the form a matching rule would give now).
 - **Species ids** (`egg<E>_<NN>`, used by `get_status.species_id` and the
   `/sdcard/tama_sprites/` folders):
 

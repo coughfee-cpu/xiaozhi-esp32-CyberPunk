@@ -9,6 +9,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include "tama_game.h"
+
 #ifndef TAMA_SD_ROOT
 #define TAMA_SD_ROOT "/sdcard/tama"  // overridable for host tests
 #endif
@@ -125,6 +127,7 @@ void TamaCache::Load() {
             bytes += static_cast<size_t>(tama::kShotSize) * tama::kShotSize * 2;
         }
     }
+    LoadEvoRules();
     ready_.store(true, std::memory_order_release);
     preloaded_.store(true, std::memory_order_release);
     LoadSprites();  // anything the page asked for before the card was mounted
@@ -150,6 +153,30 @@ const uint16_t* TamaCache::background(int index) const {
 
 const uint16_t* TamaCache::food(int icon) const {
     return ready() && icon >= 0 && icon < tama::kFoodIcons ? food_[icon] : nullptr;
+}
+
+// Optional evolution rules (see tama_evo_rules.h), read once with the preload.
+void TamaCache::LoadEvoRules() {
+    constexpr long kMaxBytes = 64 * 1024;
+    FILE* f = fopen(TAMA_SPRITE_ROOT "/evo_rules.txt", "rb");
+    if (f == nullptr) {
+        return;  // built-in evolution branches
+    }
+    fseek(f, 0, SEEK_END);
+    const long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size <= 0 || size > kMaxBytes) {
+        ESP_LOGW(TAG, "evo_rules.txt: %ld bytes, ignored (1..%ld)", size, kMaxBytes);
+        fclose(f);
+        return;
+    }
+    char* text = static_cast<char*>(heap_caps_malloc(static_cast<size_t>(size), MALLOC_CAP_SPIRAM));
+    const size_t got = text != nullptr ? fread(text, 1, static_cast<size_t>(size), f) : 0;
+    fclose(f);
+    if (got > 0) {
+        TamaGame::GetInstance().LoadEvoRules(text, got);
+    }
+    heap_caps_free(text);
 }
 
 // ============================================================== frame sets

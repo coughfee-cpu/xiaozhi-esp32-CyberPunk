@@ -471,8 +471,32 @@ void Engine::Daycare() {
     }
 }
 
+EvoStats Engine::stage_stats() const {
+    return EvoStats{s_.stage_cm, s_.trainings, s_.overfeeds, s_.disturb, s_.stage_battles};
+}
+
+int Engine::DefaultBattles(Stage st) {
+    switch (st) {
+        case Stage::kAdult: return kBattlesForPerfect;
+        case Stage::kPerfect: return kBattlesForUltimate;
+        case Stage::kUltimate: return kBattlesForSuper;
+        default: return 0;
+    }
+}
+
+const EvoRule* Engine::matched_rule() const {
+    if (rules_ == nullptr || s_.choosing_egg || stage() == Stage::kSuper) {
+        return nullptr;
+    }
+    return rules_->Find(s_.egg, s_.local, stage_stats(), DefaultBattles(stage()));
+}
+
 // The species this pet becomes at the end of its stage (same local at the end).
+// An SD rule that matches wins; otherwise the built-in branches by care score.
 int Engine::NextLocal() const {
+    if (const EvoRule* r = matched_rule()) {
+        return r->to_local;
+    }
     const int score = CareScore(s_.stage_cm, s_.overfeeds, s_.disturb);
     switch (stage()) {
         case Stage::kEgg: return 1;
@@ -492,6 +516,12 @@ int Engine::NextLocal() const {
 const char* Engine::evolution_gate() const {
     if (s_.choosing_egg) {
         return "";
+    }
+    if (matched_rule() != nullptr) {
+        // A rule's own min_battles (or the default) is already met; Super
+        // Ultimate still needs the trophy.
+        return stage() == Stage::kUltimate && s_.trophies[kCupMegaMasters] == 0 ? "needs a Mega Masters trophy"
+                                                                                  : "";
     }
     switch (stage()) {
         case Stage::kAdult:

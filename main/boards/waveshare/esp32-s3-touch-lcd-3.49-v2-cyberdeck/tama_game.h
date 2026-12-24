@@ -45,6 +45,9 @@ public:
     tama::PetState Snapshot() const;
     // Copy of the engine for read-only queries (alert(), species(), ...).
     tama::Engine EngineCopy() const;
+    // evo_rules.txt from the SD card (TamaCache's loader task, once). The table
+    // is built off the lock and published once: copies may keep pointing at it.
+    tama::EvoParseReport LoadEvoRules(const char* text, size_t len);
 
     // Last message shown to the player; `seq` changes whenever it does.
     struct Event {
@@ -102,6 +105,7 @@ private:
 
     mutable std::mutex mutex_;
     tama::Engine engine_;
+    const tama::EvoRules* evo_rules_ = nullptr;  // never freed once published
     bool loaded_ = false;
     bool dirty_ = false;
     bool save_now_ = false;

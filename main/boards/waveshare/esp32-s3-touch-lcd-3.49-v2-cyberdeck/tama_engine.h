@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "tama_data.h"
+#include "tama_evo_rules.h"
 
 // [ TAMA ] virtual-pet simulation. Pure logic (no ESP-IDF / LVGL / clock), so it
 // can be unit-tested on the host:
@@ -242,6 +243,16 @@ public:
     // Why a due evolution from Stage IV up is held back (empty: nothing).
     const char* evolution_gate() const;
 
+    // Optional SD evolution rules (evo_rules.txt). The table must stay alive and
+    // unchanged while any engine (or copy) points to it; nullptr = built-in only.
+    void SetEvoRules(const EvoRules* rules) { rules_ = rules; }
+    const EvoRules* evo_rules() const { return rules_; }
+    // The rule deciding this stage's evolution right now, nullptr = built-in.
+    const EvoRule* matched_rule() const;
+    EvoStats stage_stats() const;
+    // Battles this stage needs without a rule (10 / 15 / 20 from Stage IV).
+    static int DefaultBattles(Stage st);
+
     // Tap on the pet. `grant`: the caller's petting cooldown has passed, so
     // happiness goes up by one; otherwise it's just affection (no stat change,
     // but still ok + hop so the habitat reacts).
@@ -283,6 +294,7 @@ private:
     void UpdateSleep(int minute_of_day);
 
     PetState s_ = {};
+    const EvoRules* rules_ = nullptr;
     Result event_ = {};
     bool has_event_ = false;
 };
