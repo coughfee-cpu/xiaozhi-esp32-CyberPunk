@@ -18,7 +18,7 @@ by `--from-png` (needs Pillow).
 
 Species names, shapes, features and colours are read from tama_data.h, and the
 food icons from the op table in tama_art.cc, so the sheets always match the
-firmware's 24 characters + 2 eggs and its 20-item menu. The chibi pet drawing
+firmware's 133 characters + 7 eggs and its 20-item menu. The chibi pet drawing
 code is a line-by-line port of tama_art.cc.
 
 Usage:
@@ -158,6 +158,9 @@ def write_bin(path, w, h, pixels):
 
 # ------------------------------------------------------------------ species table
 
+EGGS = 7     # tama_data.h kEggTypes
+LOCALS = 20  # tama_data.h kLocalSpecies
+
 FEATURES = ["CatEars", "FoxEars", "Horns", "Antenna", "Wings", "Tail", "Visor", "Spikes", "Mane", "Beak",
             "Bolt", "Drip", "Rust", "Pattern"]
 
@@ -173,8 +176,8 @@ def load_species(path):
         feats = set(re.findall(r"kFeat(\w+)", m.group(3)))
         out.append(dict(name=m.group(1), shape=m.group(2), feats=feats, body=int(m.group(4), 16),
                         accent=int(m.group(5), 16), eye=int(m.group(6), 16)))
-    if len(out) != 26:
-        sys.exit("expected 26 species in %s, found %d" % (path, len(out)))
+    if len(out) != EGGS * LOCALS:
+        sys.exit("expected %d species in %s, found %d" % (EGGS * LOCALS, path, len(out)))
     return out
 
 
@@ -911,7 +914,8 @@ def preview(path, pets, wears, bgs, foods, wear_base):
     except ImportError:
         print("(no Pillow: skipping --preview)")
         return
-    sheet = Image.new("RGB", (820, 1040), (5, 6, 15))
+    off = 340  # 140 pets take 12 rows of 36 px
+    sheet = Image.new("RGB", (820, 1040 + off), (5, 6, 15))
 
     def paste(canvas, x0, y0, s):
         for y in range(canvas.h):
@@ -926,13 +930,13 @@ def preview(path, pets, wears, bgs, foods, wear_base):
         paste(a, 4 + (n % 12) * 68, 4 + (n // 12) * 36, 1)
         paste(b, 38 + (n % 12) * 68, 4 + (n // 12) * 36, 1)
     for n, w in enumerate(wears):  # each wearable on a sample chibi
-        x0, y0 = 4 + (n % 15) * 54, 120 + (n // 15) * 54
+        x0, y0 = 4 + (n % 15) * 54, 120 + off + (n // 15) * 54
         paste(wear_base, x0, y0, 1)
         paste(w, x0, y0, 1)
     for n, bg in enumerate(bgs):
-        paste(bg, (n % 2) * 410, 240 + (n // 2) * 120, 1)
+        paste(bg, (n % 2) * 410, 240 + off + (n // 2) * 120, 1)
     for n, fd in enumerate(foods):
-        paste(fd, 4 + (n % 10) * 50, 850 + (n // 10) * 46, 2)
+        paste(fd, 4 + (n % 10) * 50, 850 + off + (n // 10) * 46, 2)
     sheet.save(path)
     print("preview:", path)
 
@@ -959,7 +963,7 @@ def main():
     root = os.path.join(args.out, "tama")
     pets = []
     for idx, sp in enumerate(species):
-        egg, local = divmod(idx, 13)
+        egg, local = divmod(idx, LOCALS)
         f0, f1 = draw_pet(sp, egg, 0), draw_pet(sp, egg, 1)
         pets.append((f0, f1))
         a, b = f0.to_rgb565(), f1.to_rgb565()
@@ -987,7 +991,7 @@ def main():
           (len(pets), len(wears), len(bgs), len(foods), root))
     if args.preview:
         # Wearables are drawn around WEAR_ANCHOR, the standard chibi head: preview them on Micro-Bot.
-        preview(args.preview, pets, wears, bgs, foods, pets[14][0])
+        preview(args.preview, pets, wears, bgs, foods, pets[LOCALS + 1][0])
 
 
 if __name__ == "__main__":

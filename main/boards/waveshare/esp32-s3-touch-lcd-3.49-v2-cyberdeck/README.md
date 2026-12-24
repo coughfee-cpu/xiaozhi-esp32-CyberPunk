@@ -92,7 +92,8 @@ ES7210 reference channel. The Cyberdeck differences are:
     - `self.cyberdeck.set_mood` (HAPPY, SHY, SURPRISED, BORED, SLEEPY, ANGRY, SAD,
       DISAPPOINTED, CURIOUS, DIZZY)
     - `self.cyberdeck.get_status`
-    - `self.tama.get_status` / `care` / `select_egg` / `shop_equip` (see the TAMA section)
+    - `self.tama.get_status` / `care` / `select_egg` / `shop_equip` / `train` /
+      `battle_wild` / `colosseum` (see the TAMA section)
     - `self.audio.*`: online radio, podcasts, music API and DJ mode (see "Online audio")
     - `self.music.list_tracks`: up to 30 tracks with their number, title and artist
     - `self.music.play`: `query` (title / artist text) or `index` (1-based). It opens the
@@ -164,21 +165,60 @@ ES7210 reference channel. The Cyberdeck differences are:
 ## Virtual pet (`[ TAMA ]`)
 
 - **Layout:** a 400 × 116 habitat (room, roaming pet with its wearable, poop,
-  sick / heart icons, a blinking `!` alert, credits), an 8-button icon bar
-  `STAT FEED WC ! EXPL ITEM LOVE CARE` (48 × 44 touch targets) and a 232 px
-  panel for the selected screen. The habitat animates at 8 FPS, only while the
-  tab is visible and the screen is on.
-- **Eggs and evolution:** pick **Neon Bio-Egg** or **Chrome Core-Egg** (on a new
-  save or after mating). Egg (3 min) → baby (1 h) → one of 3 teens (24 h,
-  chosen by care mistakes as a baby: 0 / 1-2 / 3+) → one of 8 adults (chosen by
-  care mistakes ≤ 2 and ≥ 3,000 QMI8658 steps during the teen stage). 2 eggs ×
-  (egg + baby + 3 teens + 8 adults) = 26 forms, 24 hatched characters:
-  - Neon: Bit-Slime → Volt-Kit / Byte-Pug / Static-Grub → Kitsune-Prime,
-    Neko-Runner, Oni-Striker, Raijin-Wolf, Cyber-Tengu, Plasma-Lynx,
-    Viper-Byte, Sludge-Byte
-  - Chrome: Micro-Bot → Drone-Pup / Servo-Cub / Rust-Cube → Valkyrie-X,
-    Chrono-Owl, Rex-Blaster, Aegis-Knight, Neon-Mantis, Orbit-Sphinx,
-    Giga-Gorilla, Scrap-Can
+  sick / heart icons, a blinking `!` alert, credits), a 9-button icon bar
+  `STAT FEED WC ! EXPL ITEM LOVE CARE VS` (42 × 44 touch targets) and a 232 px
+  panel for the selected screen. The habitat animates at 8 FPS (25 FPS during
+  a battle or training), only while the tab is visible and the screen is on.
+- **Eggs and evolution (Stages I-VI):** 7 egg lines, all original characters:
+  `egg1` Neon Bio-Egg, `egg2` Chrome Core-Egg, `egg3` Plasma Ember-Egg, `egg4`
+  Tide Circuit-Egg, `egg5` Glitch Void-Egg, `egg6` Solar Prism-Egg, `egg7`
+  Omega Holo-Egg. Each line has 20 forms:
+
+  | Stage | Lasts | Next form decided by |
+  |-------|-------|----------------------|
+  | Egg | 3 min | hatches |
+  | I (baby) | 1 h + a nap | always the line's Stage II |
+  | II (in-training) | 6 h | care score: 0 / 1-2 / 3+ → one of 3 Stage III |
+  | III (child) | 24 h | care score ≤ 2 and active (≥ 3,000 steps or ≥ 12 trainings) → one of 8 Stage IV |
+  | IV (adult) | 36 h | ≥ 10 battles in Stage IV, then the win-ratio roll; care + trainings → one of 3 Stage V |
+  | V (perfect) | 48 h | ≥ 15 battles in Stage V + roll; care ≤ 2 and ≥ 20 trainings → one of 2 Stage VI |
+  | VI (ultimate) | 72 h | ≥ 20 battles in Stage VI + a Mega Masters trophy + roll → Super Ultimate |
+
+  Care score = care mistakes + overfeeds / 3 + sleep disturbances / 2 in that
+  stage (feeding a full pet is an overfeed; poking a sleeping pet is a
+  disturbance, counted at most every 10 min). The win-ratio roll uses the
+  pet's lifetime record: ≥ 80 % always evolves, 60-79 % half the time, 40-59 %
+  a quarter, < 40 % never; a failed roll waits 12 h. Stage time runs through
+  the RTC offline catch-up like everything else, and `get_status` shows the
+  minutes left and what the evolution is waiting for. The first 13 slots of
+  `egg1` / `egg2` are the original 26 characters, unchanged (old saves keep
+  their pet; an old baby continues into Stage II, an old adult into Stage V).
+- **Species ids** (`egg<E>_<NN>`, used by `get_status.species_id` and the
+  `/sdcard/tama_sprites/` folders):
+
+  | Slot `NN` | Stage | `egg1` Neon Bio-Egg | `egg2` Chrome Core-Egg | `egg3` Plasma Ember-Egg | `egg4` Tide Circuit-Egg | `egg5` Glitch Void-Egg | `egg6` Solar Prism-Egg | `egg7` Omega Holo-Egg |
+  |---|---|---|---|---|---|---|---|---|
+  | `00` | Egg | Neon Bio-Egg | Chrome Core-Egg | Plasma Ember-Egg | Tide Circuit-Egg | Glitch Void-Egg | Solar Prism-Egg | Omega Holo-Egg |
+  | `01` | I | Bit-Slime | Micro-Bot | Ember-Mote | Drip-Drop | Null-Blip | Sun-Speck | Holo-Bit |
+  | `13` | II | Glow-Larva | Bolt-Bug | Ember-Kit | Ripple-Kit | Bit-Wisp | Glim-Kit | Glitch-Kit |
+  | `02` | III | Volt-Kit | Drone-Pup | Flare-Pup | Bubble-Bot | Hex-Imp | Halo-Bot | Pixel-Fox |
+  | `03` | III | Byte-Pug | Servo-Cub | Cinder-Bot | Reef-Pup | Static-Bat | Lumi-Pup | Synth-Bot |
+  | `04` | III | Static-Grub | Rust-Cube | Soot-Grub | Kelp-Worm | Bug-Crawler | Prism-Moth | Cassette-CRT |
+  | `05` | IV | Kitsune-Prime | Valkyrie-X | Blaze-Lynx | Surf-Lynx | Shade-Cat | Sun-Lion | Arcade-Knight |
+  | `06` | IV | Neko-Runner | Chrono-Owl | Magma-Ape | Coral-Knight | Wraith-Knight | Angel-Knight | Vapor-Cat |
+  | `07` | IV | Oni-Striker | Rex-Blaster | Pyro-Tengu | Hydro-Owl | Virus-Viper | Dawn-Hawk | Holo-Tengu |
+  | `08` | IV | Raijin-Wolf | Aegis-Knight | Furnace-Can | Eel-Byte | Trojan-Cube | Mirror-Cube | Laser-Viper |
+  | `09` | IV | Cyber-Tengu | Neon-Mantis | Ash-Viper | Abyss-Orb | Grim-Owl | Star-Orb | Disco-Orb |
+  | `10` | IV | Plasma-Lynx | Orbit-Sphinx | Kiln-Knight | Tank-Crab | Daemon-Ape | Gilded-Ape | Synth-Ape |
+  | `11` | IV | Viper-Byte | Giga-Gorilla | Spark-Mantis | Mist-Mantis | Phase-Orb | Beam-Serpent | Neon-Locust |
+  | `12` | IV | Sludge-Byte | Scrap-Can | Smog-Slime | Bilge-Slime | Glitch-Ooze | Wax-Blob | Lag-Slime |
+  | `14` | V | Kitsune-Nova | Valkyrie-Zero | Inferno-Wolf | Tsunami-Wolf | Nightmare-Lynx | Radiant-Lion | Chroma-Wolf |
+  | `15` | V | Oni-Warlord | Titan-Gorilla | Phoenix-Drive | Kraken-Core | Rootkit-Lord | Seraph-Guard | Mega-Arcade |
+  | `16` | V | Hydra-Byte | Owl-Oracle | Volcano-Golem | Leviathan-Mk2 | Worm-Hydra | Aurora-Moth | Hologram-Hydra |
+  | `17` | VI | Raijin-Emperor | Aegis-Paladin | Solar-Dragoon | Trident-Paladin | Blackout-Dragon | Corona-Sphinx | Synthwave-Titan |
+  | `18` | VI | Neon-Leviathan | Orbit-Colossus | Pyre-Sovereign | Deep-Sea-Titan | Abyss-Emperor | Zenith-Archon | Vector-Dragon |
+  | `19` | Super | Omni-Kitsune | Mecha-Seraph | Nova-Phoenix | Ocean-Seraph | Zero-Day | Prism-Sovereign | Omega-Glitch |
+
 - **Look:** every character is a chibi: a big round head (about 60 % of the
   figure), small body with stubby paws and feet, glossy 2 × 3 eyes with a white
   catchlight (LED / visor eyes for the machines), pink cheeks, 2-tone cell
@@ -212,9 +252,9 @@ ES7210 reference channel. The Cyberdeck differences are:
 
   | Stage | Asleep |
   |-------|--------|
-  | Baby | 20:00–07:00, plus a 30 min nap after 1 h awake (it evolves when it wakes from it) |
-  | Teen | 21:00–07:30 |
-  | Adult | 22:00–08:00 (night owls Neko-Runner, Viper-Byte and Chrono-Owl: 23:30–09:00) |
+  | I-II | 20:00–07:00; Stage I also naps 30 min after 1 h awake (it evolves when it wakes from it) |
+  | III | 21:00–07:30 |
+  | IV-Super | 22:00–08:00 (night owls Neko-Runner, Viper-Byte and Chrono-Owl: 23:30–09:00) |
 
   At bedtime the pet stops roaming, climbs into bed with Zzz floating up, and
   the `!` alert blinks until you tap **LIGHTS OFF** (WC, CARE or the `!`
@@ -235,29 +275,53 @@ ES7210 reference channel. The Cyberdeck differences are:
     Spark-Cookie, Yuzu-Fizz. No pork or alcohol. Each row has its pixel icon;
     stocked items are used first, otherwise they're bought on the spot. The
     eaten item appears next to the pet.
-  - **Favourites:** each of the 24 characters has a favourite meal and snack
+  - **Favourites:** each of the 133 characters has a favourite meal and snack
     (marked `<3` in yellow). Eating one gives +1 extra happiness, a bigger
     celebration jump and a burst of hearts.
   - **WC:** CLEAN POOP (free), DEEP CLEAN (20 credits, also cures sickness)
     and LIGHTS ON / OFF.
   - **!:** what's wrong, with a one-tap fix for each.
-  - **EXPL (adults only):** Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire,
+  - **EXPL (Stage IV+):** Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire,
     Undercity Sewer. A trip costs 1 hunger and has a 20 min cooldown: meet one of
     the place's 2 NPCs (+1 heart), or find credits, food or a wearable.
   - **ITEM:** SHOP (food, snacks, 30 wearables, 10 rooms) and BAG (eat, equip /
     take off, move rooms).
   - **LOVE:** hearts (0-5) for the 10 explore NPCs plus 2 hidden visitors:
     Glitch-Phantom (lift or shake the deck between 22:00 and 04:00, once a night)
-    and Solar-Kitsune (3,000+ steps in a day). At 5/5 an adult can **MATE**: the
+    and Solar-Kitsune (3,000+ steps in a day). At 5/5 a Stage IV+ pet can **MATE**: the
     next generation (GEN + 1) starts as a new egg choice and inherits the
     partner's accent colour.
+  - **VS:** TRAIN, wild encounters, SPAR and the STADIUM (below), the battle
+    record and the Field Guide.
   - **CARE:** ANYA DAY CARE on / off. Anya feeds, plays, cleans and cures for
     free on every tick, offline too, and turns the lights off at bedtime, so no
     care mistakes happen. LIGHTS ON / OFF is here too.
-- **Credits:** 1 per 50 steps (100 to start), plus play tips and exploration finds.
+- **Training and battles (VS screen):**
+  - **TRAIN** (Stage I+, about once a minute): the habitat shows a power
+    gauge sweeping WAIT → STRIKE → CRITICAL; tap the habitat 3 times. 2+ hits
+    in the lit zones fill an effort heart (max 4). From Stage III a training
+    may meet a **wild foe** (15 % + 1 % per 200 steps walked today, up to
+    50 %): FIGHT it from the VS screen.
+  - **Battle:** pet on the left, foe on the right, HP pips over each. Tap the
+    habitat to stop the gauge: WAIT rarely hits, STRIKE fires one shot,
+    CRITICAL fires two. Then the foe answers. Hits flash white with a floating
+    damage number; misses are dodged. Attributes: Vaccine beats Virus, Virus
+    beats Data, Data beats Vaccine (+10 % hit, +1 damage); Stage I-II are
+    Free. Power comes from the stage, effort hearts and training. A win gives
+    XP, credits (Bits), +1 happiness and a Field Guide entry; every battle
+    costs 1 hunger. FORFEIT counts as a loss.
+  - **SPAR:** a random foe of about the pet's stage, any time (Stage III+).
+  - **STADIUM:** Rookie Cup (Stage III+, 3 rounds), Champion Cup (IV+, 3),
+    Ultimate Cup (V+, 4), Mega Masters (VI+, 4). Rounds get harder; a loss
+    ends the run. Winning gives a trophy, credits (150 / 300 / 500 / 1000)
+    and, the first time, Neon Headphones / the Arcade room / a Gold Crown /
+    the Blackwall room + Gold Halo.
+- **Credits:** 1 per 50 steps (100 to start), plus play tips, exploration finds,
+  battle wins and cup prizes.
 - **Saving:** NVS namespace `tama`, blob `pet` (versioned; v2 grew the menu, v3
-  added the sleep cycle; v1 and v2 saves are migrated with everything kept,
-  starting awake with the lights on). Actions and events are saved within a
+  added the sleep cycle, v4 the Stage I-VI fields, training, battle record,
+  cups, trophies and Field Guide; v1-v3 saves are migrated with everything
+  kept, starting with no battles). Actions and events are saved within a
   second; time-only changes every 5 min (lost minutes are replayed from the
   saved time anyway), and at once on PWR power-off or a reboot.
 - **Art on the microSD card (optional):** the firmware draws every sprite,
@@ -270,6 +334,20 @@ ES7210 reference channel. The Cyberdeck differences are:
   pets and food icons are pixel-identical to the built-in art (a unit test
   checks this); edit the .bin files to customise them. The format is "TMA1", u16 width,
   u16 height, then RGB565 little-endian, with 0xF81F as the transparent colour.
+- **Pose frame sets (optional):** `/sdcard/tama_sprites/<species_id>/<pose>.bin`,
+  32 × 32 each, poses `idle_0 idle_1 eat_0 eat_1 sleep_0 sleep_1 refuse happy
+  angry hurt_0 hurt_1 attack` plus optional `sad` and `cutin`. The pet's and
+  the current foe's sets are loaded into PSRAM by a background task when
+  needed (never on the UI thread); a missing pose uses the idle frame, and a
+  missing set the built-in art. They are used for eating, happy hops,
+  refusals, sadness, sleeping (instead of closing the eyes), attacks and hits.
+  Make them from your own pixel-art sheets with
+  `python3 tools/convert_tama_sprites.py sheet.png --map rows.txt --out <card>`:
+  it finds a magenta (`#FF00FF`) cell grid by itself (`--show-grid` prints
+  it), keys out the background, crops each row to a common box, scales it to
+  32 × 32 and writes one folder per mapped row (`ROW SPECIES_ID` lines, e.g.
+  `0 egg3_01`; `--face left` for sheets that face left). Only convert art you
+  have the rights to use.
 - **Voice / MCP:**
   - `self.tama.get_status`: species, stage, generation, hunger, happiness, poop,
     sickness, credits, care mistakes, alert and reasons, day care, wearable, room,
@@ -278,8 +356,12 @@ ES7210 reference channel. The Cyberdeck differences are:
     `offline_catch_up` (minutes, slept minutes, decay-paused minutes, care
     mistakes added, day-care actions, evolution). Also included in
     `self.cyberdeck.get_status` as `tama`.
-    It also has `evolution` (minutes, care mistakes and steps in this stage,
-    minutes to the next stage), `inventory` (meals, snacks, wearables and rooms
+    It also has `species_id`, `stage_number`, `attribute`, `cm`, `trainings`,
+    `effort`, `battles` / `wins` / `win_ratio`, `xp`, `encounters`,
+    `trophies` (per cup), `field_guide` (seen / beaten / total), a waiting
+    `wild_foe_waiting`, `evolution` (minutes, care mistakes, overfeeds, sleep
+    disturbances and steps in this stage, minutes to the next stage and what it
+    is `waiting_for`), `inventory` (meals, snacks, wearables and rooms
     owned) and `relationships` (hearts with everyone met, `can_mate`).
   - `self.tama.care` (`action`, optional `item`): `feed_food`, `feed_snack`
     (`item` names a meal or snack, e.g. `Synth-Noodles`, `Neon-Boba`; else a
@@ -287,7 +369,8 @@ ES7210 reference channel. The Cyberdeck differences are:
     `daycare_on`, `daycare_off`, `explore` (`item` = one of the 5 places, else
     random), `mate` (`item` = partner, else the first with 5/5 hearts),
     `lights_off`, `lights_on`.
-  - `self.tama.select_egg` (`egg` = `neon_bio` / `chrome_core`, `restart`):
+  - `self.tama.select_egg` (`egg` = `egg_1`..`egg_7` or a name word such as
+    `neon_bio`, `chrome_core`, `plasma`, `tide`, `glitch`, `solar`, `omega`; `restart`):
     picks the egg for a new game or after mating. `restart = true` replaces a
     living pet with a new generation-1 egg (credits, items and hearts reset).
   - `self.tama.shop_equip` (`action` = `list` / `buy` / `equip` / `unequip`,
@@ -295,6 +378,12 @@ ES7210 reference channel. The Cyberdeck differences are:
     such as "gold crown" or a 1-based number). Equipping something not owned
     buys it first when affordable. Names are matched loosely by `tama_voice.*`
     (host-tested).
+  - `self.tama.train` (`fight`, default true): one training session (counts
+    as 2 of 3 hits); a wild foe it meets is fought at once with automatic
+    gauge stops.
+  - `self.tama.battle_wild`: fight the waiting wild foe, or a new one.
+  - `self.tama.colosseum` (`cup` = `rookie` / `champion` / `ultimate` /
+    `mega_masters`): runs the whole cup automatically; a loss ends it.
 
 ## MP3 player (`[ MP3 ]`)
 

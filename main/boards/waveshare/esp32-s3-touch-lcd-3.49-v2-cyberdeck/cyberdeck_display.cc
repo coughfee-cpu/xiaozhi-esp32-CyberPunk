@@ -1602,6 +1602,11 @@ void CyberdeckDisplay::OnTamaTick() {
         return;
     }
     tama_page_.Tick();
+    // 25 FPS while a battle / training gauge sweeps, 8 FPS otherwise.
+    if (uint32_t period = tama_page_.period_ms(); period != tama_period_ms_ && tama_timer_ != nullptr) {
+        tama_period_ms_ = period;
+        lv_timer_set_period(tama_timer_, period);
+    }
 }
 
 void CyberdeckDisplay::OnSleepCheck() {

@@ -10,6 +10,7 @@
 #include <esp_timer.h>
 #include <nvs.h>
 
+#include "tama_battle.h"
 #include "tama_voice.h"
 
 namespace {
@@ -50,11 +51,32 @@ int32_t TzOffset(time_t now) {
 const char* StageName(tama::Stage st) {
     switch (st) {
         case tama::Stage::kEgg: return "egg";
-        case tama::Stage::kBaby: return "baby";
-        case tama::Stage::kTeen: return "teen";
-        case tama::Stage::kAdult: return "adult";
+        case tama::Stage::kBaby: return "Stage I (baby)";
+        case tama::Stage::kBaby2: return "Stage II (in-training)";
+        case tama::Stage::kTeen: return "Stage III (child)";
+        case tama::Stage::kAdult: return "Stage IV (adult)";
+        case tama::Stage::kPerfect: return "Stage V (perfect)";
+        case tama::Stage::kUltimate: return "Stage VI (ultimate)";
+        case tama::Stage::kSuper: return "Super Ultimate";
     }
     return "egg";
+}
+
+tama::battle::Fighter PetFighter(const tama::PetState& s) {
+    return tama::battle::MakeFighter(s.egg, s.local, s.effort, s.trainings_total);
+}
+
+uint32_t BattleSeed(const tama::PetState& s, int foe) {
+    return s.rng ^ (static_cast<uint32_t>(foe + 1) * 2654435761u) ^ (s.battles_total * 40503u) ^
+           static_cast<uint32_t>(esp_timer_get_time());
+}
+
+// One automatic battle against `foe` (voice tools), recorded in the engine.
+tama::Result AutoBattle(tama::Engine& e, int foe, tama::BattleKind kind, int bonus) {
+    const tama::PetState& s = e.state();
+    int rounds = 0;
+    const bool won = tama::battle::AutoResolve(PetFighter(s), tama::battle::MakeFoe(foe, bonus), BattleSeed(s, foe), &rounds);
+    return e.RecordBattle(foe, won, kind);
 }
 
 }  // namespace
@@ -205,9 +227,12 @@ tama::Result TamaGame::Do(const std::function<tama::Result(tama::Engine&)>& acti
     tama::PetState before = engine_.state();
     tama::Result r = action(engine_);
     PublishLocked(r);
-    if (r.ok && memcmp(&before, &engine_.state(), sizeof(before)) != 0) {
+    if (memcmp(&before, &engine_.state(), sizeof(before)) != 0) {
         dirty_ = true;
-        save_now_ = true;  // saved on the next Tick (within a second)
+        // Saved on the next Tick (within a second). Failed actions that still
+        // changed something (an overfeed, a sleep disturbance) ride along with
+        // the next periodic save.
+        save_now_ = save_now_ || r.ok;
     }
     return r;
 }
@@ -395,7 +420,7 @@ tama::Result TamaGame::Care(const std::string& action, const std::string& item) 
 tama::Result TamaGame::SelectEgg(const std::string& egg, bool restart) {
     int type = tama_voice::MatchEgg(egg);
     if (type < 0) {
-        return FailMsg("Egg: neon_bio or chrome_core");
+        return FailMsg("Egg: egg_1..egg_7 or neon / chrome / plasma / tide / glitch");
     }
     return Do([type, restart](tama::Engine& e) {
         if (!e.state().choosing_egg) {
@@ -576,17 +601,100 @@ tama::Result TamaGame::PetTap() {
     return r;
 }
 
+// Training, battle record, colosseum and Field Guide (its own frame: StatusJson
+// is already large under -Werror=frame-larger-than).
+__attribute__((noinline)) void TamaGame::AddBattleJson(cJSON* root, const tama::Engine& e) {
+    const tama::PetState& s = e.state();
+    const tama::Stage st = s.choosing_egg ? tama::Stage::kEgg : e.stage();
+    cJSON_AddStringToObject(root, "stage_number", tama::StageRoman(st));
+    cJSON_AddNumberToObject(root, "cm", s.total_cm);
+    cJSON_AddNumberToObject(root, "trainings", s.trainings_total);
+    cJSON_AddNumberToObject(root, "trainings_this_stage", s.trainings);
+    cJSON_AddNumberToObject(root, "effort", s.effort);
+    if (!s.choosing_egg) {
+        cJSON_AddStringToObject(root, "attribute", tama::AttrName(tama::AttrOf(s.egg, s.local)));
+    }
+    cJSON_AddNumberToObject(root, "battles", s.battles_total);
+    cJSON_AddNumberToObject(root, "wins", s.wins_total);
+    cJSON_AddNumberToObject(root, "win_ratio", e.win_ratio());
+    cJSON_AddNumberToObject(root, "battles_this_stage", s.stage_battles);
+    cJSON_AddNumberToObject(root, "xp", s.xp);
+    cJSON_AddNumberToObject(root, "encounters", s.encounters);
+    if (s.pending_foe >= 0) {
+        cJSON_AddStringToObject(root, "wild_foe_waiting", tama::kSpecies[s.pending_foe].name);
+    }
+    cJSON* tro = cJSON_AddObjectToObject(root, "trophies");
+    for (int i = 0; i < tama::kCups; i++) {
+        cJSON_AddNumberToObject(tro, tama::kCupTable[i].name, s.trophies[i]);
+    }
+    if (s.cup_active > 0) {
+        cJSON* cup = cJSON_AddObjectToObject(root, "colosseum");
+        cJSON_AddStringToObject(cup, "cup", tama::kCupTable[s.cup_active - 1].name);
+        cJSON_AddNumberToObject(cup, "rounds_won", s.cup_round);
+    }
+    int seen = 0, beaten = 0;
+    for (int i = 0; i < tama::kSpeciesTotal; i++) {
+        seen += (s.guide_seen[i / 8] >> (i % 8)) & 1;
+        beaten += (s.guide_beaten[i / 8] >> (i % 8)) & 1;
+    }
+    cJSON* guide = cJSON_AddObjectToObject(root, "field_guide");
+    cJSON_AddNumberToObject(guide, "seen", seen);
+    cJSON_AddNumberToObject(guide, "beaten", beaten);
+    cJSON_AddNumberToObject(guide, "total", tama::kSpeciesTotal);
+}
+
+tama::Result TamaGame::Train(bool fight) {
+    return Do([fight](tama::Engine& e) {
+        // A voice session counts as a good one (2 of 3 hits).
+        tama::Result r = e.Train(2);
+        if (!r.ok || r.foe < 0 || !fight) {
+            return r;
+        }
+        return AutoBattle(e, r.foe, tama::BattleKind::kWild, 0);  // "Beat <foe>!" / "Lost to <foe>"
+    });
+}
+
+tama::Result TamaGame::BattleWild() {
+    return Do([](tama::Engine& e) {
+        tama::Result r;
+        if (!e.CanBattle(r)) {
+            return r;
+        }
+        const int foe = e.state().pending_foe >= 0 ? e.state().pending_foe : e.WildFoe();
+        return AutoBattle(e, foe, tama::BattleKind::kWild, 0);
+    });
+}
+
+tama::Result TamaGame::Colosseum(const std::string& cup_name) {
+    const int cup = tama_voice::MatchCup(cup_name);
+    if (cup < 0) {
+        return FailMsg("Cups: rookie, champion, ultimate, mega_masters");
+    }
+    return Do([cup](tama::Engine& e) {
+        tama::Result r = e.StartCup(cup);
+        int round = 0;
+        while (r.ok && e.state().cup_active != 0 && e.cup_foe() >= 0) {
+            r = AutoBattle(e, e.cup_foe(), tama::BattleKind::kCup, round * 2);
+            round++;
+        }
+        return r;
+    });
+}
+
 cJSON* TamaGame::StatusJson() const {
     tama::Engine e = EngineCopy();
     const tama::PetState& s = e.state();
     cJSON* root = cJSON_CreateObject();
     if (s.choosing_egg) {
         cJSON_AddStringToObject(root, "species", "none");
-        cJSON_AddStringToObject(root, "stage", "waiting for an egg choice (Neon Bio-Egg or Chrome Core-Egg)");
+        cJSON_AddStringToObject(root, "stage", "waiting for an egg choice (egg_1..egg_7)");
     } else {
         cJSON_AddStringToObject(root, "species", e.species().name);
         cJSON_AddStringToObject(root, "stage", StageName(e.stage()));
-        cJSON_AddStringToObject(root, "egg_type", s.egg == 0 ? "Neon Bio-Egg" : "Chrome Core-Egg");
+        cJSON_AddStringToObject(root, "egg_type", tama::kEggNames[s.egg]);
+        char id[16];
+        snprintf(id, sizeof(id), "egg%u_%02u", static_cast<unsigned>(s.egg + 1), static_cast<unsigned>(s.local));
+        cJSON_AddStringToObject(root, "species_id", id);
     }
     cJSON_AddNumberToObject(root, "generation", s.gen);
     cJSON_AddNumberToObject(root, "hunger", s.hunger);
@@ -656,18 +764,24 @@ cJSON* TamaGame::StatusJson() const {
         cJSON_AddNumberToObject(evo, "stage_minutes", s.stage_min);
         cJSON_AddNumberToObject(evo, "stage_care_mistakes", s.stage_cm);
         cJSON_AddNumberToObject(evo, "stage_steps", s.stage_steps);
-        uint32_t need = e.stage() == tama::Stage::kEgg    ? tama::kEggMinutes
-                        : e.stage() == tama::Stage::kBaby ? tama::kBabyMinutes
-                        : e.stage() == tama::Stage::kTeen ? tama::kTeenMinutes
-                                                          : 0;
-        if (need > 0) {
-            cJSON_AddNumberToObject(evo, "next_stage_in_minutes", need > s.stage_min ? need - s.stage_min : 0);
+        const int32_t next = e.minutes_to_next_stage();
+        if (next >= 0) {
+            cJSON_AddNumberToObject(evo, "next_stage_in_minutes", next);
+            if (const char* gate = e.evolution_gate(); gate[0] != 0) {
+                cJSON_AddStringToObject(evo, "waiting_for", gate);
+            }
             cJSON_AddStringToObject(evo, "note",
-                                    "fewer care mistakes give a better form; adults also depend on steps walked");
+                                    "care mistakes, overfeeds and sleep disturbances pick the branch; Stage III-IV "
+                                    "also count training / steps; from Stage IV up, battles and the win ratio "
+                                    "decide (>= 80% always evolves, 60-79% half the time, 40-59% a quarter, "
+                                    "< 40% never)");
         } else {
-            cJSON_AddStringToObject(evo, "note", "final adult form; mate at 5/5 hearts for a new generation");
+            cJSON_AddStringToObject(evo, "note", "final form; mate at 5/5 hearts for a new generation");
         }
+        cJSON_AddNumberToObject(evo, "overfeeds", s.overfeeds);
+        cJSON_AddNumberToObject(evo, "sleep_disturbances", s.disturb);
     }
+    AddBattleJson(root, e);
     // Inventory (owned items only, to keep the reply short).
     cJSON* inv = cJSON_AddObjectToObject(root, "inventory");
     std::string meals, snacks, wears, rooms;

@@ -7,19 +7,25 @@
 #include <lvgl.h>
 
 #include "tama_art.h"
+#include "tama_battle.h"
 #include "tama_engine.h"
 
 // [ TAMA ] tab (640 x 150 viewport):
 //   habitat 400 x 116 (room, roaming pet + wearable, poop, alerts) | screen panel 232 x 150
-//   [STAT][FEED][ WC ][ ! ][EXPL][ITEM][LOVE][CARE]   (400 x 32 icon bar)
+//   [STAT][FEED][ WC ][ ! ][EXPL][ITEM][LOVE][CARE][ VS ]   (9 x 44 icon bar)
 // The habitat is composited in software into a PSRAM RGB565 buffer at 8 FPS
 // (game logic stays in TamaGame's one-minute ticks; this is only animation).
+// TRAIN and battles (VS screen) take over the habitat with a timing gauge and
+// run at 25 FPS (period_ms()); the outcome is recorded through TamaGame.
 // Build() and Tick() run in the LVGL task with the display lock held. They never
 // read the SD card: /sdcard/tama/ art comes from TamaCache (PSRAM, loaded by a
 // background task after the card mounts).
 class TamaPage {
 public:
-    static constexpr uint32_t kTickMs = 125;  // 8 FPS pixel-art animation
+    static constexpr uint32_t kTickMs = 125;       // 8 FPS pixel-art animation
+    static constexpr uint32_t kBattleTickMs = 40;  // 25 FPS while the gauge sweeps
+    // The owner re-times the page timer to this after every Tick().
+    uint32_t period_ms() const { return bmode_ != BattleMode::kNone ? kBattleTickMs : kTickMs; }
 
     void Build(lv_obj_t* page);
     void Tick();
@@ -38,6 +44,8 @@ public:
 
 private:
     enum class Motion : uint8_t { kIdle, kWalk, kHop };
+    enum class BattleMode : uint8_t { kNone, kTrain, kFight };
+    enum class BattlePhase : uint8_t { kIntro, kGauge, kMyShot, kFoeShot, kResult };
 
     void BuildIconBar(lv_obj_t* page);
     void ShowScreen(tama::Screen screen);
@@ -51,6 +59,16 @@ private:
     void BuildLove();
     void BuildCare();
     void BuildEggChoice();
+    void BuildBattle();
+    // Battles / training (render-side state; results go through TamaGame).
+    void StartBattle(BattleMode mode, int foe, tama::BattleKind kind, int bonus);
+    void TickBattle();
+    void RenderBattle();
+    void OnBattleTap();
+    void FinishBattle();
+    void LoadFoe(int foe);
+    const uint16_t* PetFrame(int sd_frame, int fallback) const;
+    const uint16_t* FoeFrame(int sd_frame, int fallback) const;
     lv_obj_t* AddText(const char* text, uint32_t color);
     // `icon`: food icon index (tama::kFoodIcons) shown at the left, -1 none.
     lv_obj_t* AddButton(const char* text, uint32_t color, uint8_t action, int arg, bool enabled = true,
@@ -89,7 +107,10 @@ private:
     uint16_t* room_ = nullptr;       // 400 x 116 background cache
     uint16_t* pet_[2] = {};          // 32 x 32 frames
     uint16_t* wear_ = nullptr;       // 32 x 32 overlay
-    uint16_t* scratch_ = nullptr;    // 32 x 32 (white flash / egg choice)
+    uint16_t* scratch_ = nullptr;    // 32 x 32 (white flash)
+    uint16_t* eggs_ = nullptr;       // kEggTypes x 2 frames x 32 x 32 (egg choice)
+    uint16_t* foe_[2] = {};          // 32 x 32 built-in foe frames
+    uint16_t* foe_flash_ = nullptr;  // 32 x 32 (foe hit flash)
     uint16_t* poop_[2] = {};         // 12 x 12
     uint16_t* sick_icon_ = nullptr;  // 10 x 10
     uint16_t* heart_icon_ = nullptr; // 10 x 10
@@ -108,7 +129,7 @@ private:
     bool panel_dirty_ = true;
     uint32_t seen_event_ = 0;
     uint32_t seen_daycare_ = 0;
-    uint32_t log_until_tick_ = 0;
+    int log_left_ms_ = 0;
 
     // Loaded asset keys (-1: none yet)
     int asset_species_ = -1;
@@ -139,7 +160,28 @@ private:
         int8_t drift;
     };
     Heart hearts_[6] = {};
+    int refuse_ticks_ = 0;           // a refused action: refuse / angry frame
     uint32_t rng_ = 0x1234567u;
+
+    // Battle / training view
+    BattleMode bmode_ = BattleMode::kNone;
+    BattlePhase bphase_ = BattlePhase::kIntro;
+    tama::BattleKind bkind_ = tama::BattleKind::kWild;
+    tama::battle::Battle battle_;
+    tama::battle::Exchange ex_;
+    int bfoe_ = -1;           // species index
+    int bfoe_loaded_ = -1;    // foe_ frames drawn for
+    int bonus_ = 0;
+    int bt_ = 0;              // ticks in the phase
+    int gauge_ = 0, gauge_dir_ = 1;
+    int shot_ = 0;            // shot being animated in this phase
+    int train_round_ = 0, train_hits_ = 0;
+    int my_hp_view_ = 0, foe_hp_view_ = 0;
+    int flash_me_ = 0, flash_foe_ = 0, dodge_me_ = 0, dodge_foe_ = 0;
+    int dmg_ = 0, dmg_ttl_ = 0, dmg_x_ = 0, dmg_y_ = 0;
+    bool dmg_crit_ = false;
+    bool recorded_ = false;
+    int next_foe_ = -1;       // cup: the next round's foe after this result
     std::function<void()> chirp_;
 };
 

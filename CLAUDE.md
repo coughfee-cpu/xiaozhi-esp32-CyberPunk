@@ -51,7 +51,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
      `affection`, `mp3_repeat`, `mp3_viz`, `steps`, `steps_day` (yyyymmdd),
      `lock_voice` (LOCK VOICE WAKE, default off)
    - the `[ TAMA ]` pet is a separate namespace **`tama`**, one versioned blob `pet`
-     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 3)
+     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 4)
    - NVS keys are persistent API: do not rename them without a migration
 4. **Ghost speech triggers:**
    - `ES7210` mic gain is `24 dB` (`AUDIO_INPUT_GAIN_DB`), not the 30 dB default.
@@ -120,9 +120,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - The music player holds while the device isn't idle, so ending the session is what
       starts the music.
 15. **TAMA pet architecture** (`tama_*`):
-    - `tama_engine.*` + `tama_data.h` + `tama_art.*` + `tama_voice.*` (voice name matching for
-      meals, snacks, wearables, rooms, places, NPCs, eggs) are pure C++ (no ESP-IDF / LVGL) and
-      are host-tested by `scripts/tests/test_cyberdeck_tama.py`. Keep them that way.
+    - `tama_engine.*` + `tama_data.h` + `tama_art.*` + `tama_battle.*` + `tama_voice.*` (voice
+      name matching for meals, snacks, wearables, rooms, places, NPCs, eggs, cups) are pure C++
+      (no ESP-IDF / LVGL) and are host-tested by `scripts/tests/test_cyberdeck_tama.py`. Keep
+      them that way.
     - Voice control (PR #24): `self.tama.care` (`action` + optional `item`: a meal / snack /
       place / partner name), `self.tama.select_egg` (`egg`, `restart` must be true to drop a
       living pet), `self.tama.shop_equip` (`list` / `buy` / `equip` / `unequip` on `room`,
@@ -157,7 +158,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       unless the TAMA tab is shown and the screen is awake (`UpdateMp3TimerLocked()`, which
       handles both page timers). Don't rebuild the panel inside a panel button's own click.
     - `tools/tama_assets.py` parses the `kSpecies` table in `tama_data.h`: keep one
-      `{"Name", Shape::kX, features, 0xBODY, 0xACCENT, 0xEYE}` entry per line. It
+      `{"Name", Shape::kX, features, 0xBODY, 0xACCENT, 0xEYE}` entry per line (140 rows:
+      7 lines x 20 slots). It
       also parses the food icon op table `kFoodArt` in `tama_art.cc` (one op per
       line), and its chibi `draw_pet` is a line-by-line port of `DrawPet`: change
       both together. A unit test checks the SD output is pixel-identical.
@@ -169,6 +171,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       the POD base, so a v2 blob is exactly the base (`Load` dispatches on the blob size).
       Add future fields the same way (a new struct deriving from the previous one), never
       inside `PetStateT`.
+    - Save v4 (`kSaveVersion 4`): the v3 struct is frozen as `PetStateV3`; `struct PetState :
+      PetStateV3` adds the Stage I-VI / battle fields (rule 22). `Load` copies an older blob's
+      bytes, then `InitV4()` sets every v4 field: never set v4 defaults before the copy (the
+      compiler may put the first v4 fields in the v3 base's tail padding).
     - Tap-to-pet: `TamaGame::PetTap()` (18 s happiness cooldown); the page always
       hops + shows a heart, and the chirp callback is set by `CyberdeckDisplay`
       (idle, no music / clip, DND off).
@@ -409,6 +415,56 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Arming is unchanged: the press that switched the board on must be released (60 ms
       debounce) before PWR can lock or power off.
 
+22. **TAMA Stages I-VI, training, battles, stadium, SD pose frames** (PR #28):
+    - **Original characters only.** No names, rosters, evolution charts or art from any
+      commercial virtual-pet / monster franchise in the repository, and no third-party sprite
+      sheets committed. Mechanics are genre-level. `tools/convert_tama_sprites.py` is generic
+      (auto-detected magenta grid + a user row map); users convert their own art locally.
+    - **Species layout:** `kEggTypes 7` (`kEggNames`, ids `egg1`..`egg7`), `kLocalSpecies 20`.
+      Slots 0-12 keep the old layout (0 egg, 1 Stage I, 2-4 Stage III, 5-12 Stage IV) so old
+      saves and old `/sdcard/tama/pet/pet_<egg>_<nn>.bin` stay valid; appended: 13 Stage II,
+      14-16 Stage V, 17-18 Stage VI, 19 Super. Lines 0-1 slots 0-12 are the original 26
+      characters (unchanged rows). `Stage` is ordered (`kEgg, kBaby, kBaby2, kTeen, kAdult,
+      kPerfect, kUltimate, kSuper`): use `AtLeast(stage, Stage::kAdult)`, never `== kAdult`,
+      for "adult or later" (explore, mate).
+    - **Evolution** (`Engine::NextLocal` / `TryEvolve`, durations `StageMinutes`): I -> II ->
+      III by `TeenFor(CareScore)` -> IV by `AdultFor(score, active)` (active = 3,000 steps or
+      12 trainings) -> V `PerfectFor` -> VI `UltimateFor` -> Super. `CareScore = cm +
+      overfeeds/3 + disturb/2` (overfeed: feeding a full pet; disturbance: an action refused
+      because it sleeps, at most every 10 min). From IV: needs 10 / 15 / 20 battles in the
+      stage (VI also a Mega Masters trophy), then `WinChancePercent` on the lifetime record
+      (>= 80 % 100, 60-79 50, 40-59 25, else 0); a failed roll sets `evo_wait` 12 h. Babies
+      (I and II) use the baby decay rates and the 20:00-07:00 bedtime; only Stage I naps.
+    - **Battle resolver** `tama_battle.*`: gauge 0-99, WAIT < 45 (30 %), STRIKE < 85 (70 %),
+      CRITICAL (90 %, 2 shots); +-20 for power difference, +-10 and +-1 damage for the
+      attribute triangle (Vaccine > Virus > Data > Vaccine; I-II Free); HP 6, 8 rounds max,
+      foe answers at STRIKE-10 (15 % double). Deterministic xorshift (seeded by the caller).
+      `AutoResolve` / `AutoGauge` for voice battles.
+    - **Engine API:** `Train(hits)` (1 min cooldown; >= 2 hits = effort heart, max 4; Stage
+      III+ may set `pending_foe`: 15 % + steps_today/200, max 50 %), `WildFoe()`,
+      `CanBattle()`, `RecordBattle(foe, won, kind)` (XP, credits, Field Guide bits, cup
+      progress / rewards), `StartCup` / `QuitCup` / `cup_foe` (cup foes stored in the save),
+      `minutes_to_next_stage`, `evolution_gate`. Cups (`kCupTable`): Rookie III+ 3 rounds,
+      Champion IV+ 3, Ultimate V+ 4, Mega Masters VI+ 4; rewards 150 / 300 / 500 / 1000 CR
+      + wear 21 / room 7 / wear 20 / room 9 + wear 8.
+    - **Page:** 9th icon `VS` (icons 44 px). Training / battles are render-side state in
+      `TamaPage` (gauge, projectiles, flashes, dodges, damage digits, HP pips drawn into the
+      habitat frame); the result goes through `TamaGame::Do(RecordBattle / Train)`. While one
+      runs the page timer is 40 ms (`period_ms()`, re-timed by `CyberdeckDisplay::OnTamaTick`),
+      else 125 ms. Pre-checks use a throwaway `EngineCopy()`. A battle never rebuilds the
+      panel inside a row's click (`panel_dirty_`).
+    - **SD pose frames:** `/sdcard/tama_sprites/<egg<E>_<NN>>/<pose>.bin` (14 poses, 32 x 32
+      TMA1). `TamaCache::RequestSprites(slot, species)` (slot 0 pet, 1 foe) loads them on a
+      short-lived background task (atomics `sprite_want_` / `sprite_have_`, -2 while
+      writing); `sprite()` returns nullptr until loaded. Requests before the SD mount are
+      served at the end of the preload. Missing poses fall back to idle, then to the built-in
+      art. Sick pets always use the built-in art.
+    - **Voice:** `self.tama.train` (`fight`), `self.tama.battle_wild`, `self.tama.colosseum`
+      (`cup`), registered in `RegisterTamaBattleTools` (noinline). `select_egg` takes
+      `egg_1`..`egg_7` or a name word. `get_status` adds `species_id`, `stage_number`,
+      `attribute`, `cm`, `trainings`, `effort`, `battles`, `wins`, `win_ratio`, `xp`,
+      `encounters`, `trophies`, `field_guide` (built in the noinline `AddBattleJson`).
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -500,6 +556,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   state machine: lock only on a release < 800 ms, never mid-hold; "Hold to power off..." at
   1.2 s; power-off at 2 s while held (saves first, EXIO6 held low until release, no
   re-latch after a brown-out reset) (§0.2 rule 21). On-device check pending.
+- **TAMA Stages I-VI + battles (PR #28):** 7 original egg lines x 20 forms (Egg, I-VI,
+  Super), evolution by care score / training / steps, then battle count + win ratio;
+  timing-gauge battles with the attribute triangle, TRAIN with wild encounters, SPAR,
+  4 Stadium cups with trophies and unlocks, Field Guide, save v4 (v1-v3 migrate),
+  optional SD pose frame sets + `tools/convert_tama_sprites.py`, voice tools `train` /
+  `battle_wild` / `colosseum` (§0.2 rule 22). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -528,6 +590,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - the "night" for Glitch-Phantom, steps and the sleep schedule need a valid clock (RTC or
     network time); without one the pet never goes to bed (babies still nap)
   - a catch-up uses the current time zone offset for the whole replayed span
+  - battle balance (hit chances, foe strength, cup difficulty) is only host-simulated so far
+  - only the pet's and the current foe's SD pose sets are in PSRAM at a time; the Field Guide
+    has counts but no browsable list yet
+  - voice battles use automatic gauge stops (no timing skill); the new egg lines draw with
+    the built-in chibi shapes until SD art is added
 - **Screen lock:**
   - shakes and lifts aren't detected while locked (no DIZZY, and the late-night
     Glitch-Phantom lift event needs the screen awake)

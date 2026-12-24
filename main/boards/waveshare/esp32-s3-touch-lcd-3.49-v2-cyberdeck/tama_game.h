@@ -68,7 +68,7 @@ public:
     // an optional `item`: a meal / snack name for feed_*, a destination for
     // explore, a partner for mate.
     tama::Result Care(const std::string& action, const std::string& item);
-    // self.tama.select_egg: "neon_bio" / "chrome_core". `restart` replaces a
+    // self.tama.select_egg: egg_1..egg_7 or a name word ("neon_bio", "plasma"). `restart` replaces a
     // living pet with a new egg (generation 1, credits and items reset).
     tama::Result SelectEgg(const std::string& egg, bool restart);
     // self.tama.shop_equip: action buy / equip / unequip; category food,
@@ -78,6 +78,15 @@ public:
                            const std::string& item, int index);
     // self.tama.shop_equip action "list": prices and what is owned.
     cJSON* ShopJson(const std::string& category) const;
+    // self.tama.train: one training session (counts as 2/3 hits). A wild
+    // encounter is fought at once with automatic gauge stops when `fight`.
+    tama::Result Train(bool fight);
+    // self.tama.battle_wild: fight the waiting wild foe (or a new one).
+    tama::Result BattleWild();
+    // self.tama.colosseum: run a whole cup (rookie / champion / ultimate /
+    // mega_masters) with automatic gauge stops; a loss ends it.
+    tama::Result Colosseum(const std::string& cup);
+
     // Tap on the pet in the habitat: +1 happiness at most once per
     // kPetCooldownUs; taps inside the cooldown only show affection.
     tama::Result PetTap();
@@ -89,6 +98,7 @@ private:
     // Offline replay from the RTC; a long one is reported (log + MCP).
     void CatchUpLocked(time_t now);
     void PublishLocked(const tama::Result& r);
+    static void AddBattleJson(cJSON* root, const tama::Engine& e);
 
     mutable std::mutex mutex_;
     tama::Engine engine_;
