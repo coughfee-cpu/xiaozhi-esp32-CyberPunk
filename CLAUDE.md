@@ -25,10 +25,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   SPI CS) is never configured, which fixed the `gpio: conflict found for GPIO[38]` warning.
   Mounted at `/sdcard`, `max_files = 8`.
 - **Battery:** `GPIO4` (ADC1) with a ×3 divider.
-- **Buttons:** `GPIO16` `PWR` (active low, pull-up): a short press toggles screen lock / wake
-  (wake on press-down, lock on release), and a 2 s press (`PWR_LONG_PRESS_MS`) drops the
-  EXIO6 latch and shuts down (battery only; USB-C powers the board directly). Driven from
-  press-down / press-up, not `OnClick`, whose window a deliberate press often outlasts.
+- **Buttons:** `GPIO16` `PWR` (active low, pull-up): a short press (< 800 ms) toggles screen
+  lock / wake (wake on press-down, lock on a debounced release), and a 2 s hold
+  (`PWR_LONG_PRESS_MS`) drops the EXIO6 latch and shuts down (battery only; USB-C powers the
+  board directly). Driven by `PwrHoldTracker` sampling the pin (rule 21), not by the driver's
+  press-up / long-press / click events.
   `GPIO0` `BOOT`. Both buttons use iot_button power-save mode (GPIO interrupt + light-sleep
   wakeup, no 5 ms polling timer); see rule 17.
 - **Memory:** 8 MB OPI PSRAM. Large buffers (the two 220 KB LVGL frames, cover art,
@@ -285,9 +286,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - **Panel init:** EXIO5 hardware reset (stock timing) → `esp_lcd_panel_reset()`
       (SWRESET + 120 ms: after `esp_restart()` / a reflash the panel keeps its power) →
       `esp_lcd_panel_init()` (SLPOUT 150 ms, DISPON 100 ms). Errors are logged, not fatal.
-    - **PWR glitches:** a press-down counts only if GPIO16 reads low, and a press-up locks
-      only after a matching press-down (`pwr_down_seen_`). A lone release (e.g. from the
-      power-save GPIO wakeup at boot) logs `PWR up without a press-down: ignored`.
+    - **PWR glitches:** a press-down counts only if GPIO16 reads low; a lone release (e.g.
+      from the power-save GPIO wakeup at boot) never locks. Since PR #27 the driver's
+      press-up isn't used at all (rule 21).
     - **Wi-Fi during a voice session:** `CyberdeckBoard::SetPowerSaveLevel` forces
       `PERFORMANCE` (`WIFI_PS_NONE`) while the state is connecting / listening / speaking
       and the audio channel is open, whatever is asked. Modem sleep dropped uplink audio
@@ -382,6 +383,32 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       most steps (the detector needs >= 20 Hz samples; a host test checks >= 95 % at
       62.5 Hz).
 
+21. **PWR hold state machine** (PR #27, from the PR #26 device test: holding PWR locked the
+    screen mid-hold; a 2 s hold sometimes reset the board instead of powering off):
+    - `PwrHoldTracker` (`pwr_hold.h`, pure C++, host-tested by `test_cyberdeck_pwr.py`).
+      iot_button only delivers press-down (pin must read low); that starts a 20 ms
+      (`PWR_SAMPLE_MS`) esp_timer that samples GPIO16 until the press ends. **Never go back
+      to `OnPressUp` / `OnLongPress`:** in power-save (interrupt) mode a contact bounce
+      during a hold produced a press-up, which locked and restarted the long-press timing.
+    - A release counts only after 60 ms (`PWR_RELEASE_DEBOUNCE_MS`) of continuous "high";
+      shorter gaps are glitches and the press keeps its start time. The hold length is
+      measured to the first high sample. **< 800 ms (`PWR_CLICK_MAX_MS`) → lock** (or
+      nothing if this press woke the screen); longer → nothing.
+    - 1.2 s (`PWR_HOLD_CUE_MS`) with the screen awake → `"Hold to power off..."`
+      notification. 2 s still held → `StartPowerOff()`: `shutting_down_` (atomic, every
+      later PWR event ignored), then a `pwr_off` task (6 KB stack, not the timer / button
+      callback): EXIO1 (backlight enable) low + backlight 0 → `CyberdeckSettings::FlushNow()`
+      → `TamaGame::FlushNow()` → `g_pwr_off_magic` (RTC no-init) → EXIO6 driven low every
+      20 ms until PWR has been released for 3 s (`PWR_OFF_GRACE_MS`). The held button
+      itself powers the board, so it only switches off on release; still running after the
+      grace = USB-C: EXIO6 / backlight restored, PWR re-armed.
+    - **Boot during a power-off:** a reset while the rail decays (brown-out) used to boot and
+      re-latch EXIO6. `InitializeTca9554()` checks `g_pwr_off_magic` + GPIO16 low (pull-up
+      set first): then `Tca9554Latch` starts with EXIO6 low and the same release loop runs.
+      Power loss clears the magic, so a normal power-on press is unaffected.
+    - Arming is unchanged: the press that switched the board on must be released (60 ms
+      debounce) before PWR can lock or power off.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -469,6 +496,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   powers off (`Tca9554Latch`), codecs + I2S closed at once when locked and idle, PM lock
   dump on lock, 80 ms locked touch poll, locked steps from the QMI8658 FIFO (§0.2 rule 20).
   On-device check pending (locked current, RESET, locked steps).
+- **PWR button fixes (PR #27), from the PR #26 device test:** sampled + debounced PWR hold
+  state machine: lock only on a release < 800 ms, never mid-hold; "Hold to power off..." at
+  1.2 s; power-off at 2 s while held (saves first, EXIO6 held low until release, no
+  re-latch after a brown-out reset) (§0.2 rule 21). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps

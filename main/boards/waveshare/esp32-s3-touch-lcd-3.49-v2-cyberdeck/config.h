@@ -59,6 +59,16 @@
 #define BOOT_BUTTON_GPIO GPIO_NUM_0
 #define PWR_BUTTON_GPIO  GPIO_NUM_16
 #define PWR_LONG_PRESS_MS 2000  // hold PWR this long to power off (battery only)
+// PWR hold state machine (pwr_hold.h): the pin is sampled every PWR_SAMPLE_MS
+// while pressed; a release counts after PWR_RELEASE_DEBOUNCE_MS of "released";
+// only a press shorter than PWR_CLICK_MAX_MS locks / wakes; the "Hold to power
+// off..." hint shows at PWR_HOLD_CUE_MS; after the power-off starts, EXIO6 is
+// kept low until PWR has been released for PWR_OFF_GRACE_MS (then USB-C).
+#define PWR_SAMPLE_MS            20
+#define PWR_RELEASE_DEBOUNCE_MS  60
+#define PWR_CLICK_MAX_MS         800
+#define PWR_HOLD_CUE_MS          1200
+#define PWR_OFF_GRACE_MS         3000
 
 // ---------------------------------------------------------------- AXS15231B QSPI panel
 #define LCD_CS   GPIO_NUM_9
