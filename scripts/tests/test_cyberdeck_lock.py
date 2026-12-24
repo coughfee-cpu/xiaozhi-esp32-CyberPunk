@@ -216,10 +216,14 @@ class BootAndVoiceSessionTest(unittest.TestCase):
         self.assertIn('ApplyBootBacklight("first frame")', display)
 
     def test_lone_pwr_release_never_locks(self):
+        # Lock comes only from PwrHoldTracker's debounced short release of a
+        # press that started with the pin low (test_cyberdeck_pwr.py).
         board = (BOARD / "cyberdeck_board.cc").read_text()
-        up = board.split("pwr_button_.OnPressUp(", 1)[1].split("        });", 1)[0]
-        self.assertIn("pwr_down_seen_", up)
-        self.assertLess(up.index("if (!matched)"), up.index("LockScreen()"))
+        self.assertNotIn("pwr_button_.OnPressUp(", board)
+        down = board.split("void OnPwrDown() {", 1)[1].split("\n    }\n", 1)[0]
+        self.assertIn("gpio_get_level(PWR_BUTTON_GPIO) != 0", down)
+        sample = board.split("void OnPwrSample() {", 1)[1].split("\n    }\n", 1)[0]
+        self.assertLess(sample.index("case PwrHoldTracker::kShortRelease"), sample.index("LockScreen()"))
 
     def test_wifi_stays_awake_during_a_voice_session(self):
         board = (BOARD / "cyberdeck_board.cc").read_text()

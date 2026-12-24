@@ -25,7 +25,7 @@ python3 scripts/build.py waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck \
 | I2S | MCLK 7, BCLK 15, WS 46, DOUT 45, DIN 6 |
 | Battery sense | GPIO4 (ADC1_CH3), divider ×3 |
 | MicroSD (SDMMC 1-bit) | CLK 41, CMD 39, D0 40 (D3/CS 38 left unconfigured) |
-| Buttons | BOOT 0, PWR 16 (click = screen lock / wake, hold 2 s = power off on battery; power hold = TCA9554 EXIO6). Interrupt-driven, so they also wake the chip from light sleep |
+| Buttons | BOOT 0, PWR 16 (press < 0.8 s = screen lock / wake, hold 2 s = power off on battery, with a "Hold to power off..." hint at 1.2 s; the board switches off when PWR is let go; power hold = TCA9554 EXIO6). Releases are debounced (60 ms), so a bouncy contact never locks mid-hold. Interrupt-driven, so they also wake the chip from light sleep |
 
 The backlight uses its own LEDC timer and channel so the shared `PwmBacklight`
 helper (TIMER_0 / CHANNEL_0) cannot retune it. The ES8311 MCLK on GPIO7 comes from the

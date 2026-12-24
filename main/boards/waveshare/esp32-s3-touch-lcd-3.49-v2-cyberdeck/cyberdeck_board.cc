@@ -7,7 +7,9 @@
 //   - MicroSD offline voice clips and AnyaBehaviorManager
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -19,6 +21,7 @@
 #include <esp_lvgl_port.h>
 #include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_attr.h>
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <wifi_manager.h>
@@ -35,6 +38,7 @@
 #include "cyberdeck_power.h"
 #include "cyberdeck_settings.h"
 #include "deck_sensors.h"
+#include "pwr_hold.h"
 #include "tca9554_latch.h"
 #include "esp_lcd_axs15231b.h"
 #include "mcp_server.h"
@@ -49,6 +53,13 @@
 #include <lvgl.h>
 
 #define TAG "CyberdeckBoard"
+
+// Set when a PWR power-off starts. RTC no-init memory survives a reset
+// (brown-out while the rail decays, panic) but not a real power loss, so a
+// boot that finds it with PWR still held is the tail of that power-off: it
+// keeps EXIO6 low instead of latching the power on again.
+constexpr uint32_t kPwrOffMagic = 0x50574f46;  // "PWOF"
+RTC_NOINIT_ATTR static uint32_t g_pwr_off_magic;
 
 static const axs15231b_lcd_init_cmd_t kLcdInitCmds[] = {
     {0x11, (uint8_t[]){0x00}, 0, 150},  // SLPOUT: >= 120 ms before the next sleep command
@@ -68,8 +79,12 @@ private:
     Qmi8658* imu_ = nullptr;
     Pcf85063* rtc_ = nullptr;
     bool pwr_control_enabled_ = false;
-    bool pwr_long_fired_ = false;  // current PWR press reached the long press
     bool pwr_press_woke_ = false;  // current PWR press woke the screen
+    std::mutex pwr_mutex_;         // PWR state below (button driver + esp_timer task)
+    PwrHoldTracker pwr_hold_ = MakePwrHoldTracker();
+    esp_timer_handle_t pwr_timer_ = nullptr;
+    int64_t pwr_arm_high_since_ = -1;
+    std::atomic<bool> shutting_down_{false};  // power-off started: PWR ignored
     bool network_started_ = false;
 
     void InitializeI2c() {
@@ -90,9 +105,28 @@ private:
         // reboot (RESET button, esp_restart()) EXIO6 is still driving high, and
         // the stock driver's reset (direction 0xFF) released it, so RESET on
         // battery powered the board off. Errors are logged, never fatal.
-        if (!io_expander_.Init(i2c_bus_, TCA9554_I2C_ADDR,
-                               EXIO_LCD_RESET | EXIO_PWR_HOLD | EXIO_AUX, EXIO_LCD_BL_EN)) {
+        // PWR is read before iot_button configures it: input + pull-up first.
+        gpio_set_direction(PWR_BUTTON_GPIO, GPIO_MODE_INPUT);
+        gpio_set_pull_mode(PWR_BUTTON_GPIO, GPIO_PULLUP_ONLY);
+        const bool finishing_power_off =
+            g_pwr_off_magic == kPwrOffMagic && gpio_get_level(PWR_BUTTON_GPIO) == 0;
+        g_pwr_off_magic = 0;
+        // Normally EXIO6 high at once. Reset in the middle of a PWR power-off
+        // (the held button still powers the board): keep it released instead
+        // until PWR is let go.
+        const uint8_t high = EXIO_LCD_RESET | EXIO_AUX | (finishing_power_off ? 0 : EXIO_PWR_HOLD);
+        const uint8_t low = EXIO_LCD_BL_EN | (finishing_power_off ? EXIO_PWR_HOLD : 0);
+        if (!io_expander_.Init(i2c_bus_, TCA9554_I2C_ADDR, high, low)) {
             ESP_LOGE(TAG, "TCA9554 not reachable: power latch not set");
+        }
+        if (finishing_power_off) {
+            ESP_LOGW(TAG, "Boot during a PWR power-off: power latch stays released");
+            shutting_down_ = true;
+            HoldPowerOffUntilReleased("Boot");
+            // Still alive: external power (USB-C). Boot normally.
+            ESP_LOGW(TAG, "Still powered after PWR release: booting");
+            SetExio(EXIO_PWR_HOLD, 1, "EXIO6 high");
+            shutting_down_ = false;
         }
     }
 
@@ -198,62 +232,192 @@ private:
             AnyaBehaviorManager::GetInstance().PlayHenshin();
         });
 
-        // PWR (GPIO16, active low, pull-up) short press = screen lock / wake:
-        // - asleep: wakes on press-down (no waiting for a click window, which
-        //   a deliberate press often outlasts) to the saved brightness
-        // - awake: locks on release (backlight 0 %, visualizer paused)
-        // Driven from press-down / press-up rather than OnClick, because the
-        // click callback only fires for presses shorter than the click window.
-        pwr_button_.OnPressDown([this]() {
-            // Only a real press (the pin is low): the power-save driver wakes
-            // on GPIO edges, and a glitch must never count as a click.
-            pwr_down_seen_ = gpio_get_level(PWR_BUTTON_GPIO) == 0;
-            if (!pwr_down_seen_) {
-                ESP_LOGW(TAG, "PWR down event with the pin high: ignored");
-                return;
+        // PWR (GPIO16, active low, pull-up), driven by PwrHoldTracker
+        // (pwr_hold.h): press-down starts a 20 ms sampling timer and the pin
+        // level decides everything after that. The driver's press-up event is
+        // not used: a contact bounce during a long hold looked like a click
+        // and locked the screen.
+        // - asleep: wakes on press-down to the saved brightness
+        // - awake: locks on a debounced release of a press < PWR_CLICK_MAX_MS
+        // - "Hold to power off..." at PWR_HOLD_CUE_MS, power-off at
+        //   PWR_LONG_PRESS_MS while still held (battery only)
+        pwr_button_.OnPressDown([this]() { OnPwrDown(); });
+    }
+
+    // Press-down (button driver context). Only a real press (pin low) counts:
+    // the power-save driver wakes on GPIO edges.
+    void OnPwrDown() {
+        if (shutting_down_) {
+            return;
+        }
+        if (gpio_get_level(PWR_BUTTON_GPIO) != 0) {
+            ESP_LOGW(TAG, "PWR down event with the pin high: ignored");
+            return;
+        }
+        bool new_press = false;
+        {
+            std::lock_guard<std::mutex> lock(pwr_mutex_);
+            if (!pwr_control_enabled_) {
+                // Still the press that switched the board on: arms on release.
+            } else {
+                new_press = !pwr_hold_.active();
+                if (new_press) {
+                    pwr_press_woke_ = display_ != nullptr && display_->screen_asleep();
+                }
+                pwr_hold_.Down(esp_timer_get_time());
             }
-            pwr_long_fired_ = false;
-            pwr_press_woke_ = display_ != nullptr && display_->screen_asleep();
+        }
+        if (new_press) {
             ESP_LOGI(TAG, "PWR down (screen %s)", pwr_press_woke_ ? "asleep" : "awake");
             if (pwr_press_woke_) {
                 OnUserInput();
             }
-        });
-        // Stock V2 power handling: a 2 s press releases the EXIO6 latch. It is
-        // armed only after PWR has been released once, so the long press used
-        // to switch the board on does not switch it straight back off.
-        pwr_button_.OnLongPress([this]() {
-            pwr_long_fired_ = true;
-            if (pwr_control_enabled_) {
-                pwr_control_enabled_ = false;
-                ESP_LOGI(TAG, "PWR long press: releasing power latch (EXIO6)");
-                CyberdeckSettings::GetInstance().FlushNow();  // pending debounced writes
-                TamaGame::GetInstance().FlushNow();           // pet + last simulated RTC minute
-                SetExio(EXIO_PWR_HOLD, 0, "EXIO6 low");  // power off (battery only)
+        }
+        StartPwrSampling();
+    }
+
+    void StartPwrSampling() {
+        if (pwr_timer_ == nullptr) {
+            esp_timer_create_args_t args = {};
+            args.callback = [](void* arg) { static_cast<CyberdeckBoard*>(arg)->OnPwrSample(); };
+            args.arg = this;
+            args.name = "pwr_hold";
+            if (esp_timer_create(&args, &pwr_timer_) != ESP_OK) {
+                pwr_timer_ = nullptr;
+                ESP_LOGE(TAG, "PWR: sampling timer not created");
+                return;
             }
-        });
-        pwr_button_.OnPressUp([this]() {
-            bool matched = pwr_down_seen_;
-            pwr_down_seen_ = false;
+        }
+        if (!esp_timer_is_active(pwr_timer_)) {
+            esp_timer_start_periodic(pwr_timer_, PWR_SAMPLE_MS * 1000);
+        }
+    }
+
+    // esp_timer task, every PWR_SAMPLE_MS while a press is tracked.
+    void OnPwrSample() {
+        const bool pressed = gpio_get_level(PWR_BUTTON_GPIO) == 0;
+        const int64_t now = esp_timer_get_time();
+        PwrHoldTracker::Event ev = PwrHoldTracker::kNone;
+        bool keep_running = true;
+        bool woke = false;
+        {
+            std::lock_guard<std::mutex> lock(pwr_mutex_);
             if (!pwr_control_enabled_) {
-                // The release of the press that switched the board on.
-                pwr_control_enabled_ = true;
-                return;
+                // Arming: the press that switched the board on must be
+                // released (debounced) before PWR can lock or power off.
+                if (pressed) {
+                    pwr_arm_high_since_ = -1;
+                } else if (pwr_arm_high_since_ < 0) {
+                    pwr_arm_high_since_ = now;
+                } else if (now - pwr_arm_high_since_ >= PWR_RELEASE_DEBOUNCE_MS * 1000LL) {
+                    pwr_control_enabled_ = true;
+                    keep_running = false;
+                    ESP_LOGI(TAG, "PWR released after power-on: lock / power-off armed");
+                }
+            } else {
+                ev = pwr_hold_.Sample(now, pressed);
+                keep_running = pwr_hold_.active();
+                woke = pwr_press_woke_;
             }
-            if (!matched) {
-                // A release without its press (e.g. a spurious event at boot)
-                // must never lock the screen.
-                ESP_LOGW(TAG, "PWR up without a press-down: ignored");
-                return;
+        }
+        if (!keep_running && pwr_timer_ != nullptr) {
+            esp_timer_stop(pwr_timer_);
+        }
+        switch (ev) {
+            case PwrHoldTracker::kCue:
+                if (display_ != nullptr && !display_->screen_asleep()) {
+                    ESP_LOGI(TAG, "PWR held %d ms: power-off armed", PWR_HOLD_CUE_MS);
+                    display_->ShowNotification("Hold to power off...", PWR_LONG_PRESS_MS - PWR_HOLD_CUE_MS + 1500);
+                }
+                break;
+            case PwrHoldTracker::kShortRelease:
+                if (!woke && display_ != nullptr) {
+                    ESP_LOGI(TAG, "PWR click: screen lock");
+                    display_->LockScreen();
+                }
+                break;
+            case PwrHoldTracker::kLongRelease:
+                ESP_LOGI(TAG, "PWR released after %d+ ms: no lock, no power-off", PWR_CLICK_MAX_MS);
+                break;
+            case PwrHoldTracker::kPowerOff:
+                StartPowerOff();
+                break;
+            case PwrHoldTracker::kNone:
+                break;
+        }
+    }
+
+    // 2 s hold reached with PWR still down. The work runs on its own task: the
+    // NVS flushes used to run inside the button callback's small stack.
+    void StartPowerOff() {
+        if (shutting_down_.exchange(true)) {
+            return;
+        }
+        ESP_LOGI(TAG, "PWR long press: powering off");
+        if (xTaskCreate([](void* arg) {
+                static_cast<CyberdeckBoard*>(arg)->PowerOffTask();
+                vTaskDelete(nullptr);
+            }, "pwr_off", 6144, this, 10, nullptr) != pdPASS) {
+            PowerOffTask();  // no memory for a task: do it here
+        }
+    }
+
+    void PowerOffTask() {
+        // Dark at once (no fade), then save everything.
+        SetExio(EXIO_LCD_BL_EN, 0, "EXIO1 low");
+        deck_backlight()->SetLevel(0);
+        CyberdeckSettings::GetInstance().FlushNow();  // pending debounced writes
+        TamaGame::GetInstance().FlushNow();           // pet + last simulated RTC minute
+        g_pwr_off_magic = kPwrOffMagic;  // survives a brown-out reset, not a power loss
+        // Holding PWR keeps the board powered through the button, so it only
+        // switches off once the button is let go. Keep EXIO6 low the whole
+        // time: a reset during the rail's decay (brown-out) used to boot
+        // again and re-latch the power. Boot honours g_pwr_off_magic too.
+        if (!HoldPowerOffUntilReleased("PWR")) {
+            // Still running seconds after the release: USB-C powers the board.
+            ESP_LOGW(TAG, "Still powered after PWR release (USB-C?): power-off skipped");
+            g_pwr_off_magic = 0;
+            SetExio(EXIO_PWR_HOLD, 1, "EXIO6 high");
+            SetExio(EXIO_LCD_BL_EN, 1, "EXIO1 high");
+            if (display_ != nullptr && !display_->screen_asleep()) {
+                deck_backlight()->SetLevel(static_cast<uint8_t>(
+                    std::clamp<int>(CyberdeckSettings::GetInstance().Get().brightness, 10, 100)));
             }
-            if (pwr_long_fired_ || pwr_press_woke_) {
-                return;
+            {
+                std::lock_guard<std::mutex> lock(pwr_mutex_);
+                pwr_hold_ = MakePwrHoldTracker();
             }
-            if (display_ != nullptr) {
-                ESP_LOGI(TAG, "PWR click: screen lock");
-                display_->LockScreen();
+            shutting_down_ = false;
+        }
+    }
+
+    // Drives EXIO6 low every 20 ms until PWR has been released (debounced) and
+    // then for PWR_OFF_GRACE_MS more. On battery the power is gone by then;
+    // returning (false) means something else powers the board (USB-C).
+    bool HoldPowerOffUntilReleased(const char* why) {
+        int64_t released_since = -1;
+        int64_t last_log = 0;
+        while (true) {
+            SetExio(EXIO_PWR_HOLD, 0, "EXIO6 low");
+            const int64_t now = esp_timer_get_time();
+            if (gpio_get_level(PWR_BUTTON_GPIO) == 0) {
+                released_since = -1;
+                if (now - last_log > 2000000) {
+                    last_log = now;
+                    ESP_LOGI(TAG, "%s: power latch released; let go of PWR to switch off", why);
+                }
+            } else if (released_since < 0) {
+                released_since = now;
+            } else if (now - released_since > PWR_OFF_GRACE_MS * 1000LL) {
+                return false;
             }
-        });
+            vTaskDelay(pdMS_TO_TICKS(20) > 0 ? pdMS_TO_TICKS(20) : 1);
+        }
+    }
+
+    static PwrHoldTracker MakePwrHoldTracker() {
+        return PwrHoldTracker(PWR_RELEASE_DEBOUNCE_MS * 1000LL, PWR_CLICK_MAX_MS * 1000LL,
+                              PWR_HOLD_CUE_MS * 1000LL, PWR_LONG_PRESS_MS * 1000LL);
     }
 
     void OnUserInput() {
@@ -899,6 +1063,8 @@ private:
                  level ? "released, long press armed" : "held, arms on release");
         if (level) {
             pwr_control_enabled_ = true;
+        } else {
+            StartPwrSampling();  // arms once the power-on press is released
         }
     }
 
@@ -936,7 +1102,6 @@ private:
 
     bool late_init_done_ = false;
     PowerSaveLevel wifi_ps_level_ = PowerSaveLevel::BALANCED;  // last applied (for the log)
-    bool pwr_down_seen_ = false;  // a press-down came first (a lone press-up is ignored)
 
 public:
     // Same order as the stock V2 board (I2C -> TCA9554 -> QSPI -> panel ->
