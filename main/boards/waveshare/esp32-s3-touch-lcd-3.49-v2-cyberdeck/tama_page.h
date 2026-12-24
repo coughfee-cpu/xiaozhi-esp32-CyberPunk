@@ -111,6 +111,7 @@ private:
     uint16_t* eggs_ = nullptr;       // kEggTypes x 2 frames x 32 x 32 (egg choice)
     uint16_t* foe_[2] = {};          // 32 x 32 built-in foe frames
     uint16_t* foe_flash_ = nullptr;  // 32 x 32 (foe hit flash)
+    uint16_t shot_buf_[tama::kShotSize * tama::kShotSize] = {};  // tinted SD projectile
     uint16_t* poop_[2] = {};         // 12 x 12
     uint16_t* sick_icon_ = nullptr;  // 10 x 10
     uint16_t* heart_icon_ = nullptr; // 10 x 10

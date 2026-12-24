@@ -69,6 +69,18 @@ ENGINE_TEST = textwrap.dedent(
         assert(Advantage(Attr::kData, Attr::kVaccine) == 1 && Advantage(Attr::kVirus, Attr::kVaccine) == -1);
         assert(Advantage(Attr::kFree, Attr::kData) == 0 && Advantage(Attr::kData, Attr::kData) == 0);
         assert(AttrOf(3, 1) == Attr::kFree && AttrOf(3, kSlotBaby2) == Attr::kFree && AttrOf(3, 2) != Attr::kFree);
+        // Projectiles: Stage I-II blow the bubble (0); Stage III+ use 1..43.
+        std::set<int> shots;
+        for (int egg = 0; egg < kEggTypes; egg++) {
+            assert(ShotFor(egg, 0) == 0 && ShotFor(egg, 1) == 0 && ShotFor(egg, kSlotBaby2) == 0);
+            for (int l = 2; l < kLocalSpecies; l++) {
+                if (l == kSlotBaby2) continue;
+                const int sh = ShotFor(egg, l);
+                assert(sh >= 1 && sh < kShots && sh == (egg * 5 + l) % 43 + 1);
+                shots.insert(sh);
+            }
+        }
+        assert(kShots == 44 && kShotSize == 16 && shots.size() == 43);
 
         // A full life on egg_3 with day care: egg -> I -> II -> III -> IV, then
         // battles + a perfect record carry it to V, VI and Super Ultimate.
@@ -782,6 +794,92 @@ class ConvertSpritesTest(unittest.TestCase):
         for bad in ("0 egg8_01", "x egg1_01", "0 egg1_20", "0 dragon"):
             with self.assertRaises(ValueError):
                 tool.parse_map(bad)
+
+
+class ConvertFxTest(unittest.TestCase):
+    """tools/convert_tama_fx.py on a synthetic icon sheet (no Pillow needed)."""
+
+    WHITE = (255, 255, 255, 255)
+    GRAY = (224, 224, 224, 255)
+    INK = (0, 0, 0, 255)
+
+    @staticmethod
+    def load_tool():
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import convert_tama_fx
+        finally:
+            sys.path.pop(0)
+        return convert_tama_fx
+
+    def icon(self, i):
+        """8 x 8 test icon: a ring with open corners (the tile colour still shows
+        in the edge rows / columns) plus a per-icon pixel (index i % 36)."""
+        g = [[(x in (0, 7) or y in (0, 7)) and not (x in (0, 7) and y in (0, 7)) for x in range(8)]
+             for y in range(8)]
+        k = i % 36
+        g[1 + k // 6][1 + k % 6] = True
+        return g
+
+    def sheet(self, tool, cols=11, rows=4, tile=36, gap=9, x0=56, y0=142):
+        w, h = x0 + cols * (tile + gap) + 10, y0 + rows * (tile + gap) + 10
+        px = [[self.WHITE] * w for _ in range(h)]
+        for y in range(30, 80):  # a black title above the tiles
+            for x in range(60, 300):
+                if (x // 7 + y // 9) % 2 == 0:
+                    px[y][x] = self.INK
+        for r in range(rows):
+            for c in range(cols):
+                ox, oy = x0 + c * (tile + gap), y0 + r * (tile + gap)
+                g = self.icon(r * cols + c)
+                for y in range(tile):
+                    for x in range(tile):
+                        # 8 source pixels over 36 -> blocks of 4 and 5 px, like a resized sheet.
+                        on = g[int((y + 0.5) * 8 / tile)][int((x + 0.5) * 8 / tile)]
+                        px[oy + y][ox + x] = self.INK if on else self.GRAY
+        return tool.Pixels(w, h, px)
+
+    def test_detects_and_converts(self):
+        tool = self.load_tool()
+        px = self.sheet(tool)
+        tile = tool.tile_color(px)
+        self.assertEqual(tile[:3], (224, 224, 224))
+        self.assertEqual(tool.detect_tiles(px, tile), (56, 142, 36, 36, 45, 45, 11, 4))
+        with tempfile.TemporaryDirectory() as tmp:
+            files, grid, n = tool.convert(px, tmp)
+            self.assertEqual(n, 8)
+            self.assertEqual(len(files), 44)
+            self.assertTrue(files[0].endswith(os.path.join("tama_sprites", "fx", "shot_00.bin")))
+            self.assertTrue(files[43].endswith("shot_43.bin"))
+            for i in (0, 5, 17, 43):
+                data = Path(files[i]).read_bytes()
+                self.assertEqual(data[:8], b"TMA1" + struct.pack("<HH", 16, 16))
+                img = struct.unpack("<256H", data[8:])
+                g = self.icon(i)
+                # Every source pixel becomes an exact 2 x 2 block: ink black, tile keyed out.
+                for y in range(16):
+                    for x in range(16):
+                        want = 0x0000 if g[y // 2][x // 2] else tool.KEY
+                        self.assertEqual(img[y * 16 + x], want, (i, x, y))
+            # A single tile as a species' own shot.bin.
+            cells = [tool.tile_ink(px, grid, c, r, tile) for r in range(4) for c in range(11)]
+            one = os.path.join(tmp, "tama_sprites", "egg3_14", "shot.bin")
+            tool.write_shot(one, tool.to_shot(cells[5], n))
+            self.assertEqual(Path(one).read_bytes(), Path(files[5]).read_bytes())
+        # A sheet at an integer scale (12 x 12 icons, 3 px blocks) centres in 16 x 16.
+        px2 = tool.Pixels(60, 30, [[self.WHITE] * 60 for _ in range(30)])
+        for c in range(3):
+            for y in range(36 // 3):
+                for x in range(12):
+                    px2.rows[4 + y][4 + c * 18 + x] = self.INK if (x // 3 + y // 3) % 2 else self.GRAY
+        t2 = tool.tile_color(px2)
+        grid2 = tool.detect_tiles(px2, t2)
+        self.assertEqual(grid2[:5] + grid2[6:], (4, 4, 12, 12, 18, 3, 1))  # one row: no vertical pitch
+        cells2 = [tool.tile_ink(px2, grid2, c, 0, t2) for c in range(3)]
+        self.assertEqual(tool.icon_cells(cells2), 4)
+        img = tool.to_shot(cells2[0], 4)  # 4 cells x 4 = 16
+        self.assertEqual(img[0], tool.KEY)
+        self.assertEqual(img[4], 0x0000)
 
 
 if __name__ == "__main__":

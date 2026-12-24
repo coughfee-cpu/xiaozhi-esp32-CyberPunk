@@ -459,6 +459,15 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       writing); `sprite()` returns nullptr until loaded. Requests before the SD mount are
       served at the end of the preload. Missing poses fall back to idle, then to the built-in
       art. Sick pets always use the built-in art.
+    - **Battle projectiles** (PR #29): optional `/sdcard/tama_sprites/fx/shot_00..43.bin`
+      (16 x 16, `kShots 44`, `kShotSize 16`) are cached with the preload; a species folder's
+      `shot.bin` is loaded with its frame set (slot 0 / 1). `TamaCache::shot(slot, species)`
+      returns the override, else `fx/shot_<ShotFor(egg, local)>` (Stage I-II: 0, the bubble;
+      III+: `(egg * 5 + local) % 43 + 1`, pure, host-tested), else nullptr: the procedural orb.
+      `TintShot` paints dark pixels in the attacker's accent (CRITICAL: 3x, white / pink
+      flicker); the foe's shot is mirrored. `tools/convert_tama_fx.py` (tile-colour grid
+      detection, native icon grid, exact integer upscale) makes the set from the user's own
+      sheet. No icon sheet is committed.
     - **Voice:** `self.tama.train` (`fight`), `self.tama.battle_wild`, `self.tama.colosseum`
       (`cup`), registered in `RegisterTamaBattleTools` (noinline). `select_egg` takes
       `egg_1`..`egg_7` or a name word. `get_status` adds `species_id`, `stage_number`,
@@ -562,6 +571,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   4 Stadium cups with trophies and unlocks, Field Guide, save v4 (v1-v3 migrate),
   optional SD pose frame sets + `tools/convert_tama_sprites.py`, voice tools `train` /
   `battle_wild` / `colosseum` (§0.2 rule 22). On-device check pending.
+- **TAMA battle projectiles (PR #29):** optional SD shot icons (`fx/shot_00..43`, per-species
+  `shot.bin`), stage-aware choice, accent tint, mirrored foe shots, CRITICAL flash,
+  `tools/convert_tama_fx.py` (§0.2 rule 22). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
