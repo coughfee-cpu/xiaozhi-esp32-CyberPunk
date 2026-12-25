@@ -116,6 +116,8 @@ private:
     void CatchUpLocked(time_t now);
     void PublishLocked(const tama::Result& r);
     static void AddBattleJson(cJSON* root, const tama::Engine& e);
+    // Date / clock / festival / room line in the serial log (PR #39).
+    void LogSeasonLocked(int32_t today) const;
 
     mutable std::mutex mutex_;
     tama::Engine engine_;
@@ -134,6 +136,7 @@ private:
     Event event_;
     std::atomic<uint32_t> event_seq_{0};
     std::atomic<bool> low_power_{false};
+    int32_t logged_day_ = -1;  // the date LogSeasonLocked last reported (-1: none yet)
 };
 
 #endif  // CYBERDECK_TAMA_GAME_H

@@ -1,6 +1,7 @@
 #ifndef CYBERDECK_TAMA_SEASON_H
 #define CYBERDECK_TAMA_SEASON_H
 
+#include <cstddef>
 #include <cstdint>
 
 // Seasonal festival rooms (PR #37). Pure (no clock, ESP-IDF or LVGL): the
@@ -36,6 +37,8 @@ bool DayNumber(int32_t yyyymmdd, int32_t& days);
 Festival FestivalOn(int32_t yyyymmdd);
 const char* FestivalName(Festival f);  // "Christmas", ... ; "none"
 const char* FestivalId(Festival f);    // "christmas", ... ; "none" (get_status)
+// "2026-12-25", or "unknown" for 0 / an invalid date (get_status, boot log).
+void FormatDate(int32_t yyyymmdd, char* out, size_t size);
 
 }  // namespace tama::season
 

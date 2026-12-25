@@ -43,7 +43,7 @@ public:
     // its idle frame with a distress cue.
     enum SpriteFrame : uint8_t {
         kIdle0 = 0, kIdle1, kEat0, kEat1, kSleep0, kSleep1, kRefuse, kHappy, kAngry,
-        kHurt0, kHurt1, kAttack, kSad, kCutin, kSick0, kSick1, kSpriteFrames
+        kHurt0, kHurt1, kAttack, kSad, kCutin, kSick0, kSick1, kAngry0, kAngry1, kSpriteFrames
     };
     static constexpr int kSpriteSlots = 2;
     static const char* SpriteFrameName(int frame);

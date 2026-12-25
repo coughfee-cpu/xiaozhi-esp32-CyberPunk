@@ -38,6 +38,28 @@ struct Meter {
     int left_ms() const { return elapsed_ms >= kMeterTimeoutMs ? 0 : kMeterTimeoutMs - elapsed_ms; }
 };
 
+// Gauge geometry (PR #39). The page draws the three bands pixel by pixel from
+// ZoneAtPx(), so each band is exactly the meters of its outcome:
+//   SINGLE 1-49 (1 shot), DOUBLE 50-84 (2 staggered shots), CRITICAL 85-100
+//   (1 big flickering 4 HP shot, the only best attack).
+// MarkerPx() is the centre of a meter's cell, so the marker always sits in
+// the band of the outcome it locks: ZoneAtPx(MarkerPx(m, w), w) == ShotOf(m)
+// for every meter and any width >= kMeterMax (host-tested).
+inline int ClampMeter(int meter) {
+    return meter < 1 ? 1 : meter > battle::kMeterMax ? battle::kMeterMax : meter;
+}
+inline int MarkerPx(int meter, int w) { return ((2 * (ClampMeter(meter) - 1) + 1) * w) / (2 * battle::kMeterMax); }
+inline battle::Zone ZoneAtPx(int px, int w) { return battle::ShotOf(px * battle::kMeterMax / w + 1); }
+inline int FirstMeterOf(battle::Zone z) {
+    return z == battle::Zone::kCritical ? battle::kCriticalFromMeter
+           : z == battle::Zone::kDouble ? battle::kDoubleFromMeter
+                                        : 1;
+}
+// First pixel of a band (the divider is drawn there).
+inline int ZoneStartPx(battle::Zone z, int w) {
+    return ((FirstMeterOf(z) - 1) * w + battle::kMeterMax - 1) / battle::kMeterMax;
+}
+
 // ---------------------------------------------------------------- shot plan
 
 // Actors on the battle screen.

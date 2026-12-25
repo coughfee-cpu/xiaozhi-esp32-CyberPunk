@@ -499,7 +499,8 @@ class TamaEarnWiringTest(unittest.TestCase):
         adds = re.findall(r"s_\.credits \+=", self.engine)
         self.assertEqual(len(adds), 1)
         self.assertIn("int Engine::Earn(earn::Source source, int amount)", self.engine)
-        self.assertIn("engine_.SetToday(Today())", self.game)
+        self.assertIn("const int32_t local_day = Today();", self.game)
+        self.assertIn("engine_.SetToday(local_day)", self.game)
         self.assertIn('cJSON_AddObjectToObject(root, "earnings")', self.game)
 
     def test_icon_shop(self):

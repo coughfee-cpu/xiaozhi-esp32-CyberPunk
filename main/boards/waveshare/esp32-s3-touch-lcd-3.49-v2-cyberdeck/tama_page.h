@@ -258,6 +258,7 @@ private:
     Heart hearts_[6] = {};
     tama::anim::RefuseShake refuse_;  // a refused action: head shake (PR #38)
     tama::anim::EdgePatrol patrol_;   // wall arrival: face it, attack pose x2 (PR #38)
+    tama::anim::RoamPicker roam_;     // next walk target: every 2nd a wall (PR #39)
     uint32_t last_tick_ms_ = 0;       // a long gap (tab hidden / locked) cancels both
     // Floating "+N" coin cue (PR #38): any rise of the credits snapshot.
     lv_obj_t* coin_label_ = nullptr;

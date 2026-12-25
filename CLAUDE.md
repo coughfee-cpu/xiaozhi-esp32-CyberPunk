@@ -495,7 +495,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       runs the page timer is 40 ms (`period_ms()`, re-timed by `CyberdeckDisplay::OnTamaTick`),
       else 125 ms. Pre-checks use a throwaway `EngineCopy()`. A battle never rebuilds the
       panel inside a row's click (`panel_dirty_`).
-    - **SD pose frames:** `/sdcard/tama_sprites/<egg<E>_<NN>>/<pose>.bin` (16 poses since PR #37, 32 x 32
+    - **SD pose frames:** `/sdcard/tama_sprites/<egg<E>_<NN>>/<pose>.bin` (18 poses since PR #39, 32 x 32
       TMA1). `TamaCache::RequestSprites(slot, species)` (slot 0 pet, 1 foe) loads them on a
       short-lived background task (atomics `sprite_want_` / `sprite_have_`, -2 while
       writing); `sprite()` returns nullptr until loaded. Requests before the SD mount are
@@ -759,10 +759,44 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - **Edge patrol** (`anim::EdgePatrol`): idle at `kRoamMin` / `kRoamMax` while awake,
       healthy, not eating / hopping / flushing / refusing / fighting: turn 250 ms, attack
       375, gap 250, attack 375 (SD `attack` frame + 4 px lunge toward the wall), then roam
-      back inward; re-armed only after 24 px inside. 1 in 4 roam targets is a wall.
+      back inward; re-armed only after 24 px inside. Since PR #39 every arrival attacks
+      (`kAttackPercent` 100) and `anim::RoamPicker` picks the walks (rule 29).
       Silent, no counters, no projectile / flash.
     - Both animations run on elapsed page-timer ms; a fight, sleep, a WC flush or a > 1 s
       gap between ticks (tab hidden, screen locked) cancels them.
+
+29. **Patrol, shot meter, Christmas room, angry pose (PR #39).** Original content only.
+    - **Edge patrol cadence:** `anim::RoamPicker` (pure, `tama_anim.h`): every 2nd walk
+      (`kWallEvery`) ends at a wall, the first the farther one, then strictly alternating
+      left / right; the walks between cross >= 1/3 of the room. `EdgePatrol::kAttackPercent`
+      (100) is the one constant for the attack rate on arrival; a skipped arrival disarms
+      like a finished one (no re-roll at the wall). PR #38 guards unchanged.
+    - **Shot meter bands:** the cutoffs stay 1-49 SINGLE (1 shot, 2 HP), 50-84 DOUBLE (2
+      staggered shots), 85-100 CRITICAL (1 big 4 HP flickering shot, the only best attack).
+      The gauge draws each band from `vs::ZoneAtPx` / `vs::ZoneStartPx` and the marker at
+      `vs::MarkerPx` (pure, `tama_vs_flow.h`: the marker is always in its outcome's band,
+      host-tested for every meter). Bands: green / cyan / hot pink (dim when locked), a
+      divider with white ticks at each cutoff, 1 dot / 2 dots / a star inside. Cause of the
+      mismatch: the SINGLE band was near-black (`0x2A3048`), so cyan DOUBLE read as the
+      first bar. The 4 s timeout locks at 40 = SINGLE.
+    - **Christmas room:** the date path was right (`Today()` = `tm_mon + 1`, Dec 25 ->
+      Christmas, year guard 2025, UTC+8 already in the system time from the server offset /
+      RTC). Causes found: lights-off nights tint the room to ~30 % (the tree vanished; now
+      `FestivalOverlay` is drawn again after `NightTint` in `RenderSleeper`), the wallet
+      could cover the star (tree moved to `kTreeX` 250), and a room bought / equipped by
+      hand turns AUTO off with no hint (BG shelf now says so, the OWNED AUTO tile has the
+      SEASON dot and names today's festival room). `InitV6` already gives default-room
+      saves AUTO. `get_status` adds `date` (`season::FormatDate`, "unknown" with no clock),
+      `time_synced`, `active_season`; the serial log prints `Clock: date ... festival ...
+      room ... (AUTO / manual)` on the first tick after load and on every date change.
+    - **Angry pose:** `angry.bin` was already loaded (`kAngry`) but only drawn for a lost
+      battle. Poses 17-18 `angry_0` / `angry_1` added (`kSpriteFrames` 18, converter
+      `POSES`). `pose::PickPetPose(want = kAngry)`: `angry.bin` -> `angry_0/1` -> SD idle ->
+      SD attack -> built-in; sick still picks hurt first. `pose::BattleWant` (pure): hit ->
+      hurt, own volley -> attack, banner / won result -> happy, otherwise (intro, shot
+      meter, prompt, the other side's volley) angry. Pet and foe 1 (`FoeFrame` uses the
+      same chain); the 2v2 ally / foe 2 keep built-in art. The habitat pet is angry while a
+      `WILD` foe waits on the VS screen.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -906,6 +940,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   evolutions with a `+¥` cue and a `get_status.earnings` breakdown, pixel-icon shop tabs,
   icon item grid with select-then-act, refuse head shake, wall patrol attack, save v7
   (§0.2 rule 28). On-device check pending.
+- **Patrol, meter, Christmas, angry (PR #39):** wall patrol every other walk, shot meter
+  bands drawn from the outcome cutoffs (visible SINGLE band, dividers, shot-count marks),
+  festival lights through the night tint, tree clear of the wallet, AUTO hints, date /
+  clock / season in `get_status` and the serial log, `angry.bin` in enemy encounters
+  (§0.2 rule 29). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps

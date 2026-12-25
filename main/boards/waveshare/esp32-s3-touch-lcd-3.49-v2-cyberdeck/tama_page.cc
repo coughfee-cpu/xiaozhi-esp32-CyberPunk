@@ -1238,6 +1238,13 @@ void TamaPage::BuildShopShelf() {
     }
     AddItemGrid(slots, n);
     AddShopAction();
+    if (cat == shop::Category::kBg && fest != season::Festival::kNone && !st_.bg_auto) {
+        // PR #39: a room picked by hand (buying / equipping one turns AUTO off)
+        // hides the festival room; say where AUTO is.
+        char buf[72];
+        snprintf(buf, sizeof(buf), "AUTO is off: BAG > BG > AUTO shows the %s room.", season::FestivalName(fest));
+        AddText(buf, kYellow);
+    }
 }
 
 void TamaPage::BuildOwned() {
@@ -1255,7 +1262,11 @@ void TamaPage::BuildOwned() {
     char t[12];
     switch (cat) {
         case shop::Category::kBg:
-            add(kSelAuto, st_.bg_auto ? kSlotEquipped : 0, "AUTO");
+            // AUTO first; on a festival day it carries the SEASON dot (PR #39).
+            add(kSelAuto,
+                static_cast<uint8_t>((st_.bg_auto ? kSlotEquipped : 0) |
+                                     (season::FestivalOn(today_) != season::Festival::kNone ? kSlotSeason : 0)),
+                "AUTO");
             for (int b = 0; b < kRooms; b++) {
                 if (!probe.owns_bg(b)) continue;
                 add(b, !st_.bg_auto && st_.bg_equipped == b ? kSlotEquipped : 0, b < kBackgrounds ? "ROOM" : "FEST");
@@ -1300,7 +1311,16 @@ void TamaPage::BuildOwned() {
     AddItemGrid(slots, n);
     AddShopAction();
     if (cat == shop::Category::kBg) {
-        AddText("AUTO shows the festival room in season, else your room.", kDim);
+        const season::Festival fest = season::FestivalOn(today_);
+        if (fest != season::Festival::kNone) {
+            char buf[72];
+            snprintf(buf, sizeof(buf), "AUTO today: the %s room%s", season::FestivalName(fest),
+                     st_.bg_auto ? " (on)." : ". Tap AUTO.");
+            AddText(buf, st_.bg_auto ? kMagenta : kYellow);
+        } else {
+            AddText(today_ == 0 ? "AUTO needs the clock (Wi-Fi time or RTC)." : "AUTO shows the festival room in season, else your room.",
+                    kDim);
+        }
     }
 }
 
@@ -1694,8 +1714,11 @@ void TamaPage::UpdateRoaming() {
         const bool eligible = st_.sleep == 0 && st_.sick == 0 && !st_.choosing_egg && stg != Stage::kEgg &&
                               eat_ticks_ == 0 && hop_ticks_ == 0 && !flush_.active() && !refuse_.active() &&
                               !fight_shown();
+        const bool arriving = eligible && motion_ == Motion::kIdle && patrol_.phase() == anim::EdgePatrol::Phase::kArmed &&
+                              patrol_.AtWall(static_cast<int>(pet_x_));
+        const int roll = arriving ? static_cast<int>(rnd(100)) : 0;  // vs anim::EdgePatrol::kAttackPercent
         if (patrol_.Update(static_cast<int>(pet_x_), motion_ == Motion::kIdle, eligible,
-                           static_cast<int>(period_ms()))) {
+                           static_cast<int>(period_ms()), roll)) {
             const bool at_left = pet_x_ < kHabW / 2;
             const int half = (kRoamMax - kRoamMin) / 2;
             target_x_ = static_cast<float>(at_left ? kRoamMin + half + static_cast<int>(rnd(half))
@@ -1745,11 +1768,9 @@ void TamaPage::UpdateRoaming() {
     }
     if (--motion_ticks_ <= 0) {
         motion_ = Motion::kWalk;
-        if (rnd(4) == 0) {  // now and then patrol to a wall (edge patrol)
-            target_x_ = static_cast<float>(rnd(2) ? kRoamMin : kRoamMax);
-        } else {
-            target_x_ = static_cast<float>(kRoamMin + static_cast<int>(rnd(kRoamMax - kRoamMin)));
-        }
+        // PR #39: every 2nd walk ends at the farther wall (edge patrol), the
+        // others cross at least a third of the room (anim::RoamPicker).
+        target_x_ = static_cast<float>(roam_.Next(static_cast<int>(pet_x_), kRoamMin, kRoamMax, rnd(0x7FFFFFFF)));
         face_left_ = target_x_ < pet_x_;
     }
 }
@@ -1866,6 +1887,8 @@ void TamaPage::Render() {
     } else if (patrol_.attacking()) {
         pose = TamaCache::kAttack;  // SD attack pose, else idle + a lunge
         x += patrol_.lunge();
+    } else if (st_.pending_foe >= 0 && screen_ == Screen::kBattle && motion_ != Motion::kWalk) {
+        pose = TamaCache::kAngry;  // PR #39: a WILD foe is waiting on the VS menu (stand-off)
     } else if (st_.happy <= kAlertLow && motion_ != Motion::kWalk) {
         pose = TamaCache::kSad;
     }
@@ -1997,6 +2020,12 @@ void TamaPage::RenderSleeper(int x, bool in_bed) {
     }
     if (st_.lights_off) {
         art::NightTint(frame_, kHabW * kHabH);
+        if (festival_ != 0) {
+            // PR #39: the festival lights (tree ornaments + star, snow,
+            // fireworks, lanterns...) glow through the night palette instead
+            // of dimming to 30 %. The bed is at the left wall, clear of the tree.
+            art::FestivalOverlay(frame_, kHabW, kHabH, festival_, ticks_);
+        }
     }
     // Three Zs drifting up and growing, drawn after the tint so they glow.
     for (int k = 0; k < 3; k++) {
@@ -2292,15 +2321,16 @@ const uint16_t* TamaPage::PetFrame(int sd_frame, int fallback) const {
     return pet_[fallback & 1];
 }
 
+// The first foe's frame: its SD set through the same pose chain as the pet
+// (angry.bin -> angry_0/1 -> idle -> attack in a standoff), else built-in.
 const uint16_t* TamaPage::FoeFrame(int sd_frame, int fallback) const {
     auto& cache = TamaCache::GetInstance();
     foe_art_left_ = cache.sprite_faces_left(1, bfoe_);
-    if (const uint16_t* sd = cache.sprite(1, bfoe_, sd_frame); sd != nullptr) {
-        return sd;
-    }
-    if (const uint16_t* idle = cache.sprite(1, bfoe_, fallback ? TamaCache::kIdle1 : TamaCache::kIdle0);
-        idle != nullptr) {
-        return idle;
+    const pose::Pick pick = pose::PickPetPose(cache.sprite_frames(1, bfoe_), sd_frame, fallback & 1, false);
+    if (pick.frame >= 0) {
+        if (const uint16_t* sd = cache.sprite(1, bfoe_, pick.frame); sd != nullptr) {
+            return sd;
+        }
     }
     foe_art_left_ = false;
     return foe_[fallback & 1];
@@ -2750,10 +2780,11 @@ void TamaPage::DrawActor(int actor, int x, int y, int anim) {
     const uint16_t* spr = nullptr;
     bool art_left = false;
     if (actor == vs::kPet || actor == vs::kFoe1) {
-        const int pose = flash_[actor] > 0 ? (anim ? TamaCache::kHurt1 : TamaCache::kHurt0)
-                         : attacking       ? TamaCache::kAttack
-                         : result          ? ((won == mine) ? TamaCache::kHappy : (mine ? TamaCache::kAngry : TamaCache::kSad))
-                                           : (anim ? TamaCache::kIdle1 : TamaCache::kIdle0);
+        // PR #39: the standoff (intro, shot meter, prompt, the other side's
+        // volley) is the angry pose: angry.bin, else angry_0/1, else idle /
+        // attack (sprite_pose.h); hits, shots and the result keep theirs.
+        const int pose = pose::BattleWant(flash_[actor] > 0, attacking, result, ph == vs::Phase::kBanner,
+                                          won == mine, mine, anim);
         const int fallback = attacking ? 1 : anim;
         if (actor == vs::kPet) {
             spr = PetFrame(pose, fallback);
@@ -2927,13 +2958,37 @@ void TamaPage::RenderBattle() {
     if (ph != vs::Phase::kPrompt) {
         const bool live = ph == vs::Phase::kMeter && !flow_.volley_ready;
         FillRect(frame_, kGaugeX - 2, kGaugeY - 2, kGaugeW + 4, kGaugeH + 4, C565(live ? 0xE8F7FF : 0x5A6A8A));
-        const int strike = kGaugeX + kGaugeW * battle::kStrikeFrom / battle::kGaugeMax;
-        const int crit = kGaugeX + kGaugeW * battle::kCriticalFrom / battle::kGaugeMax;
-        FillRect(frame_, kGaugeX, kGaugeY, strike - kGaugeX, kGaugeH, C565(0x2A3048));
-        FillRect(frame_, strike, kGaugeY, crit - strike, kGaugeH, C565(live ? 0x00F0FF : 0x00606A));
-        FillRect(frame_, crit, kGaugeY, kGaugeX + kGaugeW - crit, kGaugeH, C565(live ? 0xFF2E97 : 0x6A1040));
+        // PR #39: three clearly coloured bands, each exactly the meters of its
+        // outcome (vs::ZoneAtPx): SINGLE green (1 shot), DOUBLE cyan (2 shots),
+        // CRITICAL hot pink (the big shot). The old SINGLE band was near-black,
+        // so the cyan DOUBLE band read as the "first" bar.
+        static constexpr uint32_t kBandLive[3] = {0x39FF14, 0x00F0FF, 0xFF2E97};
+        static constexpr uint32_t kBandDim[3] = {0x1A6A0A, 0x00606A, 0x6A1040};
+        for (int z = 0; z < 3; z++) {
+            const auto zone = static_cast<battle::Zone>(z);
+            const int x0 = vs::ZoneStartPx(zone, kGaugeW);
+            const int x1 = z == 2 ? kGaugeW : vs::ZoneStartPx(static_cast<battle::Zone>(z + 1), kGaugeW);
+            FillRect(frame_, kGaugeX + x0, kGaugeY, x1 - x0, kGaugeH, C565(live ? kBandLive[z] : kBandDim[z]));
+            if (z > 0) {  // divider: a dark line through the bar, white ticks past the frame
+                FillRect(frame_, kGaugeX + x0, kGaugeY, 1, kGaugeH, C565(0x05060F));
+                FillRect(frame_, kGaugeX + x0, kGaugeY - 4, 1, 2, 0xFFFF);
+                FillRect(frame_, kGaugeX + x0, kGaugeY + kGaugeH + 2, 1, 2, 0xFFFF);
+            }
+            // Shot count inside the band: 1 dot, 2 dots, a star (the big shot).
+            const int cx = kGaugeX + (x0 + x1) / 2, cy = kGaugeY + kGaugeH / 2;
+            const uint16_t ink = C565(0x05060F);
+            if (z == 0) {
+                FillRect(frame_, cx - 1, cy - 1, 2, 2, ink);
+            } else if (z == 1) {
+                FillRect(frame_, cx - 4, cy - 1, 2, 2, ink);
+                FillRect(frame_, cx + 2, cy - 1, 2, 2, ink);
+            } else {
+                FillRect(frame_, cx - 3, cy - 1, 7, 2, ink);
+                FillRect(frame_, cx - 1, cy - 3, 2, 6, ink);
+            }
+        }
         const int value = live || ph == vs::Phase::kMeter ? flow_.meter.value : flow_.meters[flow_.tag ? 1 : 0];
-        const int mx = kGaugeX + kGaugeW * (value - 1) / battle::kGaugeMax;
+        const int mx = kGaugeX + vs::MarkerPx(value, kGaugeW);
         FillRect(frame_, mx - 1, kGaugeY - 4, 3, kGaugeH + 8, live || (ticks_ & 2) ? 0xFFFF : C565(0x5A6A8A));
         DrawNumber(frame_, kGaugeX + kGaugeW + 8, kGaugeY - 1, value, live ? 0xFFFF : C565(0x5A6A8A));
         if (flow_.tag) {

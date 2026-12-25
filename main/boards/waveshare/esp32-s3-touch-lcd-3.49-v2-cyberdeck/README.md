@@ -369,7 +369,13 @@ ES7210 reference channel. The Cyberdeck differences are:
   - **Festivals:** Christmas (Dec 15-31), New Year (Jan 1-7), Lunar New Year,
     Hari Raya, Halloween (Oct 20-31) and Deepavali get their own animated room
     with AUTO (snow, fireworks, lanterns, pelita lamps, bats, diyas). Without a
-    valid clock the normal room shows.
+    valid clock the normal room shows. Buying or picking a room by hand turns
+    AUTO off: during a festival the BG shelf then says so, and the AUTO tile in
+    OWNED > BG carries the SEASON dot. With the lights off at night the
+    festival lights still glow. `self.tama.get_status` reports `date`
+    (`unknown` without a clock), `time_synced`, `active_season`, `room` and
+    `room_mode`, and the serial log prints a `Clock: date ...` line at boot and
+    on every date change.
   - **LOVE:** hearts (0-5) for the 10 explore NPCs plus 2 hidden visitors:
     Glitch-Phantom (lift or shake the deck between 22:00 and 04:00, once a night)
     and Solar-Kitsune (3,000+ steps in a day). At 5/5 a Stage IV+ pet can **MATE**: the
@@ -400,9 +406,14 @@ ES7210 reference channel. The Cyberdeck differences are:
     a 1-100 meter sweeps across the top of the habitat with its value and a
     time bar. Tap the habitat to lock it. In a 2v2 tag round lock METER 1
     (your pet, green `1`) then METER 2 (the CPU ally, cyan `2`). No tap in
-    4 s locks it at 40 (a SINGLE), so a fight never waits forever. SINGLE
-    fires 1 projectile, DOUBLE 2 staggered ones, CRITICAL one big projectile
-    flickering white / hot pink (Stage I-II pets still blow the bubble).
+    4 s locks it at 40 (a SINGLE), so a fight never waits forever. The bar
+    has three coloured bands, each exactly its outcome: green SINGLE (1-49,
+    one dot: 1 projectile), cyan DOUBLE (50-84, two dots: 2 staggered
+    projectiles), hot-pink CRITICAL (85-100, a star: one big projectile
+    flickering white / hot pink, the only best attack), with a divider at each
+    cutoff. Stage I-II pets still blow the bubble. While the meter sweeps
+    (and in the intro / prompt) the pet and the first foe show their `angry`
+    pose.
   - **Battle (1v1):** pet on the left, foe on the right, 10 HP pips over each,
     at most 6 rounds. The gauge stop is the shot meter (1-100): SINGLE (1-49)
     fires one shot for 2 HP, DOUBLE (50-84) two separately rolled shots for
@@ -478,8 +489,9 @@ ES7210 reference channel. The Cyberdeck differences are:
 - **Body language:** a refused action (asleep, too full, no money...) makes
   the pet shake its head left-right 4 times (1.6 s; SD `refuse` pose if the
   frame set has one, else its idle frame flipped; the accessory follows).
-  Now and then it patrols to a habitat wall, faces it and does its attack
-  pose twice (SD `attack` frame, else a 4 px lunge), then walks back. Both are
+  Every other walk ends at a habitat wall (alternating left / right); there
+  it faces the wall and does its attack pose twice (SD `attack` frame, else a
+  4 px lunge), once per arrival, then walks back. Both are
   silent and cosmetic, only while awake and healthy, and stop for fights,
   sleep, eating and the WC flush.
 - **Saving:** NVS namespace `tama`, blob `pet` (versioned; v2 grew the menu, v3
@@ -504,8 +516,11 @@ ES7210 reference channel. The Cyberdeck differences are:
   u16 height, then RGB565 little-endian, with 0xF81F as the transparent colour.
 - **Pose frame sets (optional):** `/sdcard/tama_sprites/<species_id>/<pose>.bin`,
   32 × 32 each, poses `idle_0 idle_1 eat_0 eat_1 sleep_0 sleep_1 refuse happy
-  angry hurt_0 hurt_1 attack` plus optional `sad`, `cutin`, `sick_0` and
-  `sick_1`. A sick or injured pet shows `hurt_0` / `hurt_1` (alternating), else
+  angry hurt_0 hurt_1 attack` plus optional `sad`, `cutin`, `sick_0`,
+  `sick_1`, `angry_0` and `angry_1`. In an enemy encounter (a `WILD` foe
+  waiting on the VS screen, a fight's intro, the shot meter, a prompt) the pet
+  shows `angry.bin`, else `angry_0` / `angry_1`, else its idle frame, else
+  `attack`; the first foe does the same with its own set. A sick or injured pet shows `hurt_0` / `hurt_1` (alternating), else
   `sick_0` / `sick_1`, else its idle frame with a green tint and a shiver; the
   skull floats beside it. Only a species with no frames at all uses the
   built-in sick art. The pet's and

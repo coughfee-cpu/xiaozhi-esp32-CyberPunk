@@ -1362,7 +1362,9 @@ void Disc(Canvas& c, int cx, int cy, int r, uint16_t col) {
 }
 
 // Shared festival layout (static scene + animated layer use the same spots).
-constexpr int kTreeX = 310;                                    // Christmas tree centre
+// Christmas tree centre (PR #39: moved in from 310 so the wallet text at the
+// top right, x >= ~300, never covers its star; the light button is x >= 362).
+constexpr int kTreeX = 250;
 constexpr int kLanternX[5] = {40, 120, 200, 280, 360};         // Lunar New Year
 constexpr int kPelitaX[6] = {24, 84, 144, 264, 324, 384};      // Hari Raya
 constexpr int kDiyaX[7] = {18, 74, 130, 186, 242, 298, 354};   // Deepavali
