@@ -148,7 +148,9 @@ ES7210 reference channel. The Cyberdeck differences are:
   frame is drawn.
 - **Unlock** with a PWR press or a **double tap** (two quick taps, lifted within
   0.5 s of each other and close together, each held at least ~0.1 s; neither tap presses anything
-  underneath). The serial log shows `Lock: first tap` / `Lock: second tap`. A single tap, picking the
+  underneath). The serial log shows `Touch(locked): press at (x, y)` / `Touch(locked): release`
+  for every locked touch, then `Lock: first tap` / `Lock: second tap ... unlock`, or
+  `Lock: tap rejected (<reason>)` (held too long, bounce, ...). A single tap, picking the
   deck up, a low battery or Anya getting bored never wakes it.
 - **LOCK VOICE WAKE** (SET tab, off by default): off means the microphones, the
   wake word and the speaker codec power down right after locking (best battery). On keeps "Hi 小雯" / "Anya" working
@@ -356,8 +358,10 @@ ES7210 reference channel. The Cyberdeck differences are:
     free on every tick, offline too, and turns the lights off at bedtime, so no
     care mistakes happen. LIGHTS ON / OFF is here too.
 - **Training and battles (VS screen):**
-  - **TRAIN** (Stage II+, as often as you like while the pet is awake and
-    healthy; no cooldown, hungry pets may train): the habitat shows a power
+  - **TRAIN** (Stage II / Baby II and later, as often as you like while the
+    pet is awake and healthy; no cooldown, hungry pets may train; weight never
+    blocks it). Stage I (Baby I, the first hatched form) can't train yet: its
+    TRAIN row reads `AT STAGE II` and a tap says how long until Stage II. the habitat shows a power
     gauge sweeping WAIT → STRIKE → CRITICAL; tap the habitat 3 times. Every
     session counts as a training (it steers evolution) and burns 2 g of weight
     (never below the stage's minimum: 5 / 10 / 15 / 20 / 30 / 40 / 50 g from

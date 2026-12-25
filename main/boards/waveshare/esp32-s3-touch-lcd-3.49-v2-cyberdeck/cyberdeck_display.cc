@@ -1787,6 +1787,8 @@ void CyberdeckDisplay::EnterSleep(const char* reason) {
             lv_timer_pause(refr);  // no frames while locked
         }
     }
+    unlock_tap_.Reset();
+    CyberdeckPower::GetInstance().SetTouchLocked(true);  // touch read: locked pass-through
     SetTouchReadPeriod(LOCK_TOUCH_READ_MS);
     // Stop the 5 ms tick esp_timer; LVGL keeps time through lv_tick_set_cb.
     if (lvgl_port_stop() == ESP_OK) {
@@ -1802,6 +1804,7 @@ void CyberdeckDisplay::EnterSleep(const char* reason) {
 // frame is in panel RAM (OnSleepCheck lights it after 300 ms if none came).
 void CyberdeckDisplay::ExitSleepLocked() {
     CyberdeckPower::GetInstance().SetScreenAwake(true);
+    CyberdeckPower::GetInstance().SetTouchLocked(false);  // UI ghost filter back on (reset)
     asleep_ = false;
     unlock_tap_.Reset();
     lvgl_port_resume();
@@ -1851,10 +1854,15 @@ void CyberdeckDisplay::OnWakeCatcherPressed(lv_event_t* e) {
             self->unlock_tap_.Down(now, point.x, point.y);
             return;
         }
-        switch (self->unlock_tap_.Up(now)) {
+        const auto result = self->unlock_tap_.Up(now);
+        if (result == DoubleTapDetector::kNone) {
+            // Why this release didn't count (bounce merge, held too long, ...).
+            ESP_LOGI(TAG, "Lock: tap rejected (%s)", DoubleTapDetector::WhyName(self->unlock_tap_.why()));
+        }
+        switch (result) {
             case DoubleTapDetector::kFirstTap:
-                ESP_LOGI(TAG, "Lock: first tap at (%d, %d)", static_cast<int>(point.x),
-                         static_cast<int>(point.y));
+                ESP_LOGI(TAG, "Lock: first tap at (%d, %d) (%s)", static_cast<int>(point.x),
+                         static_cast<int>(point.y), DoubleTapDetector::WhyName(self->unlock_tap_.why()));
                 break;
             case DoubleTapDetector::kDoubleTap:
                 ESP_LOGI(TAG, "Lock: second tap at (%d, %d): unlock", static_cast<int>(point.x),

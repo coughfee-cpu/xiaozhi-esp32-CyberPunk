@@ -1154,9 +1154,16 @@ Result Engine::Train(int hits) {
         return r;
     }
     // Classic v-pet rules: no cooldown, no fatigue, no hunger limit. Only
-    // awake (above), Stage II+ and healthy.
+    // awake (above), Stage II (Baby II, kBaby2) or later, and healthy. Stage I
+    // (Baby I, kBaby, slot 1) is the only hatched form that can't train; the
+    // message names the stage that unlocks TRAIN (PR #34). Weight never blocks.
     if (!AtLeast(stage(), Stage::kBaby2)) {
-        return Fail("%s is too little to train (Stage II+)", species().name);
+        const int32_t left = minutes_to_next_stage();
+        if (left > 0) {
+            const unsigned m = static_cast<unsigned>(std::min<int32_t>(left, 99 * 60 + 59));
+            return Fail("Stage I (Baby I): TRAIN unlocks at Stage II in %uh%02um", m / 60, m % 60);
+        }
+        return Fail("Stage I (Baby I): TRAIN unlocks at Stage II (after its nap)");
     }
     if (s_.sick) {
         return Fail("%s is sick: heal it first", species().name);

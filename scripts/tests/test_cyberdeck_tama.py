@@ -20,6 +20,7 @@ ENGINE_TEST = textwrap.dedent(
     r"""
     #include <algorithm>
     #include <cassert>
+    #include <cstring>
     #include <cstdio>
     #include <set>
     #include "tama_art.h"
@@ -134,9 +135,45 @@ ENGINE_TEST = textwrap.dedent(
         assert(t.state().weight == MinWeight(Stage::kEgg));
         while (t.stage() != Stage::kBaby) t.TickMinute();
         Settle(t);
-        assert(!t.Train(3).ok && t.state().trainings == 0);  // Stage I: too little
+        {
+            // Stage I (Baby I, kBaby, slot 1) is the only hatched stage that can't
+            // train, and the refusal names the stage that unlocks it (PR #34).
+            assert(t.state().local == 1 && t.stage() == Stage::kBaby);
+            Result r1 = t.Train(3);
+            assert(!r1.ok && t.state().trainings == 0);
+            assert(strstr(r1.msg, "Stage I (Baby I)") && strstr(r1.msg, "unlocks at Stage II"));
+            // The device report: a Stage I pet with EFF 3 (trained before PR #33) at 6 g.
+            PetState b1 = t.state();
+            b1.effort = 3;
+            b1.weight = 6;
+            Engine e1;
+            assert(e1.Load(&b1, sizeof(b1)) && e1.stage() == Stage::kBaby);
+            assert(!e1.Train(3).ok && e1.state().weight == 6 && e1.state().effort == 3);
+            Engine egg;
+            egg.ChooseEgg(0);
+            Result re = egg.Train(3);
+            assert(!re.ok && strstr(re.msg, "incubating"));  // NeedsPet refuses an egg first
+        }
         while (t.stage() != Stage::kBaby2) t.TickMinute();
         Settle(t);
+        assert(t.state().local == kSlotBaby2 && StageOf(kSlotBaby2) == Stage::kBaby2);
+        {
+            // Stage II at its minimum (10 g) and 1 g above: weight never blocks
+            // training, the -2 g just clamps. (5 g is the Egg / Stage I floor.)
+            static_assert(MinWeight(Stage::kBaby) == 5 && MinWeight(Stage::kBaby2) == 10, "floors");
+            const uint8_t lo = MinWeight(Stage::kBaby2);
+            for (uint8_t w : {uint8_t(lo + 1), lo}) {
+                PetState b2 = t.state();
+                b2.weight = w;
+                Engine e2;
+                assert(e2.Load(&b2, sizeof(b2)) && e2.state().weight == w);
+                Result r2 = e2.Train(3);
+                assert(r2.ok && e2.state().weight == lo && e2.state().trainings == b2.trainings + 1);
+                assert(e2.Train(0).ok && e2.state().weight == lo);
+            }
+            // A light Stage I pet (5-6 g) is raised to the Stage II floor on evolving.
+            assert(t.state().weight >= lo);
+        }
         const uint8_t w0 = t.state().weight;
         assert(w0 >= MinWeight(Stage::kBaby2));
         assert(t.Train(3).ok && t.state().effort == 1 && t.state().strength == 1 && t.state().trainings == 1);
@@ -171,6 +208,13 @@ ENGINE_TEST = textwrap.dedent(
         assert(!t.CanBattle(chk) && !t.StartCup(0).ok);
         while (t.stage() != Stage::kTeen) t.TickMinute();
         Settle(t);
+        {
+            // Stage III+ trains too (at its own 10 g floor).
+            Engine e3;
+            PetState b3 = t.state();
+            b3.weight = MinWeight(Stage::kTeen);
+            assert(e3.Load(&b3, sizeof(b3)) && e3.Train(2).ok && e3.state().weight == MinWeight(Stage::kTeen));
+        }
         t.FeedSteps(10000, 20261224);  // lots of steps: 50 % encounter chance
         int foe = -1;
         for (int i = 0; i < 200 && foe < 0; i++) {
