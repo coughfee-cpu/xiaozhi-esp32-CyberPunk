@@ -246,9 +246,9 @@ PR40_TEST = textwrap.dedent(
 
     static void DamageTests() {
         using battle::Zone;
-        // The table: SINGLE 1 roll x 1 HP, DOUBLE 2 rolls x 1 HP, CRITICAL 1 roll x 4 HP.
-        static_assert(battle::kHitDamage == 1 && battle::kCritDamage == 4, "1 / 1+1 / 4 HP");
-        assert(battle::HitDamage(Zone::kSingle) == 1 && battle::HitDamage(Zone::kDouble) == 1 &&
+        // The table (PR #41): one roll per volley, SINGLE 1 HP, DOUBLE 2 HP, CRITICAL 4 HP.
+        static_assert(battle::kHitDamage == 1 && battle::kDoubleDamage == 2 && battle::kCritDamage == 4, "1 / 2 / 4 HP");
+        assert(battle::HitDamage(Zone::kSingle) == 1 && battle::HitDamage(Zone::kDouble) == 2 &&
                battle::HitDamage(Zone::kCritical) == 4);
         assert(battle::ShotsOf(Zone::kSingle) == 1 && battle::ShotsOf(Zone::kDouble) == 2 &&
                battle::ShotsOf(Zone::kCritical) == 1);
@@ -268,13 +268,13 @@ PR40_TEST = textwrap.dedent(
             for (int t = 0; t < 60; t++) {
                 const battle::Volley v = battle::Fire((t & 1) ? weak : strong, (t & 1) ? strong : weak, m, rng);
                 assert(v.zone == z && v.shots == battle::ShotsOf(z) && v.hits <= v.shots);
-                assert(v.damage == v.hits * battle::HitDamage(z));
+                assert(v.damage == (v.hits ? battle::HitDamage(z) : 0));
                 assert(v.crit == (z == Zone::kCritical && v.hits > 0));
                 seen[static_cast<int>(z)][v.damage] = true;
             }
         }
         assert(seen[0][0] && seen[0][1] && !seen[0][2]);                 // SINGLE: 0 or 1
-        assert(seen[1][0] && seen[1][1] && seen[1][2] && !seen[1][4]);   // DOUBLE: 0, 1 or 2
+        assert(seen[1][0] && !seen[1][1] && seen[1][2] && !seen[1][4]);  // DOUBLE: 0 or 2, never 1 (PR #41)
         assert(seen[2][0] && seen[2][4] && !seen[2][1] && !seen[2][2]);  // CRITICAL: 0 or 4
         // 1v1 (SPAR / wild / ADVENTURE / COLOSSEUM 1v1): player and foe (ai_meter) alike.
         for (int fm : {10, 60, 95}) {
@@ -287,11 +287,11 @@ PR40_TEST = textwrap.dedent(
                     const int me = b.me.hp, foe = b.foe.hp;
                     const battle::Exchange ex = b.Round(m);
                     assert(ex.zone == battle::ShotOf(m));
-                    assert(ex.my_damage == ex.my_hits * battle::HitDamage(ex.zone));
+                    assert(ex.my_damage == (ex.my_hits ? battle::HitDamage(ex.zone) : 0));
                     assert(b.foe.hp == std::max(0, foe - ex.my_damage));
                     if (ex.foe_shots > 0) {
                         assert(ex.foe_shots == battle::ShotsOf(ex.foe_zone));
-                        assert(ex.foe_damage == ex.foe_hits * battle::HitDamage(ex.foe_zone));
+                        assert(ex.foe_damage == (ex.foe_hits ? battle::HitDamage(ex.foe_zone) : 0));
                         assert(b.me.hp == std::max(0, me - ex.foe_damage));
                     }
                     round++;
@@ -310,7 +310,7 @@ PR40_TEST = textwrap.dedent(
                 const battle::TagExchange tx = tg.Round(m1, m2);
                 for (const battle::Volley* v : {&tx.pet, &tx.ally, &tx.foe1, &tx.foe2}) {
                     if (v->shots == 0) continue;
-                    assert(v->damage == v->hits * battle::HitDamage(v->zone) && v->shots == battle::ShotsOf(v->zone));
+                    assert(v->damage == (v->hits ? battle::HitDamage(v->zone) : 0) && v->shots == battle::ShotsOf(v->zone));
                 }
                 assert(tx.pet.shots == 0 || tx.pet.zone == battle::ShotOf(m1));
                 assert(tx.ally.shots == 0 || tx.ally.zone == battle::ShotOf(m2));
@@ -324,7 +324,7 @@ PR40_TEST = textwrap.dedent(
             if (b.over) break;
             const battle::Exchange ex = b.Round(m);
             const vs::RoundPlan p = vs::PlanRound(ex);
-            assert(p.count >= 1 && p.v[0].per_hit == battle::HitDamage(battle::ShotOf(m)));
+            assert(p.count >= 1 && p.v[0].damage == (p.v[0].hits ? battle::HitDamage(battle::ShotOf(m)) : 0));
         }
         // TRAIN drills: no DP, no record change; wild fights still cost DP.
         Engine e = Pet();
@@ -395,7 +395,7 @@ PR40_TEST = textwrap.dedent(
     }
 
     static void SaveTests() {
-        static_assert(kSaveVersion == 7, "PR #40 keeps save v7");
+        static_assert(kSaveVersion >= 7, "PR #40 kept save v7 (PR #41: v8)");
         Engine e = Pet();
         assert(e.BuySupp(2).ok && e.BuyBackground(e.ShelfOf(Category::kBg, 20260601).item[0]).ok);
         PetState s = e.state();
@@ -526,8 +526,9 @@ class TamaPr40WiringTest(unittest.TestCase):
         self.assertNotIn("TamaCache::kAngry", self.page)  # no habitat angry hold
 
     def test_meter_text_and_pips(self):
-        self.assertIn("Meter 1-49 SINGLE 1 HP, 50-84 DOUBLE 1+1 HP, 85+ CRITICAL 4 HP.", self.page)
-        self.assertIn("for (int k = 0; k < battle::kCritDamage; k++)", self.page)
+        # PR #41: DOUBLE is one 2 HP roll; one pip per HP (1 / 2 / 4).
+        self.assertIn("Meter 1-49 SINGLE 1 HP, 50-84 DOUBLE 2 HP, 85+ CRITICAL 4 HP.", self.page)
+        self.assertIn("const int pips = battle::HitDamage(zone);", self.page)
 
     def test_halal_menu_and_no_banned_words(self):
         data = (BOARD / "tama_data.h").read_text(encoding="utf-8").lower()

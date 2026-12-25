@@ -1,5 +1,6 @@
 #include "tama_game.h"
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -467,6 +468,9 @@ tama::Result TamaGame::Care(const std::string& action) {
     if (action == "explore") {
         return Do([](Engine& e) { return e.Explore(-1); });
     }
+    if (action == "explore_cancel") {
+        return Do([](Engine& e) { return e.CancelOuting(); });
+    }
     if (action == "lights_off" || action == "lights_on") {
         bool off = action == "lights_off";
         return Do([off](Engine& e) { return e.SetLights(off); });
@@ -513,11 +517,24 @@ tama::Result TamaGame::Care(const std::string& action, const std::string& item) 
         return FailMsg("Unknown food: see shop_equip list");
     }
     if (action == "explore") {
+        // An outing (PR #41): starts one (named place, else random), reports a
+        // running one, claims a finished one; item "cancel" brings it home.
+        std::string low = item;
+        for (char& c : low) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        if (low == "cancel" || low == "return" || low == "home") {
+            return Do([](Engine& e) { return e.CancelOuting(); });
+        }
+        if (low == "claim") {
+            return Do([](Engine& e) { return e.ClaimOuting(); });
+        }
         int dest = tama_voice::MatchDestination(item);
-        if (dest < 0) {
+        if (dest < 0 && !item.empty() && low != "status") {
             return FailMsg("Places: Neon Alley, Akiba, Chrome Docks, Sky-Spire, Sewer");
         }
         return Do([dest](Engine& e) { return e.Explore(dest); });
+    }
+    if (action == "explore_cancel") {
+        return Do([](Engine& e) { return e.CancelOuting(); });
     }
     if (action == "mate") {
         int npc = item.empty() ? -1 : tama_voice::MatchNpc(item);
@@ -784,7 +801,25 @@ static __attribute__((noinline)) void AddEarnJson(cJSON* root, const tama::Engin
     cJSON_AddStringToObject(earn, "how",
                             "TRAIN 2+ hits, SPAR (win bonus / loss consolation), ADVENTURE waves + boss + first "
                             "clear, COLOSSEUM rounds + champion purse, WC flush / DEEP CLEAN cure, every 500 "
-                            "steps, evolving");
+                            "steps, evolving, EXPLORE coin finds");
+}
+
+// EXPLORE outing (PR #41): state, place, time / steps left, progress.
+static __attribute__((noinline)) void AddOutingJson(cJSON* root, const tama::Engine& e) {
+    const tama::PetState& s = e.state();
+    cJSON* o = cJSON_AddObjectToObject(root, "outing");
+    static const char* const kStates[] = {"home", "away", "back_claim"};
+    cJSON_AddStringToObject(o, "state", kStates[std::min<int>(s.outing, 2)]);
+    if (s.outing != 0) {
+        cJSON_AddStringToObject(o, "place", tama::kDestinationNames[s.outing_dest]);
+        cJSON_AddNumberToObject(o, "minutes_left", s.explore_cd);
+        cJSON_AddNumberToObject(o, "steps", s.outing_steps);
+        cJSON_AddNumberToObject(o, "progress_percent", tama::outing::ProgressPercent(s.explore_cd, s.outing_steps));
+    }
+    cJSON_AddNumberToObject(o, "trip_minutes", tama::outing::kOutingMinutes);
+    cJSON_AddNumberToObject(o, "steps_target", tama::outing::kOutingSteps);
+    cJSON_AddNumberToObject(o, "explore_coins_today", e.earned_today(tama::earn::kExplore));
+    cJSON_AddNumberToObject(o, "explore_coins_cap", tama::earn::kDailyCap[tama::earn::kExplore]);
 }
 
 __attribute__((noinline)) void TamaGame::AddBattleJson(cJSON* root, const tama::Engine& e) {
@@ -916,6 +951,7 @@ cJSON* TamaGame::StatusJson() const {
     cJSON_AddBoolToObject(root, "sick", s.sick != 0);
     cJSON_AddNumberToObject(root, "credits", s.credits);
     AddEarnJson(root, e);
+    AddOutingJson(root, e);
     cJSON_AddNumberToObject(root, "age_hours", s.age_min / 60);
     cJSON_AddNumberToObject(root, "care_mistakes", s.total_cm);
     bool alert = e.alert();

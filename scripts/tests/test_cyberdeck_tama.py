@@ -365,8 +365,11 @@ ENGINE_TEST = textwrap.dedent(
         int npc = -1;
         for (int i = 0; i < 1000 && npc < 0; i++) {
             e.Feed(0);
-            e.Explore(0);
-            for (int k = 0; k < kExploreCooldownMinutes; k++) e.TickMinute();
+            e.CleanPoop();
+            if (e.state().sick) e.CleanRoom();
+            e.Explore(0);  // an outing (PR #41): back after kOutingMinutes, then claim
+            for (int k = 0; k < outing::kOutingMinutes; k++) e.TickMinute();
+            e.ClaimOuting();
             if (e.can_mate(0)) npc = 0;
             if (e.can_mate(1)) npc = 1;
         }
@@ -763,7 +766,7 @@ BATTLE_TEST = textwrap.dedent(
         assert(ShotOf(0) == Zone::kSingle && ShotOf(250) == Zone::kCritical);  // clamped
         assert(ZoneOf(48) == Zone::kSingle && ZoneOf(kStrikeFrom) == Zone::kDouble && ZoneOf(kCriticalFrom) == Zone::kCritical);
         assert(ShotsOf(Zone::kDouble) == 2 && ShotsOf(Zone::kSingle) == 1 && ShotsOf(Zone::kCritical) == 1);
-        assert(HitDamage(Zone::kSingle) == 1 && HitDamage(Zone::kDouble) == 1 && HitDamage(Zone::kCritical) == 4);
+        assert(HitDamage(Zone::kSingle) == 1 && HitDamage(Zone::kDouble) == 2 && HitDamage(Zone::kCritical) == 4);
 
         // Effective power: base + 4 per strength heart (max +16), stripped at weight 99 or 0 hunger.
         assert(EffectivePower(100, 4, 50, 3) == 116 && EffectivePower(100, 2, 50, 1) == 108);
@@ -802,8 +805,8 @@ BATTLE_TEST = textwrap.dedent(
         for (int i = 0; i < 20000; i++) {
             Volley v = Fire(giant, tiny, 10, rng);  // SINGLE
             assert(v.shots == 1 && v.damage == v.hits * 1 && !v.crit);
-            Volley w = Fire(tiny, giant, 70, rng);  // DOUBLE: two separate rolls
-            assert(w.shots == 2 && w.damage == w.hits * 1 && w.hits <= 2);
+            Volley w = Fire(tiny, giant, 70, rng);  // DOUBLE: one roll for both projectiles (PR #41)
+            assert(w.shots == 2 && (w.hits == 0 || w.hits == 2) && w.damage == (w.hits ? 2 : 0));
             Volley c = Fire(tiny, giant, 95, rng);  // CRITICAL
             assert(c.shots == 1 && c.damage == c.hits * 4 && c.crit == (c.hits == 1));
             Volley e = Fire(vac, vac, 50, rng);
@@ -1790,15 +1793,16 @@ VS_FLOW_TEST = textwrap.dedent(
         battle::Exchange ex;
         ex.zone = battle::Zone::kDouble;
         ex.my_shots = 2;
-        ex.my_hits = 1;
+        ex.my_hits = 2;
+        ex.my_damage = 2;
         ex.foe_zone = battle::Zone::kCritical;
         ex.foe_shots = 1;
         ex.foe_hits = 1;
         vs::RoundPlan p = vs::PlanRound(ex);
         assert(p.count == 2);
-        assert(p.v[0].from == vs::kPet && p.v[0].to == vs::kFoe1 && p.v[0].shots == 2 && p.v[0].hits == 1);
-        assert(p.v[0].per_hit == battle::kHitDamage && !p.v[0].crit);
-        assert(p.v[1].from == vs::kFoe1 && p.v[1].shots == 1 && p.v[1].crit && p.v[1].per_hit == battle::kCritDamage);
+        assert(p.v[0].from == vs::kPet && p.v[0].to == vs::kFoe1 && p.v[0].shots == 2 && p.v[0].hits == 2);
+        assert(p.v[0].damage == battle::kDoubleDamage && !p.v[0].crit);
+        assert(p.v[1].from == vs::kFoe1 && p.v[1].shots == 1 && p.v[1].crit && p.v[1].damage == battle::kCritDamage);
         // DOUBLE = 2 staggered projectiles: one stagger longer than a SINGLE.
         assert(vs::VolleyTicks(p.v[0], 12, 8) == 12 + vs::kStaggerTicks + 8);
         assert(vs::VolleyTicks(p.v[1], 12, 8) == 12 + 8);

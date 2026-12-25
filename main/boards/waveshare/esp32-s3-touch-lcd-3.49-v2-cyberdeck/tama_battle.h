@@ -15,10 +15,12 @@
 //     Vaccine; Free is neutral) adds +32 to its effective power for that shot
 //   - a shot hits with att / (att + def), clamped to kMinHit..kMaxHit so
 //     upsets stay possible
-// The shot meter (1..100) picks the pattern: 1-49 SINGLE (one roll, 1 HP),
-// 50-84 DOUBLE (two separate rolls, 1 HP each: 0 / 1 / 2 HP), 85-100
-// CRITICAL (one roll, 4 HP, flagged for the white / hot-pink flicker). The
-// same table for the player and the foe's ai_meter (PR #40; was 2 / 2x2 / 4).
+// The shot meter (1..100) picks the pattern; every volley is ONE hit roll
+// (PR #41): 1-49 SINGLE (1 projectile, 1 HP), 50-84 DOUBLE (2 staggered
+// projectiles that hit or miss together: always 2 HP on a hit, never 1),
+// 85-100 CRITICAL (1 projectile, 4 HP, flagged for the white / hot-pink
+// flicker). A miss is 0 HP. The same table for the player, the 2v2 ally and
+// every foe's ai_meter (PR #41; PR #40 rolled each DOUBLE shot for 1 HP).
 //   - 1v1 (Battle): 10 HP each, up to 6 rounds. The player shoots first, then
 //     the foe if it still stands; 0 HP ends it at once. After round 6 more HP
 //     wins, then higher effective power, then a coin flip.
@@ -39,7 +41,8 @@ constexpr int kMaxHp = 10;          // 1v1
 constexpr int kMaxRounds = 6;
 constexpr int kTagHp = 30;          // 2v2 shared team pool
 constexpr int kTagRounds = 6;
-constexpr int kHitDamage = 1;   // SINGLE and each DOUBLE shot (PR #40; was 2)
+constexpr int kHitDamage = 1;     // SINGLE
+constexpr int kDoubleDamage = 2;  // DOUBLE: one roll for both projectiles (PR #41)
 constexpr int kCritDamage = 4;
 constexpr int kMinHit = 15;         // percent
 constexpr int kMaxHit = 85;
@@ -53,7 +56,11 @@ enum class Zone : uint8_t { kSingle = 0, kDouble, kCritical };
 Zone ShotOf(int meter);                 // meter 1..100 (clamped)
 inline Zone ZoneOf(int gauge) { return ShotOf(gauge + 1); }  // gauge 0..99
 const char* ZoneName(Zone z);
-inline int HitDamage(Zone z) { return z == Zone::kCritical ? kCritDamage : kHitDamage; }
+// HP a landed volley deals (1 / 2 / 4).
+inline int HitDamage(Zone z) {
+    return z == Zone::kCritical ? kCritDamage : z == Zone::kDouble ? kDoubleDamage : kHitDamage;
+}
+// Projectiles drawn for a volley (DOUBLE: 2, both landing or both missing).
 inline int ShotsOf(Zone z) { return z == Zone::kDouble ? 2 : 1; }
 
 // Base power + strength, unless the pet is at weight 99 or starving.
@@ -78,7 +85,7 @@ int HitChance(const Fighter& att, const Fighter& def);
 
 struct Volley {
     Zone zone = Zone::kSingle;
-    uint8_t shots = 0, hits = 0, damage = 0;
+    uint8_t shots = 0, hits = 0, damage = 0;  // hits: projectiles that landed (0 or shots)
     bool crit = false;  // a CRITICAL that hit (renderer flicker)
 };
 

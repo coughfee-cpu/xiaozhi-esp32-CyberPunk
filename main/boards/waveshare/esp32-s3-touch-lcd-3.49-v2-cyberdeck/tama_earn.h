@@ -23,19 +23,27 @@ enum Source : uint8_t {
     kColosseum,   // cup rounds and champion purses
     kCare,        // WC flush / DEEP CLEAN cure (capped)
     kEvolve,      // one-off bonus on reaching a higher stage
-    kOther,       // play tips, explore finds
+    kOther,       // play tips
+    kExplore,     // EXPLORE outing coin finds (capped; PR #41)
     kSources
 };
+// Sources the v7 save's earn_today[] array holds (kSteps..kOther). kExplore
+// (PR #41) is counted in PetState v8's earn_explore, so the v7 layout stays.
+constexpr int kV7Sources = 9;
+static_assert(kExplore == kV7Sources, "new sources go after the v7 ones");
 
 inline const char* SourceId(int s) {
     static const char* const kIds[kSources] = {"steps",     "step_bonus", "train", "spar", "adventure",
-                                               "colosseum", "care",       "evolve", "other"};
+                                               "colosseum", "care",       "evolve", "other", "explore"};
     return s >= 0 && s < kSources ? kIds[s] : "?";
 }
 
+// EXPLORE coin finds (PR #41): at most this much a day.
+constexpr uint16_t kExploreDailyCapValue = 80;
+
 // Daily caps in credits (0: uncapped; those are limited by DP, cooldowns or
 // one-off events).
-inline constexpr uint16_t kDailyCap[kSources] = {0, 100, 150, 0, 0, 0, 40, 0, 0};
+inline constexpr uint16_t kDailyCap[kSources] = {0, 100, 150, 0, 0, 0, 40, 0, 0, kExploreDailyCapValue};
 
 // What is still payable today: min(want, cap - earned), never negative.
 inline int Capped(int want, int earned_today, int cap) {
@@ -81,6 +89,13 @@ constexpr uint32_t kStepMilestone = 500;
 constexpr int kStepMilestonePay = 10;
 inline int StepMilestones(uint32_t daily_steps) {
     return static_cast<int>(std::min<uint32_t>(daily_steps / kStepMilestone, 255));
+}
+
+// EXPLORE (PR #41): a coin find on a claimed outing, 5..40 before the cap.
+constexpr int kExploreCoinMin = 5;
+constexpr int kExploreCoinMax = 40;
+inline int ExploreCoins(uint32_t roll) {  // roll: any random number
+    return kExploreCoinMin + static_cast<int>(roll % static_cast<uint32_t>(kExploreCoinMax - kExploreCoinMin + 1));
 }
 
 // Evolution: stage_number 1 (Stage I) .. 7 (Super).

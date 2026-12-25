@@ -67,11 +67,13 @@ enum Actor : uint8_t { kPet = 0, kAlly = 1, kFoe1 = 2, kFoe2 = 3 };
 
 // One volley as the renderer plays it: SINGLE = 1 projectile, DOUBLE = 2
 // staggered projectiles (kStaggerTicks apart), CRITICAL = 1 big flickering one.
+// One hit roll per volley (PR #41): hits is 0 or shots, and a landed volley
+// takes `damage` HP (1 / 2 / 4) at its first projectile's impact.
 struct PlayVolley {
     uint8_t from = kPet, to = kFoe1;
     battle::Zone zone = battle::Zone::kSingle;
-    uint8_t shots = 0, hits = 0;  // shot i hits when i < hits
-    uint8_t per_hit = 0;          // HP per landed shot
+    uint8_t shots = 0, hits = 0;  // shot i lands when i < hits (0 or shots)
+    uint8_t damage = 0;           // HP the volley takes when it lands (0 on a miss)
     bool crit = false;            // flicker (CRITICAL)
 };
 

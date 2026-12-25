@@ -8,6 +8,7 @@
 #include "tama_battle.h"
 #include "tama_data.h"
 #include "tama_evo_rules.h"
+#include "tama_outing.h"
 #include "tama_earn.h"
 #include "tama_season.h"
 #include "tama_shop.h"
@@ -32,13 +33,13 @@
 namespace tama {
 
 constexpr uint32_t kSaveMagic = 0x544D4131;  // "TMA1"
-constexpr uint16_t kSaveVersion = 7;  // v7: coin earnings, daily caps (PR #38);
+constexpr uint16_t kSaveVersion = 8;  // v8: EXPLORE outings + earn::kExplore (PR #41);
+                                      // v7: coin earnings, daily caps (PR #38);
                                       // v6: AUTO room, accessories, extra foods, supplements (PR #37);
                                       // v5: DP, adventure areas, trophy ids, tag cups (PR #35);
                                       // v4: Stage I-VI, training, battles, colosseum; v3: sleep cycle;
                                       // v2: 10 meals + 10 snacks (v1 had 4 + 3)
 constexpr uint32_t kMaxCatchUpMinutes = 7 * 24 * 60;
-constexpr uint16_t kExploreCooldownMinutes = 20;
 constexpr uint16_t kPlayCooldownMinutes = 2;
 constexpr uint16_t kLightsOnGraceMinutes = 30;  // lights left on past bedtime -> 1 care mistake
 constexpr uint16_t kBabyNapAfterMinutes = 60;   // a baby naps after 1 h awake ...
@@ -98,7 +99,7 @@ struct PetStateT {
     uint16_t hunger_timer, happy_timer, poop_timer;
     uint16_t neglect_min;  // minutes with hunger or happiness at 0
     uint16_t dirty_min;    // minutes with poop >= 3 (-> sick)
-    uint16_t explore_cd;   // minutes until the next exploration
+    uint16_t explore_cd;   // EXPLORE outing: minutes left on the trip (v8; was a cooldown)
     uint16_t play_cd;
     uint8_t food_inv[kFoodSlots];
     uint8_t snack_inv[kSnackSlots];
@@ -197,17 +198,30 @@ struct PetStateV6 : PetStateV5 {
 
 // v7 (PR #38): coin earnings. Same rule: Load copies an older blob, then
 // InitV7() sets these. The daily caps reset when the day key changes.
-struct PetState : PetStateV6 {
-    int32_t earn_day;                      // day key of earn_today (shop::SeedDay), 0 none yet
-    uint16_t earn_today[earn::kSources];   // credits earned today, per source
-    uint32_t earn_total;                   // lifetime credits earned (all sources)
-    uint8_t step_ms_paid;                  // 500-step milestones paid for steps_day
+// Frozen since v8: the array holds exactly the v7 sources (earn::kV7Sources),
+// later sources live in PetState below.
+struct PetStateV7 : PetStateV6 {
+    int32_t earn_day;                        // day key of earn_today (shop::SeedDay), 0 none yet
+    uint16_t earn_today[earn::kV7Sources];   // credits earned today, per v7 source
+    uint32_t earn_total;                     // lifetime credits earned (all sources)
+    uint8_t step_ms_paid;                    // 500-step milestones paid for steps_day
     uint8_t reserved10[3];
+};
+
+// v8 (PR #41): EXPLORE outings + the earn::kExplore counter. Same rule: Load
+// copies an older blob, then InitV8() sets these.
+struct PetState : PetStateV7 {
+    uint16_t earn_explore;   // credits from earn::kExplore today (same day key)
+    uint8_t outing;          // outing::State: none / away / back (CLAIM)
+    uint8_t outing_dest;     // destination 0..kDestinations-1 while away / back
+    uint32_t outing_steps;   // steps walked since departure
+    uint16_t outing_min;     // minutes on the road so far
+    uint16_t reserved11;
 };
 static_assert(std::is_trivially_copyable_v<PetState>, "PetState is saved as a raw blob");
 static_assert(sizeof(PetStateV3) > sizeof(PetStateV2) && sizeof(PetStateV4) > sizeof(PetStateV3) &&
                   sizeof(PetStateV5) > sizeof(PetStateV4) && sizeof(PetStateV6) > sizeof(PetStateV5) &&
-                  sizeof(PetState) > sizeof(PetStateV6),
+                  sizeof(PetStateV7) > sizeof(PetStateV6) && sizeof(PetState) > sizeof(PetStateV7),
               "sizes tell the versions apart");
 
 enum class BattleKind : uint8_t { kWild = 0, kSpar, kCup, kAdventure };
@@ -296,7 +310,13 @@ public:
     Result CleanPoop();
     Result CleanRoom();
     Result Play();
-    Result Explore(int destination);  // -1: random
+    // EXPLORE outings (PR #41, tama_outing.h): Explore starts a trip
+    // (-1: random place), ClaimOuting rolls the find once the pet is back,
+    // CancelOuting brings it home early (hunger heart refunded, no find).
+    Result Explore(int destination);
+    Result ClaimOuting();
+    Result CancelOuting();
+    outing::State outing() const { return static_cast<outing::State>(s_.outing); }
     Result BuyFood(int food);
     Result BuySnack(int snack);
     // PR #37 ids: meals 0..kMeals-1, snacks 0..kAllSnacks-1, wear / ACC
@@ -444,6 +464,10 @@ private:
     static void InitV5(PetState& s);
     static void InitV6(PetState& s);
     static void InitV7(PetState& s);
+    static void InitV8(PetState& s);
+    uint16_t* EarnSlot(int source);  // today's counter for a source (v7 array or v8 field)
+    void OutingArrive();             // away -> back (time or steps reached)
+    Result OutingItem(const char* place);
     uint8_t* MealSlot(int meal);    // nullptr: free / unknown
     uint8_t* SnackSlot(int snack);
     void BattleCosts(Result& r);

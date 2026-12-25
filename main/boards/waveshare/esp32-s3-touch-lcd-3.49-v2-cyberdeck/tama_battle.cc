@@ -65,12 +65,11 @@ Volley Fire(const Fighter& att, const Fighter& def, int meter, Rng& rng) {
     Volley v;
     v.zone = ShotOf(meter);
     v.shots = static_cast<uint8_t>(ShotsOf(v.zone));
-    const int chance = HitChance(att, def);
-    for (int i = 0; i < v.shots; i++) {
-        if (static_cast<int>(rng.Next(100)) < chance) {
-            v.hits++;
-            v.damage = static_cast<uint8_t>(v.damage + HitDamage(v.zone));
-        }
+    // One roll per volley (PR #41): a DOUBLE's two projectiles land or miss
+    // together, so a landed DOUBLE is always 2 HP.
+    if (static_cast<int>(rng.Next(100)) < HitChance(att, def)) {
+        v.hits = v.shots;
+        v.damage = static_cast<uint8_t>(HitDamage(v.zone));
     }
     v.crit = v.zone == Zone::kCritical && v.hits > 0;
     return v;

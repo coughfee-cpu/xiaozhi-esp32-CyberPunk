@@ -60,7 +60,7 @@ void Add(RoundPlan& p, Actor from, Actor to, const battle::Volley& v) {
     o.zone = v.zone;
     o.shots = v.shots;
     o.hits = v.hits;
-    o.per_hit = static_cast<uint8_t>(battle::HitDamage(v.zone));
+    o.damage = v.hits > 0 ? static_cast<uint8_t>(battle::HitDamage(v.zone)) : 0;
     o.crit = v.zone == battle::Zone::kCritical;
 }
 
@@ -100,7 +100,7 @@ RoundPlan PlanTrain(battle::Zone zone) {
     o.zone = zone;
     o.shots = 1;
     o.hits = zone != battle::Zone::kSingle ? 1 : 0;
-    o.per_hit = 1;
+    o.damage = o.hits;
     o.crit = zone == battle::Zone::kCritical;
     return p;
 }
