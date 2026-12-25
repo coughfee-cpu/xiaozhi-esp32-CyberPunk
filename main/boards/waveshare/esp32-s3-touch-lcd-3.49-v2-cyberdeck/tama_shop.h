@@ -52,6 +52,24 @@ bool OwnsAcc(const Owned& o, int item);
 // "Neon Visor", "Santa Hat", ...
 void AccItemName(int item, char* out, size_t size);
 
+// ---- icon shop (PR #38): every item is shown as its own art, no name.
+// Grid rows hold kGridCols slots (the shelf is one row; OWNED wraps).
+constexpr int kGridCols = kShelfSize;
+enum class IconKind : uint8_t { kNone = 0, kFood, kWear, kAcc, kRoom };
+struct ItemIcon {
+    IconKind kind = IconKind::kNone;
+    int index = -1;  // kFood: food icon 0..kFoodIcons-1; kWear: 0..kWearables-1;
+                     // kAcc: accessory 0..kAccessories-1; kRoom: room 0..kRooms-1
+};
+// The art for item `id` of `c` (foods / supplements reuse the 20 x 20 food
+// icons, ACC the wearable / accessory art, BG a room thumbnail). kNone for an
+// id out of range.
+ItemIcon ItemIconOf(Category c, int id);
+// Number of ids in `c` (rooms, meals, snacks, supplements, ACC items).
+int ItemCount(Category c);
+// The action button's verb: shop BUY; owned SET / EAT / EAT / USE / EQUIP.
+const char* ActionVerb(Category c, bool shop);
+
 }  // namespace tama::shop
 
 #endif  // CYBERDECK_TAMA_SHOP_H

@@ -225,6 +225,7 @@ void TamaGame::Tick(uint32_t daily_steps, int32_t today) {
         return;
     }
     int64_t now_us = esp_timer_get_time();
+    engine_.SetToday(Today());  // the daily coin caps follow the local date
     tama::PetState before = engine_.state();
 
     if (time_t now = ValidNow(); now != 0) {
@@ -753,6 +754,25 @@ tama::Result TamaGame::PetTap() {
 
 // Training, battle record, colosseum and Field Guide (its own frame: StatusJson
 // is already large under -Werror=frame-larger-than).
+// Coin breakdown (PR #38): today per source, the caps, the lifetime total.
+static __attribute__((noinline)) void AddEarnJson(cJSON* root, const tama::Engine& e) {
+    cJSON* earn = cJSON_AddObjectToObject(root, "earnings");
+    cJSON_AddNumberToObject(earn, "today_total", e.earned_today_total());
+    cJSON_AddNumberToObject(earn, "lifetime_total", e.state().earn_total);
+    cJSON* today = cJSON_AddObjectToObject(earn, "today");
+    cJSON* caps = cJSON_AddObjectToObject(earn, "daily_caps");
+    for (int i = 0; i < tama::earn::kSources; i++) {
+        cJSON_AddNumberToObject(today, tama::earn::SourceId(i), e.earned_today(i));
+        if (tama::earn::kDailyCap[i] > 0) {
+            cJSON_AddNumberToObject(caps, tama::earn::SourceId(i), tama::earn::kDailyCap[i]);
+        }
+    }
+    cJSON_AddStringToObject(earn, "how",
+                            "TRAIN 2+ hits, SPAR (win bonus / loss consolation), ADVENTURE waves + boss + first "
+                            "clear, COLOSSEUM rounds + champion purse, WC flush / DEEP CLEAN cure, every 500 "
+                            "steps, evolving");
+}
+
 __attribute__((noinline)) void TamaGame::AddBattleJson(cJSON* root, const tama::Engine& e) {
     const tama::PetState& s = e.state();
     const tama::Stage st = s.choosing_egg ? tama::Stage::kEgg : e.stage();
@@ -881,6 +901,7 @@ cJSON* TamaGame::StatusJson() const {
     cJSON_AddNumberToObject(root, "poop", s.poop);
     cJSON_AddBoolToObject(root, "sick", s.sick != 0);
     cJSON_AddNumberToObject(root, "credits", s.credits);
+    AddEarnJson(root, e);
     cJSON_AddNumberToObject(root, "age_hours", s.age_min / 60);
     cJSON_AddNumberToObject(root, "care_mistakes", s.total_cm);
     bool alert = e.alert();

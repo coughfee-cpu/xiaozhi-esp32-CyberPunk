@@ -9,6 +9,7 @@
 #include "tama_art.h"
 #include "tama_battle.h"
 #include "tama_engine.h"
+#include "tama_anim.h"
 #include "tama_flush.h"
 #include "tama_shop.h"
 #include "tama_vs_flow.h"
@@ -79,6 +80,23 @@ private:
     void AddShopTabs();
     void BuildShopShelf();
     void BuildOwned();
+    // Icon shop (PR #38): grid slots, the SHOP / OWNED view row, the action
+    // button for the selected slot.
+    struct ShopSlot {
+        int16_t id;      // item id, or kSelAuto / kSelNone
+        uint8_t flags;   // kSlot*
+        char text[12];   // price or count under the icon
+    };
+    enum : uint8_t { kSlotSeason = 1, kSlotOwned = 2, kSlotEquipped = 4, kSlotDim = 8 };
+    static constexpr int kSelNothing = -100;  // nothing selected
+    static constexpr int kSelAuto = -2;        // BG OWNED: AUTO
+    static constexpr int kSelNone = -1;        // ACC OWNED: take it off
+    void AddViewRow();
+    void AddItemGrid(const ShopSlot* slots, int n);
+    void AddShopAction();
+    bool ShopGoAction(uint8_t& action, int& arg) const;
+    lv_image_dsc_t* ItemDsc(tama::shop::Category c, int id);
+    lv_image_dsc_t* ThumbDsc(int cell);
     void RenderFlush();
     int SkullX(int x) const;
     // Battles / training (render-side state; results go through TamaGame).
@@ -154,7 +172,7 @@ private:
     // Pixel icons rendered once (PSRAM ARGB8888, 24 x 24), one per (icon, colour).
     static constexpr int kIconScale = 2;
     static constexpr int kIconPx = ui_icons::kGrid * kIconScale;
-    static constexpr int kIconSlots = 24;
+    static constexpr int kIconSlots = 40;
     struct IconSlot {
         uint8_t icon;
         uint32_t rgb;
@@ -190,6 +208,13 @@ private:
     tama::PetState st_ = {};
     tama::Screen screen_ = tama::Screen::kStatus;
     bool item_shop_ = true;          // ITEM screen: today's shelf / OWNED
+    int shop_sel_ = kSelNothing;     // selected grid slot's item id
+    // Item thumbnails on kBg (RGB565, PSRAM): rooms 36 x 24, ACC items 24 x 24.
+    static constexpr int kThumbW = 36, kThumbH = 24, kWearThumb = 24;
+    static constexpr int kThumbCells = tama::kRooms + tama::kAccItems;
+    uint16_t* thumb_px_ = nullptr;
+    bool thumb_ready_[kThumbCells] = {};
+    lv_image_dsc_t thumb_dsc_[kThumbCells] = {};
     int shop_cat_ = static_cast<int>(tama::shop::Category::kFood);  // ITEM category tab
     int32_t today_ = 0;              // local yyyymmdd, 0 unknown (refreshed every 64 ticks)
     int festival_ = 0;               // festival of the room shown (0: an ordinary room)
@@ -231,7 +256,17 @@ private:
         int8_t drift;
     };
     Heart hearts_[6] = {};
-    int refuse_ticks_ = 0;           // a refused action: refuse / angry frame
+    tama::anim::RefuseShake refuse_;  // a refused action: head shake (PR #38)
+    tama::anim::EdgePatrol patrol_;   // wall arrival: face it, attack pose x2 (PR #38)
+    uint32_t last_tick_ms_ = 0;       // a long gap (tab hidden / locked) cancels both
+    // Floating "+N" coin cue (PR #38): any rise of the credits snapshot.
+    lv_obj_t* coin_label_ = nullptr;
+    bool coin_init_ = false;
+    uint32_t coin_seen_ = 0;          // credits at the last tick
+    int coin_pending_ = 0;            // earned during a fight: shown after it
+    int coin_shown_ = 0;
+    int coin_ms_ = 0;                 // cue time left
+    void UpdateCoinCue();
     tama::FlushAnim flush_;          // WC flush (PR #37)
     uint32_t rng_ = 0x1234567u;
 

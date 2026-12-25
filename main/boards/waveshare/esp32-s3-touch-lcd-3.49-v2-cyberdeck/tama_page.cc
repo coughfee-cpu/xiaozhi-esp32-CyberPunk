@@ -94,6 +94,8 @@ enum Action : uint8_t {
     kActBuySupp,
     kActUseSupp,
     kActRoomAuto,   // arg 1: AUTO on
+    kActShopSel,    // arg = item id + 8 (select a grid slot)
+    kActShopGo,     // the action button: BUY / EAT / USE / EQUIP the selection
 };
 
 void NoScroll(lv_obj_t* obj) {
@@ -263,6 +265,14 @@ void TamaPage::Build(lv_obj_t* page) {
     lv_obj_set_style_radius(alert_label_, 3, 0);
     lv_obj_set_pos(alert_label_, kHabW - 30, 4);
     lv_obj_add_flag(alert_label_, LV_OBJ_FLAG_HIDDEN);
+    // "+N" coin cue under the wallet, left of the light button (x <= kHabW - 44):
+    // clear of the log line, the credits, the light button and every fight
+    // overlay (it waits while a fight is on screen).
+    coin_label_ = lv_label_create(page);
+    lv_obj_remove_flag(coin_label_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_text_color(coin_label_, lv_color_hex(kYellow), 0);
+    lv_obj_add_flag(coin_label_, LV_OBJ_FLAG_HIDDEN);
+    patrol_.SetBounds(kRoamMin, kRoamMax);
 
     BuildIconBar(page);
     BuildSleepButton(page);
@@ -939,15 +949,17 @@ void TamaPage::BuildExplore() {
 // shelf of at most 5 per category (tama_shop.h, rotates daily, a festival
 // item featured in slot 0) or the OWNED view, where bought rooms and
 // accessories can always be equipped.
+// ITEM screen (PR #38, icon shop): row 1 the 5 category tabs, row 2 the
+// SHOP / OWNED view + wallet, then the item grid (art + price, no names) and
+// one action button for the selected slot. A slot tap only selects, so a tap
+// never buys the wrong item; the action button names what it does.
 void TamaPage::BuildItem() {
     char buf[80];
     const auto cat = static_cast<shop::Category>(shop_cat_);
     snprintf(buf, sizeof(buf), "%s: %s", item_shop_ ? "SHOP" : "OWNED", shop::CategoryName(cat));
     lv_label_set_text(panel_title_, buf);
     AddShopTabs();
-    AddButton(item_shop_ ? "OWNED / EQUIP\t>>" : "TODAY'S SHOP\t>>", kYellow, kActItemMode, 0);
-    snprintf(buf, sizeof(buf), "Wallet %s%lu", Money(), static_cast<unsigned long>(st_.credits));
-    AddText(buf, kYellow);
+    AddViewRow();
     if (item_shop_) {
         BuildShopShelf();
     } else {
@@ -955,161 +967,444 @@ void TamaPage::BuildItem() {
     }
 }
 
-// One row of 5 tabs, 44 px each (rule 24: columns meet, never overlap).
-void TamaPage::AddShopTabs() {
-    lv_obj_t* row = lv_obj_create(panel_list_);
+namespace {
+
+// A 44 px icon tile (shop tabs, view icons, grid slots): FastRow style, opaque
+// kBg (or filled when `on`), border + pressed border only. Columns of 44 px
+// meet but never overlap (rule 24).
+lv_obj_t* ShopTile(lv_obj_t* parent, int x, int w, int h, bool on, uint32_t edge) {
+    lv_obj_t* tile = lv_button_create(parent);
+    FastRow(tile);
+    lv_obj_set_size(tile, w, h);
+    lv_obj_set_pos(tile, x, 0);
+    lv_obj_set_style_radius(tile, 3, 0);
+    lv_obj_set_style_pad_all(tile, 0, 0);
+    lv_obj_set_style_bg_color(tile, lv_color_hex(on ? kCyan : kBg), 0);
+    lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(tile, lv_color_hex(on ? kCyan : edge), 0);
+    lv_obj_set_style_border_width(tile, 1, 0);
+    lv_obj_set_style_border_color(tile, lv_color_hex(kText), LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(tile, 2, LV_STATE_PRESSED);
+    return tile;
+}
+
+lv_obj_t* TileRow(lv_obj_t* list, int h) {
+    lv_obj_t* row = lv_obj_create(list);
     FastRow(row);
     lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(row, kRowW, 30);
+    lv_obj_set_size(row, kRowW, h);
+    return row;
+}
+
+void TileImage(lv_obj_t* tile, const lv_image_dsc_t* dsc, int dy) {
+    if (dsc == nullptr) return;
+    lv_obj_t* img = lv_image_create(tile);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);  // hits fall through to the tile
+    lv_image_set_src(img, dsc);
+    lv_obj_align(img, dy == 0 ? LV_ALIGN_CENTER : LV_ALIGN_TOP_MID, 0, dy);
+}
+
+void TileDot(lv_obj_t* tile, int x, int y, uint32_t color) {
+    lv_obj_t* d = lv_obj_create(tile);
+    lv_obj_remove_style_all(d);
+    lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(d, 6, 6);
+    lv_obj_set_pos(d, x, y);
+    lv_obj_set_style_bg_color(d, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+}
+
+constexpr ui_icons::Icon kCatIcon[shop::kCategories] = {ui_icons::kShopBg, ui_icons::kShopFood, ui_icons::kShopSnack,
+                                                        ui_icons::kShopSupp, ui_icons::kShopAcc};
+constexpr int kTabH = 34;   // same height as the TAMA icon bar
+constexpr int kSlotH = 46;  // icon + price
+
+}  // namespace
+
+// Category tabs: 5 pixel icons, 44 x 34 (the icon bar's tile), the open one
+// filled cyan with a dark icon.
+void TamaPage::AddShopTabs() {
+    lv_obj_t* row = TileRow(panel_list_, kTabH);
     for (int i = 0; i < shop::kCategories; i++) {
         const bool on = i == shop_cat_;
-        lv_obj_t* tab = lv_button_create(row);
-        FastRow(tab);
-        lv_obj_set_size(tab, 44, 30);
-        lv_obj_set_pos(tab, 1 + i * 44, 0);
-        lv_obj_set_style_radius(tab, 3, 0);
-        lv_obj_set_style_bg_color(tab, lv_color_hex(on ? kCyan : kBg), 0);
-        lv_obj_set_style_bg_opa(tab, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(tab, lv_color_hex(on ? kCyan : kDim), 0);
-        lv_obj_set_style_border_width(tab, 1, 0);
-        lv_obj_set_style_border_color(tab, lv_color_hex(kText), LV_STATE_PRESSED);
-        lv_obj_set_style_border_width(tab, 2, LV_STATE_PRESSED);
-        lv_obj_t* l = lv_label_create(tab);
-        lv_label_set_text(l, shop::CategoryName(static_cast<shop::Category>(i)));
-        lv_obj_set_style_text_color(l, lv_color_hex(on ? kBg : kCyan), 0);
-        lv_obj_center(l);
+        lv_obj_t* tab = ShopTile(row, 1 + i * 44, 44, kTabH, on, kDim);
+        lv_obj_set_size(tab, 44, 34);
+        TileImage(tab, IconDsc(kCatIcon[i], on ? kBg : kCyan), 0);
         lv_obj_set_user_data(tab, reinterpret_cast<void*>(Pack(kActShopCat, i)));
         lv_obj_add_event_cb(tab, OnRowClicked, LV_EVENT_CLICKED, this);
     }
 }
 
-void TamaPage::BuildShopShelf() {
+// SHOP (cart) and OWNED (bag) view icons, then the wallet.
+void TamaPage::AddViewRow() {
+    lv_obj_t* row = TileRow(panel_list_, kTabH);
+    for (int i = 0; i < 2; i++) {
+        const bool shop_view = i == 0;
+        const bool on = shop_view == item_shop_;
+        lv_obj_t* tab = ShopTile(row, 1 + i * 44, 44, kTabH, on, kYellow);
+        TileImage(tab, IconDsc(shop_view ? ui_icons::kShopCart : ui_icons::kShopOwned, on ? kBg : kYellow), 0);
+        lv_obj_set_user_data(tab, reinterpret_cast<void*>(Pack(kActItemMode, shop_view ? 1 : 0)));
+        lv_obj_add_event_cb(tab, OnRowClicked, LV_EVENT_CLICKED, this);
+    }
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%s%lu", Money(), static_cast<unsigned long>(st_.credits));
+    lv_obj_t* l = lv_label_create(row);
+    lv_label_set_text(l, buf);
+    lv_obj_set_style_text_color(l, lv_color_hex(kYellow), 0);
+    lv_obj_align(l, LV_ALIGN_RIGHT_MID, -4, 0);
+}
+
+// Up to kGridCols slots per row: the item's art, its price / count, a magenta
+// SEASON dot (top left), a green owned dot (top right), a yellow border when
+// equipped / in use and a white one when selected.
+void TamaPage::AddItemGrid(const ShopSlot* slots, int n) {
+    const auto cat = static_cast<shop::Category>(shop_cat_);
+    for (int first = 0; first < n; first += shop::kGridCols) {
+        lv_obj_t* row = TileRow(panel_list_, kSlotH);
+        for (int i = 0; i < shop::kGridCols && first + i < n; i++) {
+            const ShopSlot& s = slots[first + i];
+            const bool sel = s.id == shop_sel_;
+            const uint32_t edge = sel ? kText : (s.flags & kSlotEquipped) ? kYellow : kDim;
+            lv_obj_t* tile = ShopTile(row, 1 + i * 44, 44, kSlotH, false, edge);
+            if (sel || (s.flags & kSlotEquipped)) {
+                lv_obj_set_style_border_width(tile, 2, 0);
+            }
+            TileImage(tile, ItemDsc(cat, s.id), 3);
+            lv_obj_t* l = lv_label_create(tile);
+            lv_label_set_text(l, s.text);
+            lv_obj_set_style_text_color(l, lv_color_hex((s.flags & kSlotDim) ? kDim : sel ? kText : kYellow), 0);
+            lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -1);
+            if (s.flags & kSlotSeason) TileDot(tile, 3, 3, kMagenta);
+            if (s.flags & kSlotOwned) TileDot(tile, 35, 3, kGreen);
+            // Packed arg = id + 8: ids go down to kSelAuto (-2).
+            lv_obj_set_user_data(tile, reinterpret_cast<void*>(Pack(kActShopSel, s.id + 8)));
+            lv_obj_add_event_cb(tile, OnRowClicked, LV_EVENT_CLICKED, this);
+        }
+    }
+}
+
+// What the action button does for the selection. false: nothing selected /
+// nothing to do.
+bool TamaPage::ShopGoAction(uint8_t& action, int& arg) const {
+    const int id = shop_sel_;
+    if (id == kSelNothing) return false;
+    const auto cat = static_cast<shop::Category>(shop_cat_);
+    arg = id;
+    if (item_shop_) {
+        switch (cat) {
+            case shop::Category::kBg: action = (st_.bg_owned >> id) & 1u ? kActEquipBg : kActBuyBg; break;
+            case shop::Category::kFood: action = kActBuyFood; break;
+            case shop::Category::kSnack: action = kActBuySnack; break;
+            case shop::Category::kSupp: action = kActBuySupp; break;
+            default: action = st_.wear_equipped == id ? kActEquipWear : kActBuyWear; break;
+        }
+        if (cat == shop::Category::kAcc && action == kActBuyWear) {
+            const Engine probe = TamaGame::GetInstance().EngineCopy();
+            if (probe.owns_wear(id)) action = kActEquipWear;
+        }
+        return true;
+    }
+    switch (cat) {
+        case shop::Category::kBg:
+            if (id == kSelAuto) {
+                action = kActRoomAuto;
+                arg = 1;
+            } else {
+                action = kActEquipBg;
+            }
+            break;
+        case shop::Category::kFood: action = kActFeed; break;
+        case shop::Category::kSnack: action = kActSnack; break;
+        case shop::Category::kSupp: action = kActUseSupp; break;
+        default: action = kActEquipWear; break;  // the worn one (or NONE) takes it off
+    }
+    return true;
+}
+
+// One button for the selected slot: "BUY Neon Visor  ¥40", "EAT Rice Bowl  x2"...
+void TamaPage::AddShopAction() {
+    const auto cat = static_cast<shop::Category>(shop_cat_);
+    const int id = shop_sel_;
+    if (id == kSelNothing) {
+        AddText(item_shop_ ? "Tap an item to see it, then BUY." : "Tap an item, then use it.", kDim);
+        return;
+    }
+    char name[40] = {};
     char buf[96];
-    char name[40];
+    uint32_t price = 0;
+    int count = -1;
+    const char* hint = nullptr;
+    const Engine probe = TamaGame::GetInstance().EngineCopy();
+    switch (cat) {
+        case shop::Category::kBg:
+            snprintf(name, sizeof(name), "%s", id == kSelAuto ? "AUTO (seasonal)" : RoomName(id));
+            price = id >= 0 ? RoomPrice(id) : 0;
+            break;
+        case shop::Category::kFood:
+            snprintf(name, sizeof(name), "%s", MealInfo(id).name);
+            price = MealInfo(id).price;
+            count = probe.meal_count(id);
+            break;
+        case shop::Category::kSnack:
+            snprintf(name, sizeof(name), "%s", SnackInfo(id).name);
+            price = SnackInfo(id).price;
+            count = probe.snack_count(id);
+            break;
+        case shop::Category::kSupp:
+            snprintf(name, sizeof(name), "%s", kSuppTable[id].name);
+            price = kSuppTable[id].price;
+            count = st_.supp_inv[id];
+            hint = kSuppTable[id].hint;
+            break;
+        default:
+            if (id == kSelNone) {
+                snprintf(name, sizeof(name), "%s", "accessory");
+            } else {
+                shop::AccItemName(id, name, sizeof(name));
+                price = AccItemPrice(id);
+            }
+            break;
+    }
+    uint8_t action = 0;
+    int arg = 0;
+    ShopGoAction(action, arg);
+    const bool buying = action == kActBuyBg || action == kActBuyFood || action == kActBuySnack ||
+                        action == kActBuySupp || action == kActBuyWear;
+    const bool worn = cat == shop::Category::kAcc && (id == kSelNone || st_.wear_equipped == id);
+    const char* verb = buying ? "BUY" : worn ? "TAKE OFF" : shop::ActionVerb(cat, false);
+    if (action == kActRoomAuto) verb = "TURN ON";
+    if (buying) {
+        if (count >= 0) {
+            snprintf(buf, sizeof(buf), "%s %s\t%s%lu x%d", verb, name, Money(), static_cast<unsigned long>(price),
+                     count);
+        } else {
+            snprintf(buf, sizeof(buf), "%s %s\t%s%lu", verb, name, Money(), static_cast<unsigned long>(price));
+        }
+    } else if (count >= 0) {
+        snprintf(buf, sizeof(buf), "%s %s\tx%d", verb, name, count);
+    } else {
+        snprintf(buf, sizeof(buf), "%s %s", verb, name);
+    }
+    const bool can = buying ? st_.credits >= price : (count != 0 && (count < 0 || st_.sleep == 0));
+    AddButton(buf, buying ? kYellow : kCyan, kActShopGo, 0, can);
+    if (hint != nullptr) {
+        AddText(hint, kDim);
+    }
+}
+
+void TamaPage::BuildShopShelf() {
+    ShopSlot slots[shop::kShelfSize] = {};
     const auto cat = static_cast<shop::Category>(shop_cat_);
     const Engine probe = TamaGame::GetInstance().EngineCopy();
     const shop::Shelf shelf = probe.ShelfOf(cat, today_);
     const season::Festival fest = season::FestivalOn(today_);
+    const char* money = Money();
+    int n = 0;
+    bool sel_on_shelf = false;
+    for (int i = 0; i < shelf.count && n < shop::kShelfSize; i++) {
+        const int id = shelf.item[i];
+        ShopSlot& s = slots[n++];
+        s.id = static_cast<int16_t>(id);
+        s.flags = id == shelf.featured ? kSlotSeason : 0;
+        uint32_t price = 0;
+        bool own = false;
+        switch (cat) {
+            case shop::Category::kBg: price = RoomPrice(id); own = probe.owns_bg(id); break;
+            case shop::Category::kFood: price = MealInfo(id).price; break;
+            case shop::Category::kSnack: price = SnackInfo(id).price; break;
+            case shop::Category::kSupp: price = kSuppTable[id].price; break;
+            default: price = AccItemPrice(id); own = probe.owns_wear(id); break;
+        }
+        if (own) {
+            s.flags |= kSlotOwned;
+            if ((cat == shop::Category::kAcc && st_.wear_equipped == id) ||
+                (cat == shop::Category::kBg && probe.ShownRoom(today_) == id)) {
+                s.flags |= kSlotEquipped;
+            }
+            snprintf(s.text, sizeof(s.text), "%s", "OWN");
+        } else {
+            snprintf(s.text, sizeof(s.text), "%s%lu", money, static_cast<unsigned long>(price));
+            if (st_.credits < price) s.flags |= kSlotDim;
+        }
+        sel_on_shelf |= id == shop_sel_;
+    }
+    if (!sel_on_shelf) {
+        shop_sel_ = kSelNothing;  // the shelf rotated (new day) or another tab
+    }
     if (shelf.featured >= 0) {
+        char buf[48];
         snprintf(buf, sizeof(buf), "SEASON: %s special!", season::FestivalName(fest));
         AddText(buf, kMagenta);
-    } else {
-        AddText(today_ != 0 ? "Today's picks (new stock daily)" : "Today's picks (set the clock for festivals)", kDim);
     }
-    for (int i = 0; i < shelf.count; i++) {
-        const int id = shelf.item[i];
-        const char* badge = id == shelf.featured ? "SEASON " : "";
-        switch (cat) {
-            case shop::Category::kBg: {
-                const bool own = probe.owns_bg(id);
-                if (own) {
-                    snprintf(buf, sizeof(buf), "%s\t%sOWNED", RoomName(id), badge);
-                } else {
-                    snprintf(buf, sizeof(buf), "%s\t%s%s%u", RoomName(id), badge, Money(),
-                             static_cast<unsigned>(RoomPrice(id)));
-                }
-                AddButton(buf, id == shelf.featured ? kMagenta : kCyan, kActBuyBg, id, own || st_.credits >= RoomPrice(id));
-                break;
-            }
-            case shop::Category::kFood: {
-                const FoodInfo& fi = MealInfo(id);
-                snprintf(buf, sizeof(buf), "%s\t%s%u x%d", fi.name, Money(), static_cast<unsigned>(fi.price),
-                         probe.meal_count(id));
-                AddButton(buf, kGreen, kActBuyFood, id, st_.credits >= fi.price, MealIcon(id));
-                break;
-            }
-            case shop::Category::kSnack: {
-                const FoodInfo& fi = SnackInfo(id);
-                snprintf(buf, sizeof(buf), "%s\t%s%u x%d", fi.name, Money(), static_cast<unsigned>(fi.price),
-                         probe.snack_count(id));
-                AddButton(buf, kMagenta, kActBuySnack, id, st_.credits >= fi.price, SnackIcon(id));
-                break;
-            }
-            case shop::Category::kSupp: {
-                const SuppInfo& si = kSuppTable[id];
-                snprintf(buf, sizeof(buf), "%s\t%s%u", si.name, Money(), static_cast<unsigned>(si.price));
-                AddButton(buf, kYellow, kActBuySupp, id, st_.credits >= si.price, si.icon);
-                break;
-            }
-            default: {  // ACC
-                shop::AccItemName(id, name, sizeof(name));
-                const bool own = probe.owns_wear(id);
-                if (own) {
-                    snprintf(buf, sizeof(buf), "%s\t%sOWNED", name, badge);
-                } else {
-                    snprintf(buf, sizeof(buf), "%s\t%s%s%u", name, badge, Money(),
-                             static_cast<unsigned>(AccItemPrice(id)));
-                }
-                AddButton(buf, id == shelf.featured ? kMagenta : AccItemColor(id), kActBuyWear, id,
-                          own || st_.credits >= AccItemPrice(id));
-                break;
-            }
-        }
-    }
-    if (cat == shop::Category::kSupp) {
-        AddText("Vitamin +HUN/HAP, Tea +2 DP, Drink +DP/HAP, Tonic +STR, Bite +EFF, Balm cures.", kDim);
-    }
+    AddItemGrid(slots, n);
+    AddShopAction();
 }
 
 void TamaPage::BuildOwned() {
-    char buf[96];
-    char name[40];
     const auto cat = static_cast<shop::Category>(shop_cat_);
     const Engine probe = TamaGame::GetInstance().EngineCopy();
-    bool any = false;
+    ShopSlot slots[tama::kAccItems + 1] = {};  // the largest category + NONE / AUTO
+    int n = 0;
+    auto add = [&](int id, uint8_t flags, const char* text) {
+        if (n >= static_cast<int>(sizeof(slots) / sizeof(slots[0]))) return;
+        ShopSlot& s = slots[n++];
+        s.id = static_cast<int16_t>(id);
+        s.flags = flags;
+        snprintf(s.text, sizeof(s.text), "%s", text);
+    };
+    char t[12];
     switch (cat) {
-        case shop::Category::kBg: {
-            const season::Festival fest = season::FestivalOn(today_);
-            snprintf(buf, sizeof(buf), "%sAUTO (seasonal)\t%s", st_.bg_auto ? "> " : "",
-                     fest == season::Festival::kNone ? "normal" : season::FestivalName(fest));
-            AddButton(buf, kMagenta, kActRoomAuto, 1);
+        case shop::Category::kBg:
+            add(kSelAuto, st_.bg_auto ? kSlotEquipped : 0, "AUTO");
             for (int b = 0; b < kRooms; b++) {
                 if (!probe.owns_bg(b)) continue;
-                snprintf(buf, sizeof(buf), "%s%s", !st_.bg_auto && st_.bg_equipped == b ? "> " : "", RoomName(b));
-                AddButton(buf, kCyan, kActEquipBg, b);
+                add(b, !st_.bg_auto && st_.bg_equipped == b ? kSlotEquipped : 0, b < kBackgrounds ? "ROOM" : "FEST");
             }
-            AddText("AUTO shows the festival room in season, else your room.", kDim);
-            return;
-        }
+            break;
         case shop::Category::kFood:
             for (int f = 1; f < kMeals; f++) {
                 if (probe.meal_count(f) == 0) continue;
-                snprintf(buf, sizeof(buf), "Eat %s\tx%d", MealInfo(f).name, probe.meal_count(f));
-                AddButton(buf, kGreen, kActFeed, f, st_.sleep == 0, MealIcon(f));
-                any = true;
+                snprintf(t, sizeof(t), "x%d", probe.meal_count(f));
+                add(f, 0, t);
             }
             break;
         case shop::Category::kSnack:
             for (int sn = 0; sn < kAllSnacks; sn++) {
                 if (probe.snack_count(sn) == 0) continue;
-                snprintf(buf, sizeof(buf), "Eat %s\tx%d", SnackInfo(sn).name, probe.snack_count(sn));
-                AddButton(buf, kMagenta, kActSnack, sn, st_.sleep == 0, SnackIcon(sn));
-                any = true;
+                snprintf(t, sizeof(t), "x%d", probe.snack_count(sn));
+                add(sn, 0, t);
             }
             break;
         case shop::Category::kSupp:
             for (int i = 0; i < kSupps; i++) {
                 if (st_.supp_inv[i] == 0) continue;
-                snprintf(buf, sizeof(buf), "Use %s\tx%u %s", kSuppTable[i].name,
-                         static_cast<unsigned>(st_.supp_inv[i]), kSuppTable[i].hint);
-                AddButton(buf, kYellow, kActUseSupp, i, st_.sleep == 0, kSuppTable[i].icon);
-                any = true;
+                snprintf(t, sizeof(t), "x%u", static_cast<unsigned>(st_.supp_inv[i]));
+                add(i, 0, t);
             }
             break;
         default:  // ACC: one at a time
-            AddButton(st_.wear_equipped < 0 ? "> NONE" : "NONE\ttake it off", kDim, kActEquipWear, -1);
+            add(kSelNone, st_.wear_equipped < 0 ? kSlotEquipped : 0, "NONE");
             for (int w = 0; w < kAccItems; w++) {
                 if (!probe.owns_wear(w)) continue;
-                shop::AccItemName(w, name, sizeof(name));
-                snprintf(buf, sizeof(buf), "%s%s", st_.wear_equipped == w ? "> " : "", name);
-                AddButton(buf, AccItemColor(w), kActEquipWear, w);
-                any = true;
+                add(w, st_.wear_equipped == w ? kSlotEquipped : 0, st_.wear_equipped == w ? "ON" : "");
             }
             break;
     }
-    if (!any) {
+    bool found = false;
+    for (int i = 0; i < n; i++) found |= slots[i].id == shop_sel_;
+    if (!found) shop_sel_ = kSelNothing;  // eaten up / sold out
+    if (n == 0) {
         AddText("Nothing here yet: check today's shop.", kDim);
+        return;
     }
+    AddItemGrid(slots, n);
+    AddShopAction();
+    if (cat == shop::Category::kBg) {
+        AddText("AUTO shows the festival room in season, else your room.", kDim);
+    }
+}
+
+// Item art for a grid slot (cached; nullptr = no art yet / out of memory).
+lv_image_dsc_t* TamaPage::ItemDsc(shop::Category c, int id) {
+    if (c == shop::Category::kBg && id == kSelAuto) return IconDsc(ui_icons::kSun, kMagenta);
+    if (c == shop::Category::kAcc && id == kSelNone) return IconDsc(ui_icons::kShopAcc, kDim);
+    const shop::ItemIcon ic = shop::ItemIconOf(c, id);
+    switch (ic.kind) {
+        case shop::IconKind::kFood:
+            return food_ui_ != nullptr && ic.index >= 0 && ic.index < kFoodIcons ? &food_dsc_[ic.index] : nullptr;
+        case shop::IconKind::kRoom: return ThumbDsc(ic.index);
+        case shop::IconKind::kWear: return ThumbDsc(kRooms + ic.index);
+        case shop::IconKind::kAcc: return ThumbDsc(kRooms + kWearables + ic.index);
+        case shop::IconKind::kNone: break;
+    }
+    return nullptr;
+}
+
+// Thumbnail cell: 0..kRooms-1 a room (36 x 24, nearest-sampled from the
+// 400 x 116 art), then the ACC items (24 x 24, the wearable / accessory art
+// cropped around its pixels). Drawn once on first use, composited on kBg so
+// LVGL copies them like the food icons. CPU only, no SD reads (TamaCache).
+lv_image_dsc_t* TamaPage::ThumbDsc(int cell) {
+    if (cell < 0 || cell >= kThumbCells) return nullptr;
+    constexpr size_t kCell = static_cast<size_t>(kThumbW) * kThumbH;
+    if (thumb_px_ == nullptr) {
+        thumb_px_ = static_cast<uint16_t*>(heap_caps_calloc(kCell * kThumbCells, 2, MALLOC_CAP_SPIRAM));
+        if (thumb_px_ == nullptr) return nullptr;
+    }
+    lv_image_dsc_t& d = thumb_dsc_[cell];
+    if (thumb_ready_[cell]) return &d;
+    uint16_t* out = thumb_px_ + kCell * cell;
+    const uint16_t bg = lv_color_to_u16(lv_color_hex(kBg));
+    auto& cache = TamaCache::GetInstance();
+    int w = kWearThumb, h = kWearThumb;
+    if (cell < kRooms) {
+        w = kThumbW;
+        h = kThumbH;
+        const uint16_t* src = cell < kBackgrounds ? cache.background(cell) : nullptr;
+        uint16_t* tmp = nullptr;
+        if (src == nullptr) {
+            tmp = static_cast<uint16_t*>(heap_caps_malloc(static_cast<size_t>(kHabW) * kHabH * 2, MALLOC_CAP_SPIRAM));
+            if (tmp == nullptr) return nullptr;
+            if (cell < kBackgrounds) {
+                art::DrawBackground(tmp, kHabW, kHabH, cell);
+            } else {
+                art::DrawFestival(tmp, kHabW, kHabH, cell - kBackgrounds + 1);
+            }
+            src = tmp;
+        }
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                const uint16_t p = src[(y * kHabH / h) * kHabW + x * kHabW / w];
+                out[y * w + x] = p == art::kKey ? bg : p;
+            }
+        }
+        heap_caps_free(tmp);
+    } else {
+        // scratch_ (32 x 32, PSRAM) is free here: Render() uses it only during
+        // its own call, on this same LVGL thread.
+        uint16_t* item = scratch_;
+        if (item == nullptr) return nullptr;
+        const int acc = cell - kRooms;
+        const uint16_t* sd = acc < kWearables ? cache.wear(acc) : nullptr;
+        if (sd != nullptr) {
+            memcpy(item, sd, 32 * 32 * 2);
+        } else if (acc < kWearables) {
+            art::DrawWear(item, acc, art::kWearAnchor);
+        } else {
+            art::DrawAccessory(item, acc - kWearables, art::kWearAnchor);
+        }
+        art::UnderlayHead(item, art::kWearAnchor);  // reads as worn, not a floating sliver
+        // Centre the art's own pixels in the 24 x 24 cell (cropped if larger).
+        int x0 = 32, y0 = 32, x1 = -1, y1 = -1;
+        for (int y = 0; y < 32; y++) {
+            for (int x = 0; x < 32; x++) {
+                if (item[y * 32 + x] == art::kKey) continue;
+                x0 = std::min(x0, x);
+                y0 = std::min(y0, y);
+                x1 = std::max(x1, x);
+                y1 = std::max(y1, y);
+            }
+        }
+        const int cx = x1 >= 0 ? (x0 + x1 + 1) / 2 : 16, cy = y1 >= 0 ? (y0 + y1 + 1) / 2 : 16;
+        // Source origin: may run off the 32 x 32 art (then it pads with kBg).
+        const int ox = cx - w / 2, oy = cy - h / 2;
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                const int sx = ox + x, sy = oy + y;
+                const uint16_t p = sx >= 0 && sy >= 0 && sx < 32 && sy < 32 ? item[sy * 32 + sx] : art::kKey;
+                out[y * w + x] = p == art::kKey ? bg : p;
+            }
+        }
+    }
+    d.header.magic = LV_IMAGE_HEADER_MAGIC;
+    d.header.cf = LV_COLOR_FORMAT_RGB565;
+    d.header.w = static_cast<uint32_t>(w);
+    d.header.h = static_cast<uint32_t>(h);
+    d.header.stride = static_cast<uint32_t>(w * 2);
+    d.data_size = static_cast<uint32_t>(w * h * 2);
+    d.data = reinterpret_cast<const uint8_t*>(out);
+    thumb_ready_[cell] = true;
+    return &d;
 }
 
 void TamaPage::BuildLove() {
@@ -1172,12 +1467,25 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
     }
     if (action == kActShopCat) {
         self->shop_cat_ = std::clamp(arg, 0, shop::kCategories - 1);
+        self->shop_sel_ = kSelNothing;
         self->panel_dirty_ = true;
         lv_obj_scroll_to_y(self->panel_list_, 0, LV_ANIM_OFF);
         return;  // rebuilt on the next Tick(), never inside this click (rule 24)
     }
+    if (action == kActShopSel) {
+        self->shop_sel_ = arg - 8;
+        self->panel_dirty_ = true;  // re-marks the slot + the action button on the next Tick()
+        return;
+    }
+    if (action == kActShopGo) {
+        if (!self->ShopGoAction(action, arg)) {
+            return;
+        }
+        // Falls through to the engine with the concrete action (BUY / EAT / ...).
+    }
     if (action == kActItemMode) {
-        self->item_shop_ = !self->item_shop_;
+        self->item_shop_ = arg == 1;
+        self->shop_sel_ = kSelNothing;
         self->panel_dirty_ = true;
         lv_obj_scroll_to_y(self->panel_list_, 0, LV_ANIM_OFF);
         // Rebuilding from inside the clicked button's own event would delete
@@ -1379,12 +1687,33 @@ void TamaPage::UpdateRoaming() {
         rng_ ^= rng_ << 5;
         return n == 0 ? 0u : rng_ % n;
     };
+    Stage stg = StageOf(st_.local);
+    {
+        // Edge patrol (PR #38): idle at a wall -> face it, attack pose twice,
+        // then walk back inward. Cosmetic only.
+        const bool eligible = st_.sleep == 0 && st_.sick == 0 && !st_.choosing_egg && stg != Stage::kEgg &&
+                              eat_ticks_ == 0 && hop_ticks_ == 0 && !flush_.active() && !refuse_.active() &&
+                              !fight_shown();
+        if (patrol_.Update(static_cast<int>(pet_x_), motion_ == Motion::kIdle, eligible,
+                           static_cast<int>(period_ms()))) {
+            const bool at_left = pet_x_ < kHabW / 2;
+            const int half = (kRoamMax - kRoamMin) / 2;
+            target_x_ = static_cast<float>(at_left ? kRoamMin + half + static_cast<int>(rnd(half))
+                                                   : kRoamMin + static_cast<int>(rnd(half)));
+            motion_ = Motion::kWalk;
+            face_left_ = target_x_ < pet_x_;
+            return;
+        }
+        if (patrol_.running() || refuse_.active()) {
+            motion_ = Motion::kIdle;  // stand still for the attack / the head shake
+            return;
+        }
+    }
     if (hop_ticks_ > 0 && st_.sleep == 0) {
         hop_ticks_--;
         return;
     }
     hop_ticks_ = st_.sleep != 0 ? 0 : hop_ticks_;
-    Stage stg = StageOf(st_.local);
     if (st_.choosing_egg || stg == Stage::kEgg) {
         motion_ = Motion::kIdle;
         pet_x_ = target_x_ = (kHabW - kPetPx) / 2.0f;
@@ -1416,7 +1745,11 @@ void TamaPage::UpdateRoaming() {
     }
     if (--motion_ticks_ <= 0) {
         motion_ = Motion::kWalk;
-        target_x_ = static_cast<float>(kRoamMin + static_cast<int>(rnd(kRoamMax - kRoamMin)));
+        if (rnd(4) == 0) {  // now and then patrol to a wall (edge patrol)
+            target_x_ = static_cast<float>(rnd(2) ? kRoamMin : kRoamMax);
+        } else {
+            target_x_ = static_cast<float>(kRoamMin + static_cast<int>(rnd(kRoamMax - kRoamMin)));
+        }
         face_left_ = target_x_ < pet_x_;
     }
 }
@@ -1429,6 +1762,47 @@ int TamaPage::SkullX(int x) const {
     if (sx < 0) sx = x + kPetPx + 2;
     if (sx + kSkullW > kHabW) sx = x - kSkullW - 2;
     return sx;
+}
+
+// "+N" coin cue: credits rising between two ticks (any source: steps, care,
+// battles, purses). It floats up 16 px over 1.5 s; gains during a fight are
+// held until the fight leaves the screen. Spending never shows.
+void TamaPage::UpdateCoinCue() {
+    if (coin_label_ == nullptr) return;
+    if (!TamaGame::GetInstance().loaded() || st_.choosing_egg) {
+        coin_init_ = false;  // a fresh / restored save is not "earned"
+        return;
+    }
+    if (!coin_init_) {
+        coin_init_ = true;
+        coin_seen_ = st_.credits;
+    }
+    if (st_.credits > coin_seen_) {
+        coin_pending_ += static_cast<int>(std::min<uint32_t>(st_.credits - coin_seen_, 99999));
+    }
+    coin_seen_ = st_.credits;
+    constexpr int kCueMs = 1500;
+    if (fight_shown()) {
+        if (!lv_obj_has_flag(coin_label_, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(coin_label_, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    if (coin_pending_ > 0) {
+        coin_shown_ = (coin_ms_ > 0 ? coin_shown_ : 0) + coin_pending_;
+        coin_pending_ = 0;
+        coin_ms_ = kCueMs;
+        char buf[24];
+        snprintf(buf, sizeof(buf), "+%s%d", Money(), coin_shown_);
+        lv_label_set_text(coin_label_, buf);
+        lv_obj_remove_flag(coin_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (coin_ms_ <= 0) return;
+    coin_ms_ -= static_cast<int>(period_ms());
+    if (coin_ms_ <= 0) {
+        lv_obj_add_flag(coin_label_, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    const int rise = (kCueMs - coin_ms_) * 16 / kCueMs;
+    lv_obj_align(coin_label_, LV_ALIGN_TOP_RIGHT, -(640 - kHabW) - 44, 40 - rise);
 }
 
 void TamaPage::Render() {
@@ -1487,8 +1861,11 @@ void TamaPage::Render() {
         pose = (ticks_ / 2) & 1 ? TamaCache::kEat1 : TamaCache::kEat0;
     } else if (hop_ticks_ > 0) {
         pose = TamaCache::kHappy;
-    } else if (refuse_ticks_ > 0) {
-        pose = TamaCache::kRefuse;
+    } else if (refuse_.active()) {
+        pose = TamaCache::kRefuse;  // SD refuse pose, else idle (the shake flips it)
+    } else if (patrol_.attacking()) {
+        pose = TamaCache::kAttack;  // SD attack pose, else idle + a lunge
+        x += patrol_.lunge();
     } else if (st_.happy <= kAlertLow && motion_ != Motion::kWalk) {
         pose = TamaCache::kSad;
     }
@@ -1511,7 +1888,12 @@ void TamaPage::Render() {
     }
     // SD frame sets may face left (sprite_facing.h): mirror so the art faces
     // face_left_, which is also the side the food is drawn on.
-    const bool flip = MirrorFor(face_left_, pet_art_left_);
+    bool flip = MirrorFor(face_left_, pet_art_left_);
+    if (refuse_.active() || patrol_.running()) {
+        // The head shake / edge patrol override the facing (PR #38); the
+        // accessory below mirrors with the same flip.
+        flip = MirrorFor(refuse_.active() ? refuse_.face_left() : patrol_.face_left(), pet_art_left_);
+    }
     art::Blit(frame_, kHabW, kHabH, sprite, art::kSprite, art::kSprite, x, y, 2, flip);
     if (st_.wear_equipped >= 0 && stg != Stage::kEgg && !white) {
         // Wearables and accessories sit on the head: the species anchor for
@@ -1639,8 +2021,9 @@ void TamaPage::Tick() {
         seen_event_ = seq;
         TamaGame::Event ev = game.LastEvent();
         ShowLog(ev.msg, ev.ok);
-        if (!ev.ok) {
-            refuse_ticks_ = 10;
+        if (!ev.ok && st_.sleep == 0 && !fight_shown() && !flush_.active()) {
+            refuse_.Start(face_left_);  // head shake (PR #38); never while asleep / fighting / flushing
+            patrol_.Cancel();
         }
         if (ev.hop) {
             hop_ticks_ = ev.celebrate ? 16 : 12;
@@ -1687,9 +2070,19 @@ void TamaPage::Tick() {
     if (eat_ticks_ > 0) {
         eat_ticks_--;
     }
-    if (refuse_ticks_ > 0) {
-        refuse_ticks_--;
+    {
+        // Body language runs on elapsed time. A long gap (tab hidden, screen
+        // locked) or a battle / sleep / WC flush cancels it.
+        const uint32_t now = lv_tick_get();
+        const uint32_t gap = last_tick_ms_ == 0 ? period_ms() : lv_tick_diff(now, last_tick_ms_);
+        last_tick_ms_ = now;
+        if (gap > 1000 || fight_shown() || st_.sleep != 0 || flush_.active()) {
+            refuse_.Cancel();
+            patrol_.Cancel();
+        }
+        refuse_.Update(static_cast<int>(period_ms()));
     }
+    UpdateCoinCue();
     for (Heart& h : hearts_) {  // float up and fade
         if (h.ttl > 0) {
             h.ttl--;
