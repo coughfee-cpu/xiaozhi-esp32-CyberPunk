@@ -2010,6 +2010,37 @@ VS_FLOW_TEST = textwrap.dedent(
         assert(won);
         // Mega Masters awards trophy id 4 (Super Ultimate gate).
         assert(a.cup_trophy(kCupMegaMasters) == kTrophyMegaMasters);
+
+        // PR #35 behaviours kept: a wild foe met while training (the SPAR slot
+        // fights it as BattleKind::kWild) costs DP, 4 g and the injury roll;
+        // TRAIN itself costs no DP, never injures and never counts as a battle.
+        Engine w = PetAt(0, 5);
+        int injured = 0;
+        for (int i = 0; i < 600; i++) {
+            Refresh(w);
+            PetState ws = w.state();
+            ws.weight = static_cast<uint8_t>(MinWeight(Stage::kAdult) + 10);
+            ws.pending_foe = static_cast<int16_t>(w.WildFoe());
+            assert(w.Load(&ws, sizeof(ws)));
+            const int foe = w.state().pending_foe;
+            const uint32_t battles = w.state().battles_total;
+            Result wr = w.RecordBattle(foe, i % 2 == 0, BattleKind::kWild);
+            assert(wr.ok && w.state().dp == kMaxDp - 1 && w.state().weight == MinWeight(Stage::kAdult) + 6);
+            assert(w.state().battles_total == battles + 1 && w.state().pending_foe == -1);
+            injured += w.state().sick ? 1 : 0;
+        }
+        assert(injured > 60 && injured < 120);  // ~15 %
+        for (int i = 0; i < 200; i++) {
+            Refresh(w);
+            PetState ts = w.state();
+            ts.dp = 3;
+            ts.weight = 60;
+            assert(w.Load(&ts, sizeof(ts)));
+            const uint32_t battles = w.state().battles_total, wins = w.state().wins_total;
+            assert(w.Train(i % 4).ok);
+            assert(w.state().dp == 3 && w.state().sick == 0 && w.state().weight == 60 - kTrainWeightLoss);
+            assert(w.state().battles_total == battles && w.state().wins_total == wins);
+        }
         std::printf("vs engine ok\n");
     }
 
@@ -2062,3 +2093,24 @@ class TamaVsFlowTest(unittest.TestCase):
         self.assertIn("DrawPool(", page)
         header = (BOARD / "tama_page.h").read_text(encoding="utf-8")
         self.assertIn("tama::vs::Flow flow_;", header)
+        # SPAR / wild / cup / adventure fights all lock the live meter (no
+        # neutral-meter shortcut on the page); TRAIN goes straight to the meter.
+        self.assertIn("battle_.Round(flow_.meters[0])", page)
+        self.assertIn("tag_.Round(flow_.meters[0], flow_.meters[1])", page)
+
+    def test_messages_stay_off_the_meter(self):
+        page = (BOARD / "tama_page.cc").read_text(encoding="utf-8")
+        overlays = page.split("void TamaPage::UpdateOverlays() {", 1)[1].split("\n}\n", 1)[0]
+        # While a meter sweeps (meter 1 or 2) the log is cleared; during a fight
+        # it sits below the meter's box; the credits / alert labels hide.
+        self.assertIn("flow_.phase == vs::Phase::kMeter && !flow_.volley_ready", overlays)
+        self.assertIn("lv_obj_add_flag(log_label_, LV_OBJ_FLAG_HIDDEN)", overlays)
+        self.assertIn("fight ? kFightLogY : kIdleLogY", overlays)
+        self.assertIn("lv_obj_add_flag(credits_label_, LV_OBJ_FLAG_HIDDEN)", overlays)
+        self.assertIn("lv_obj_add_flag(alert_label_, LV_OBJ_FLAG_HIDDEN)", overlays)
+        self.assertIn("static_assert(kFightLogY > kGaugeY + kGaugeH + 5", page)
+        self.assertIn("UpdateOverlays();\n    if (fight_shown()) {\n        RenderBattle();", page)
+        # Labels never take the tap meant for the habitat.
+        self.assertIn("lv_obj_remove_flag(log_label_, LV_OBJ_FLAG_CLICKABLE)", page)
+        self.assertIn("lv_obj_remove_flag(credits_label_, LV_OBJ_FLAG_CLICKABLE)", page)
+        self.assertNotIn('ShowLog("METER 2', page)

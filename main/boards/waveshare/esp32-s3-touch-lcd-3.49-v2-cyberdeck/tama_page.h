@@ -87,6 +87,8 @@ private:
     void DrawActor(int actor, int x, int y, int anim);
     int ActorX(int actor) const;
     void OnBattleTap();
+    // Keeps the log / credits / alert labels off the shot meter (rule 26).
+    void UpdateOverlays();
     void FinishBattle(bool forfeit);
     void LoadFoe(int foe, uint16_t* const dst[2], int& loaded);
     // The fight owns the habitat (a prompt only while the VS screen is shown).

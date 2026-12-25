@@ -661,6 +661,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - **Panel:** `fight_shown()` owns the panel and habitat; `VsView` (menu / adventure /
       colosseum) is part of `PanelSignature`. Rebuilds still go through `panel_dirty_`,
       never inside the clicked row (rule 24).
+    - **Nothing covers the meter:** `UpdateOverlays()` (every Tick, before rendering) clears
+      the log line while a meter sweeps (meter 1 and meter 2), keeps it at `kFightLogY`
+      (below the meter frame, its time bar and the HP bars; `static_assert`ed) during a
+      fight, and hides the credits / `!` labels (they sat over the meter's value). The
+      labels are not clickable, so a tap anywhere on the habitat reaches the meter.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**

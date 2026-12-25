@@ -239,6 +239,7 @@ void TamaPage::Build(lv_obj_t* page) {
     lv_obj_set_style_bg_opa(log_label_, LV_OPA_70, 0);
     lv_obj_set_style_pad_hor(log_label_, 3, 0);
     lv_obj_add_flag(log_label_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(log_label_, LV_OBJ_FLAG_CLICKABLE);  // taps fall through to the habitat
 
     credits_label_ = lv_label_create(page);
     lv_obj_set_style_text_color(credits_label_, lv_color_hex(kYellow), 0);
@@ -246,6 +247,7 @@ void TamaPage::Build(lv_obj_t* page) {
     lv_obj_set_style_bg_opa(credits_label_, LV_OPA_70, 0);
     lv_obj_set_style_pad_hor(credits_label_, 3, 0);
     lv_obj_align(credits_label_, LV_ALIGN_TOP_RIGHT, -(640 - kHabW) - 36, 4);
+    lv_obj_remove_flag(credits_label_, LV_OBJ_FLAG_CLICKABLE);
 
     alert_label_ = lv_label_create(page);
     lv_label_set_text(alert_label_, " ! ");
@@ -1507,6 +1509,7 @@ void TamaPage::Tick() {
     if (fight_shown()) {
         TickBattle();
     }
+    UpdateOverlays();
     if (fight_shown()) {
         RenderBattle();
     } else {
@@ -1524,7 +1527,7 @@ void TamaPage::Tick() {
     }
     alert_seen_ = alert;
     if (alert_label_ != nullptr) {
-        if (alert && (ticks_ & 4)) {
+        if (alert && (ticks_ & 4) && !fight_shown()) {  // never over the shot meter
             lv_obj_remove_flag(alert_label_, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_add_flag(alert_label_, LV_OBJ_FLAG_HIDDEN);
@@ -1556,6 +1559,14 @@ constexpr int kGaugeX = 100, kGaugeY = 6, kGaugeW = 200, kGaugeH = 8;
 constexpr int kShotTicks = 12;                    // projectile flight
 constexpr int kImpactTicks = 8;                   // flash / dodge after it lands
 constexpr int kDummyX = kHabW - 90;
+// Overlay labels during a fight sit below the meter's bounding box: the meter
+// frame (kGaugeY - 2 .. + kGaugeH + 2), its time bar (+3 .. +5) and the HP
+// pips / pool bars (y 19..27) all end above kFightLogY.
+constexpr int kMeterBottom = kGaugeY + kGaugeH + 5;
+constexpr int kHpBottom = 27;
+constexpr int kFightLogY = std::max(kMeterBottom, kHpBottom) + 3;
+constexpr int kIdleLogY = 2;
+static_assert(kFightLogY > kGaugeY + kGaugeH + 5, "the log must clear the shot meter");
 // 2v2: the pet in front of its ally, foe 1 in front of foe 2.
 constexpr int kTagAllyX = 14;
 constexpr int kTagPetX = 84;
@@ -1898,6 +1909,34 @@ bool TamaPage::HandleVsAction(uint8_t action, int arg) {
     }
 }
 
+void TamaPage::UpdateOverlays() {
+    const bool fight = fight_shown();
+    const bool meter_live = fight && flow_.phase == vs::Phase::kMeter && !flow_.volley_ready;
+    if (log_label_ != nullptr) {
+        const int32_t y = fight ? kFightLogY : kIdleLogY;
+        if (lv_obj_get_y(log_label_) != y) {
+            lv_obj_set_y(log_label_, y);
+        }
+        // While the meter sweeps (meter 1 and meter 2) no message covers it:
+        // older lines are cleared; it is marked in the habitat itself.
+        if (meter_live && !lv_obj_has_flag(log_label_, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(log_label_, LV_OBJ_FLAG_HIDDEN);
+            log_left_ms_ = 0;
+        }
+    }
+    // The credits sit over the meter's value digits: hidden for the fight.
+    if (credits_label_ != nullptr && lv_obj_has_flag(credits_label_, LV_OBJ_FLAG_HIDDEN) != fight) {
+        if (fight) {
+            lv_obj_add_flag(credits_label_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(credits_label_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (fight && alert_label_ != nullptr) {
+        lv_obj_add_flag(alert_label_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 void TamaPage::OnBattleTap() {
     if (flow_.phase == vs::Phase::kPrompt) {
         PlaySfx(Sfx::kButton);
@@ -1909,9 +1948,9 @@ void TamaPage::OnBattleTap() {
     flow_.Tap();
     if (meter) {
         PlaySfx(Sfx::kButton);
-        if (flow_.tag && index == 0 && flow_.meter_index == 1) {
-            ShowLog("METER 2: your ally's shot", true);
-        }
+        // Meter 2 (the ally) is marked in the habitat (cyan "2"): no log line
+        // over the meter while it sweeps.
+        (void)index;
     }
 }
 
