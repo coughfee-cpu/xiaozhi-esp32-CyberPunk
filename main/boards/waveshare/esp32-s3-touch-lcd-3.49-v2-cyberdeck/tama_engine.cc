@@ -141,7 +141,7 @@ void Engine::InitV8(PetState& s) {
     s.outing_dest = 0;
     s.outing_steps = 0;
     s.outing_min = 0;
-    s.reserved11 = 0;
+    s.earn_rpg = 0;
     // explore_cd was the old post-trip cooldown: no trip is running yet.
     s.explore_cd = 0;
 }
@@ -321,6 +321,11 @@ uint32_t Engine::Rand(uint32_t n) {
     x ^= x << 5;
     s_.rng = x;
     return n == 0 ? 0 : x % n;
+}
+
+bool Engine::good_care() const {
+    return !s_.choosing_egg && stage() != Stage::kEgg && s_.hunger >= 3 && s_.happy >= 3 && !s_.sick &&
+           s_.poop < 2 && s_.stage_cm <= kGoodCareMaxCm;
 }
 
 bool Engine::alert() const {
@@ -825,6 +830,7 @@ int32_t Engine::earn_day_key() const { return shop::SeedDay(today_, s_.age_min);
 uint16_t* Engine::EarnSlot(int source) {
     if (source < 0 || source >= earn::kSources) return nullptr;
     if (source < earn::kV7Sources) return &s_.earn_today[source];
+    if (source == earn::kRpg) return &s_.earn_rpg;  // Phase 4A, the old reserved11
     return &s_.earn_explore;  // earn::kExplore (v8)
 }
 
@@ -850,6 +856,7 @@ int Engine::Earn(earn::Source source, int amount) {
         s_.earn_day = key;
         memset(s_.earn_today, 0, sizeof(s_.earn_today));
         s_.earn_explore = 0;
+        s_.earn_rpg = 0;
     }
     uint16_t* slot = EarnSlot(source);
     const int pay = earn::Capped(amount, *slot, earn::kDailyCap[source]);

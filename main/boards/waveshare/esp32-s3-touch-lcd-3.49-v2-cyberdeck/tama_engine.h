@@ -216,7 +216,7 @@ struct PetState : PetStateV7 {
     uint8_t outing_dest;     // destination 0..kDestinations-1 while away / back
     uint32_t outing_steps;   // steps walked since departure
     uint16_t outing_min;     // minutes on the road so far
-    uint16_t reserved11;
+    uint16_t earn_rpg;       // credits from earn::kRpg today (Phase 4A: was reserved11, always 0)
 };
 static_assert(std::is_trivially_copyable_v<PetState>, "PetState is saved as a raw blob");
 static_assert(sizeof(PetStateV3) > sizeof(PetStateV2) && sizeof(PetStateV4) > sizeof(PetStateV3) &&
@@ -436,6 +436,11 @@ public:
     Stage stage() const { return StageOf(s_.local); }
     const SpeciesInfo& species() const { return Species(s_.egg, s_.local); }
     bool alert() const;
+    // Read-only care quality for the [ RPG ] buff (Phase 4A): a hatched,
+    // healthy pet with >= 3 hunger and happiness hearts, under 2 poop piles and
+    // at most kGoodCareMaxCm care mistakes in its current stage.
+    bool good_care() const;
+    static constexpr int kGoodCareMaxCm = 2;
     Sleep sleep() const { return static_cast<Sleep>(s_.sleep); }
     bool asleep() const { return s_.sleep != 0; }
     // Asleep at night with the lights still on: needs LIGHTS OFF.

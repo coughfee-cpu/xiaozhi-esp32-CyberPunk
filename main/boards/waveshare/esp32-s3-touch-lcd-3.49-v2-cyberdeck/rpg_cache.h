@@ -1,0 +1,58 @@
+#ifndef CYBERDECK_RPG_CACHE_H
+#define CYBERDECK_RPG_CACHE_H
+
+#include <atomic>
+#include <cstdint>
+
+#include "rpg_index.h"
+#include "rpg_types.h"
+
+// Optional [ RPG ] SD art (Phase 4A): /sdcard/rpg_assets/ (index.txt, written
+// by scripts/convert_rpg_sprites.py) and /sdcard/maps/zone_<1..5>.bin are
+// read ONCE into PSRAM by a background task started after the SD mount. The
+// page only reads the published buffers after ready(); nothing here is ever
+// called from an LVGL callback before that, and nothing is ever freed.
+class RpgCache {
+public:
+    static RpgCache& GetInstance() {
+        static RpgCache instance;
+        return instance;
+    }
+
+    struct Image {
+        const uint16_t* px = nullptr;
+        int w = 0, h = 0;
+        bool faces_left = false;
+        bool ok() const { return px != nullptr; }
+    };
+
+    void StartPreload();  // LateInitialize(), after SdVoice::Mount()
+    bool ready() const { return ready_.load(std::memory_order_acquire); }
+    int files() const { return files_; }
+
+    // Valid after ready(); empty Image when the card has no override.
+    const Image& weapon(int kind) const;      // 24 x 24
+    const Image& projectile(int kind) const;  // 16 x 16
+    const Image& explosion(bool blue) const;  // n x 32 frames side by side
+    const Image& npc(int npc) const;          // 96 x 32 (idle | walk0 | walk1)
+    const Image& bird() const;                // 96 x 32 strip, same layout
+    const Image& map(int zone) const;         // w x kMapH mid layer
+
+private:
+    RpgCache() = default;
+    void Load();
+    static bool LoadImage(const char* path, Image& out, int max_w, int max_h, int need_w, int need_h);
+
+    std::atomic<bool> ready_{false};
+    bool started_ = false;
+    int files_ = 0;
+    Image weapons_[rpg::index::kMaxWeapons];
+    Image projectiles_[rpg::index::kMaxProjectiles];
+    Image fx_[2];
+    Image npcs_[rpg::kNpcKinds];
+    Image bird_;
+    Image maps_[rpg::kZones];
+    Image empty_;
+};
+
+#endif  // CYBERDECK_RPG_CACHE_H

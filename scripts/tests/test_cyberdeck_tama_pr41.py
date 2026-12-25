@@ -300,7 +300,7 @@ PR41_TEST = textwrap.dedent(
     }
 
     static void EarnTests() {
-        static_assert(earn::kExplore == earn::kV7Sources && earn::kSources == earn::kV7Sources + 1, "appended");
+        static_assert(earn::kExplore == earn::kV7Sources && earn::kSources == earn::kV7Sources + 2, "appended (kRpg after it)");
         assert(std::string(earn::SourceId(earn::kExplore)) == "explore");
         assert(earn::kDailyCap[earn::kExplore] == earn::kExploreDailyCapValue && earn::kExploreDailyCapValue > 0);
         assert(earn::kDailyCap[earn::kOther] == 0);  // play tips unchanged

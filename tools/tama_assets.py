@@ -820,7 +820,7 @@ def draw_bg(i):
                 c.line(x + 31 + k, 10, x + 33 + k * 3, 90 - k * 10, 0x2A8A3A)
                 c.set(x + 33 + k * 3, 90 - k * 10, 0xFF7AB0)  # blossoms
         floor(c, 0x1A2A1A, 0x39FF88, False)
-    else:  # Blackwall
+    else:  # Dead-Grid
         c.vgradient(0, FLOOR_Y, 0x000000, 0x2A0008)
         for _ in range(40):
             y, x = r(FLOOR_Y), r(c.w)

@@ -62,6 +62,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
      after each NVS flush, the pet after each NVS save but at most once a minute; never
      the blank engine before `TamaGame::loaded()`; `.tmp` + rename. PWR power-off calls
      `SaveMirror::FlushNow()` after `TamaGame::FlushNow()`.
+   - the `[ RPG ]` save (Phase 4A, rule 33) is its own namespace **`rpg`**, one blob `save`
+     (`rpg::SaveData`, magic "RPG1", `rpg::kSaveVersion` 1, <= 512 bytes), mirrored to
+     `/sdcard/save/rpg.sav` ("RPSV" frame, same CRC format). Restored from the card only when
+     NVS has none (`RpgGame::SetSdFallback`). Never inside `tama.sav`.
    - NVS keys are persistent API: do not rename them without a migration
 4. **Ghost speech triggers:**
    - `ES7210` mic gain is `24 dB` (`AUDIO_INPUT_GAIN_DB`), not the 30 dB default.
@@ -930,6 +934,50 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       (`kActLoveSel`, `panel_dirty_`, rule 24); the bottom bar names the friend: `MATE
       <name>` (enabled adult + 5/5, else `n/5` + a hint) and is scrolled into view.
 
+33. **[ RPG ] lane vertical slice (Phase 4A).** Original names only (a host test greps the repo
+    for franchise terms built from fragments); RPG consumables are halal (also grepped).
+    - **Pure C++, host-tested** (`test_cyberdeck_rpg.py`): `rpg_types.h`, `rpg_data.h` (zones,
+      jobs, foes, NPCs, loot tables), `rpg_engine.*` (fixed 20 ms step, `Update(ms)` clamps a
+      stall to 250 ms; inputs are latched bits consumed by the next step), `rpg_save.*`,
+      `rpg_art.*` (procedural pixel art), `rpg_render.*` (`ComposeLane`, effects, 3 x 5 font),
+      `rpg_index.h` (SD `index.txt` parser). Keep them free of ESP-IDF / LVGL.
+    - **Combat:** enemies march inside 240 px, stop 44 px away, wait `ready_ms`, then
+      **telegraph 1.2 s** (`kTelegraphMs`, red `!` + bar) before the strike. DASH (450 ms
+      i-frames, 1.5 s cooldown) during a telegraph = counter-crit 250 % ATK + 600 ms stun; a
+      skill stun cancels the telegraph. Engaged = auto-attack every 900 ms. 0 HP = knocked out:
+      Neon Alley, full HP, nothing lost (`defeats` +1).
+    - **Zones / Metro:** `ZoneOpen` = level >= `min_level` and the gate boss beaten
+      (`needs_boss`); `Travel` refuses mid-fight. The lane end starts a new patrol.
+    - **Loot:** `kRarityWeight` 6500 / 2200 / 900 / 320 / 80 (1/10000), `kRarityWeightBuffed`
+      with the care buff; `kRelicPity` 50 elite kills; elites / bosses always drop, others 35 %;
+      a full bag turns the drop into scrap. `SalvageAll` = grey + green weapons / cyberware,
+      not equipped. Data-Snacks: +15 ANYA affection through `RpgGame::Service`.
+    - **Shared wallet:** every RPG credit goes through `TamaGame::Do(e.Earn(earn::kRpg, n))`
+      (daily cap 250, `PetState::earn_rpg` = the old v8 `reserved11`: **tama.sav stays v8, same
+      size**; a test checks the offset). The Do lambda returns an empty `Result`, so a kill never
+      forces a TAMA NVS write. Coins earned before the pet loads wait in `unpaid_coins_`.
+    - **Glue:** `RpgGame` (mutex, singleton) loads in `AnyaBehaviorManager::Start` after
+      `TamaGame`, is serviced from `TickSecond` on the slow tick (steps → Athletics XP, care
+      buff from `TamaGame::GoodCare()` read outside the RPG lock, coins, affection), and saves
+      NVS + requests the SD mirror only on `save_wanted()` (zone change, level, boss, equip,
+      salvage, encounter end, knock-out), never per frame. `FlushNow()` (try_lock) on PWR
+      power-off and from a shutdown handler.
+    - **Page** (`rpg_page.*`): 430 x 150 lane image over a PSRAM frame + 210 px panel (HUD,
+      MENU, 4 buttons 100 x 44, 2 px gaps). Its LVGL timer (`RpgPage::kTickMs` 40 ms) runs only
+      while the RPG tab is shown and the screen is awake (`UpdateRpgTimerLocked()`, called from
+      `UpdateMp3TimerLocked()`). The drawer is rebuilt from `Tick()` via `dirty_`, never inside
+      the tapped row; it pauses the simulation. No NVS / SD in LVGL callbacks: art comes from
+      `RpgCache` (PSRAM, background task after the SD mount) or the procedural pool. SFX use the
+      TAMA gate (`StateAllowsSfx`, music, SD clip, DND, 150 ms gap).
+    - **SD assets** (optional, `/sdcard/rpg_assets/` from `scripts/convert_rpg_sprites.py`, run
+      locally on the user's own sheets; **never commit sheets or `.bin` output**): `index.txt`
+      (`id=path [left|right]`), `weapons/wpn_NN.bin` 24 x 24, `weapons/proj_NN.bin` 16 x 16,
+      `weapons/fx_exp_blue|org.bin` (32 px frames), `npcs/<id>.bin` 3 x 32 x 32 frames (feet on the
+      bottom row), `npcs/bird_00.bin`; `/sdcard/maps/zone_N.bin` (h 96) replaces the far layer.
+      Missing files fall back to procedural art.
+    - **MCP:** `self.cyberdeck.get_status.rpg` (summary) and read-only `self.rpg.get_status`
+      (registered in the noinline `RegisterRpgTools`). No voice actions yet.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1092,7 +1140,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   HOME FURN tabs, EXPLORE furniture finds, old ids mapped in save v8; MATE guards (sick,
   outing), egg picker right after mating, RELATIONS rows with full names and heart pips
   (§0.2 rule 32). On-device check pending.
-- **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
+- **Phase 4A — RPG lane vertical slice (this PR):** the `[ RPG ]` tab: 5 zones with Metro gates,
+  2 bosses + a mini-boss, 6 telegraphed archetypes, DASH counters, 5 Tier 1 jobs with 2 skills,
+  5-tier loot + Relic pity + SALVAGE ALL, Anya Data-Snacks, shared TAMA wallet (`earn::kRpg`),
+  pet-care buff, step Athletics XP, `rpg` NVS + `/sdcard/save/rpg.sav`, optional SD art from
+  `scripts/convert_rpg_sprites.py` (§0.2 rule 33, §6). On-device check pending.
+- **Phase 4B — Planned:** Tier 2-3 jobs, 6 life skills, weather and random events, RTC aging,
+  daily step chests, multi-slot FURN Safehouse, plus unified HUD polish across all 5 tabs.
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
@@ -1135,6 +1189,14 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     has counts but no browsable list yet
   - voice battles use the neutral shot meter (no timing skill); the new egg lines draw with
     the built-in chibi shapes until SD art is added
+- **RPG (Phase 4A):**
+  - Tier 2-3 jobs, life skills, weather, events, aging, step chests and the Safehouse are 4B
+  - balance (foe HP / damage, EXP curve, drop rates in play) is host-simulated only
+  - no voice actions (`self.rpg.get_status` is read-only); the drawer pauses the lane
+  - NPC SD art replaces the procedural figure only where `index.txt` names it; no SD art for
+    enemies, the hero or the kiosk yet
+  - progress made while the tab is hidden: none (the lane only runs while shown; steps and the
+    care buff still apply)
 - **microSD save mirror:**
   - restores only into an empty NVS (it never overrides newer NVS data), and the card must be
     in at boot (no hot-plug); the pet file can be up to a minute older than NVS
@@ -1247,49 +1309,67 @@ All settings persist across reboots in NVS (`cyberdeck_cfg` namespace):
 ---
 
 ## 6. Component 3: Side-Scrolling Pixelated Cyberpunk RPG
-### 6.1 Controls (`640 × 150` Touch-First)
-- **Exploration:** Tap left/right screen edges to side-scroll; tap NPCs, Metro Kiosks, loot drops, or resource nodes directly.
-- **Combat:** Auto-advance engagement with 4 large bottom-right buttons: `[ Attack ]`, `[ Job Skill 1 ]`, `[ Job Skill 2 ]`, `[ Dash / Dodge ]`. Timing `[ Dash / Dodge ]` during an enemy's telegraph avoids damage and triggers a counter-crit.
+Lane RPG (one walkable street per zone, auto-engage melee, telegraphed enemy strikes). **Phase 4A**
+(the vertical slice, §0.2 rule 33) is implemented; **Phase 4B** items are marked *(4B)*. All names
+are original; no commercial game / franchise names, art or tables in the repository.
+
+### 6.1 Layout & Controls (`640 × CYBERDECK_VIEW_HEIGHT` = 640 × 150, touch-first)
+- **Lane (left, 430 px):** parallax sky / far / mid / street. Tap the left / right **56 px edges** to
+  walk (hold to keep walking); tap NPCs, Metro Kiosks, crates, scrap nodes or enemies directly.
+- **Right panel (210 px):** HUD (zone, HP bar, `¥` wallet = the shared TAMA credits, Lv + EXP bar,
+  green care-buff dot), MENU, and 4 thumb buttons (100 × 44): `[ ATK ]`, `[ SK1 ]`, `[ SK2 ]`,
+  `[ DASH ]`. Engagement auto-attacks; buttons add damage, skills and dodges.
+- **DASH during an enemy's 1.2 s telegraph** dodges the strike and counter-crits (250 % ATK, stun).
+- **Drawer** (MENU, Metro Kiosk, Fixer): GEAR / ZONE / JOB tabs over the lane; the lane pauses.
 
 ### 6.2 World Map (5 Zones + Metro Fast Travel)
-Players travel via **Neon Metro Kiosks** or level-gated zone borders; each zone loads its parallax background strip from `/sdcard/maps/`:
-1. **Neon Slums (Safe Hub Township, Lv. 1+):** Safehouse entrance, Street Ramen Stall, Alley Dumpsters, Street Terminal, **Ripperdoc Doc-K** (implants), **Fixer Mama-V** (job advancement & bounties), **Merchant** (parts & bait).
-2. **Rust-Belt Scrapyard (Lv. 1–10):** High-density Scavenging piles, broken vending machines; drops copper, polymer, Tier-1 mods. **Gate Boss (Lv. 10):** *Scrapyard Goliath* (drops Tier-2 Advancement Core).
-3. **Toxic Canal & Night Market (Lv. 8–18):** Acid Canal Fishing Pier, black-market terminal, **Old Man Kato**; drops mutant fish, bio-cores, cooking spices, Sunken Tech Crates.
-4. **Arasaka-Style Cargo Docks (Lv. 15–25):** High-security Net-Mining mainframes, container platforms, Ion Storms; drops military microchips. **Gate Boss (Lv. 25):** *Blackwall Overseer MK-IV* (drops Tier-3 Master Neural Chip).
-5. **The Blackwall Crater (Endgame, Lv. 25–50):** Corrupted neon wasteland, rare Bio-Botany spores, Cyber-Psychos, endgame blueprints.
+Travel by **Neon Metro Kiosks** only (level + boss gates). Optional parallax strips from `/sdcard/maps/zone_N.bin`;
+procedural backdrops otherwise. Each zone maps to one TAMA EXPLORE place (`ZoneInfo::destination`).
+1. **Neon Alley (Safe Hub, Lv. 1+):** Safehouse door *(Safehouse builder 4B)*, Street Ramen Stall
+   (veggie ramen: free full heal), **Mod-Doc K** (installs your best cyberware), **Fixer Mama-V**
+   (jobs), **Merchant** (10 scrap → CR), citizen, guard, birds.
+2. **Akiba Grid (Lv. 1–10):** scrap nodes, crates, punks and drones. **Gate Boss:** *Scrapyard Goliath*.
+3. **Undercity Sewer (Lv. 8–18, needs the Goliath):** Mire Crawlers, Net-Specters, **Old Man Kato**,
+   hazmat worker *(fishing / cooking 4B)*.
+4. **Chrome Docks (Lv. 15–25):** Exo Troopers, drones, an **Overload Rogue** mini-boss every patrol.
+   **Gate Boss:** *Dead-Grid Warden MK-IV*.
+5. **Sky-Spire (Lv. 25–50, needs the Warden; the Dead-Grid Crater endgame is 4B):** elite-only patrols.
 
-### 6.3 Five Jobs with 2-Stage Advancement (Tier 1 → Lv. 10 Tier 2 → Lv. 25 Tier 3)
-1. **Street Merc** → **Chrome Solo** → **Cyber-Reaper** (Sandevistan overdrive).
-2. **Netrunner** → **Grid Ghost** → **Blackwall Architect** (rogue daemon summons).
-3. **Techie** → **Cyber-Smith** → **Mech-Warden** (exo-rig pilot).
-4. **Medtech** → **Bio-Hacker** → **Trauma Sovereign** (auto-revive nanites & mutagens).
-5. **Scav** → **Alley Fixer** → **Night-Kingpin** (orbital supply drops & crit loot).
+### 6.3 Five Jobs (Tier 1 in 4A; Tier 2 at Lv. 10 / Tier 3 at Lv. 25 are data only, 4B)
+1. **Merc** → **Chrome Solo** → **Cyber-Reaper** — Power Slash, Reflex Surge (3 hits + crit buff).
+2. **Decker** → **Grid Ghost** → **Dead-Grid Architect** — Short Circuit (stun), Daemon Swarm (AoE).
+3. **Techie** → **Cyber-Smith** → **Mech-Warden** — Auto-Turret, EMP Mine (AoE stun).
+4. **Medtech** → **Bio-Hacker** → **Trauma Sovereign** — Nano Patch (35 % heal), Toxin Dart (DoT).
+5. **Scav** → **Alley Fixer** → **Night-Kingpin** — Scrap Toss, Lucky Find (crit buff).
 
-### 6.4 Enemy Archetypes, Powers & Telegraph Counter-Play
-Enemies flash a clear visual telegraph `1.2s` before special attacks:
-- **Street Punk / Scav Thug (Human):** Red `!` telegraph before pipe lunge/Molotov. *Counter:* `[Dash]` on `!` for guaranteed backstab crit.
-- **Rogue Security Drone (Mech):** Frontal energy barrier (`-70%` physical) + laser sweep. *Counter:* Netrunner EMP / shock mod breaks shield; `[Dash]` dodges sweep.
-- **Sewer Mire-Crawler (Mutant):** Green charge -> Acid Pool DoT on floor. *Counter:* Eat Spicy Ramen for acid resist, step clear, burst during cooldown.
-- **Corpo Heavy Exo-Trooper (Human/Mech):** Riot shield + minigun spin-up. *Counter:* Techie turrets flank, Medtech poison bypasses armor, `[Dash]` behind during wind-up.
-- **Net-Specter / ICE Daemon (Digital):** Purple aura -> locks 1 skill button for `4s`. *Counter:* Fast multi-hit melee/ranged interrupts channel.
-- **Cyber-Psycho (Mini-Boss):** Blue Sandevistan 3-hit dash + green self-heal stim. *Counter:* Save `[Job Skill 2]` stun/EMP to interrupt the heal, then burst.
+### 6.4 Enemy Archetypes & Telegraph Counter-Play
+Every enemy strike is announced **1.2 s** ahead (red `!` + a filling bar over the enemy); a skill
+stun cancels it, a DASH counters it.
+- **Street Punk** (Pipe Lunge), **Rogue Drone** (Laser Sweep), **Mire Crawler** (Acid Spit),
+  **Exo Trooper** (Shield Bash), **Net-Specter** (Signal Burst), **Overload Rogue** (mini-boss,
+  Reflex Surge), bosses **Scrapyard Goliath** (Scrap Slam) and **Dead-Grid Warden MK-IV** (Purge Beam).
+- *(4B)*: shields (-70 % physical), acid pools, skill-lock auras, self-heal stims.
+- Knock-out: back to Neon Alley at full HP, nothing lost.
 
-### 6.5 Loot System, Rarity Tiers & Touchscreen Inventory
-- **5 Rarity Tiers (Color-Coded Ground Drop Beams):**
-  1. `Salvage` (Grey, `65%`): Base stats; disassembled into scrap.
-  2. `Mil-Spec` (Neon Green, `22%`): `+1` random bonus stat roll.
-  3. `Prototype` (Electric Blue, `9%`): `+2` bonus stats + `1` Elemental Mod socket (`Shock`, `Acid`, `Thermal`).
-  4. `Black-Market` (Neon Purple, `3.2%`): `+3` bonus stats + `1` passive combat proc.
-  5. `Relic` (Gold/Glitch-Red, `0.8%`): Unique named gear/cyberware with build-defining effects (`50`-elite pity counter).
-- **5 Loot Categories:** `Weapons`, `Cyberware Implants` (`OS`, `Optics`, `Arms`, `Legs`), `Crafting/Cooking Materials` (stacking up to 999), `Blueprints & Themes` (safehouse items, Anya outfits, MP3 visualizers), and `Anya Data-Snacks` (giftable items that raise Anya Affection by `+15`).
-- **Inventory UX:** Auto-sorted by rarity descending with a 1-tap `[ Salvage All Grey/Green ]` button.
+### 6.5 Loot, Rarity Tiers & Inventory
+- **Rarities:** `Salvage` 65 % (grey), `Mil-Spec` 22 % (green), `Prototype` 9 % (blue),
+  `Black-Market` 3.2 % (purple), `Relic` 0.8 % (gold): power 1 / 3 / 6 / 10 / 16 + zone. **Relic
+  pity:** the 50th elite / boss kill without a Relic drops one. Good pet care shifts 10 % more weight
+  onto every rare tier.
+- **Categories:** Weapons (8 built-in icons, `wpn_NN` SD override), Cyberware (OS / Optics / Arms /
+  Legs: HP + crit), Scrap (materials, up to 999), Blueprints *(4B: Safehouse / FURN plans)*,
+  **Anya Data-Snacks** (halal treats: GIVE ANYA = +15 affection).
+- **GEAR drawer:** 24 slots sorted by rarity, tap to select, EQUIP / UNEQUIP / GIVE ANYA, `SALVAGE
+  ALL` (grey + green, never equipped, never snacks / blueprints) → scrap + CR.
 
-### 6.6 RTC Aging, Real-World Step Auto-Training & 6 Life Skills
-- **RTC Aging:** `Youth (18–24: +15% XP)` → `Prime (25–39: +10% ATK/DEF)` → `Veteran (40–54: +20% Skill/Craft)` → `Chromed Legend (55+: +1 Cyberware Slot)`.
-- **QMI8658 Step Auto-Training:** Every `100` real steps grants `+10 Athletics XP` (Stamina/Dodge) + advances active **Background Training Slot** (*Combat Drills*, *Algo Decryption*, or *Scrap Patrol*) + finds scrap/credits. Daily chests at `1k / 3k / 5k` steps.
-- **6 Embedded Life Skills (Lv. 1–50):** **Crafting** (Workbench), **Fishing** (Acid Canal), **Cooking** (Safehouse Stove), **Net-Mining** (5s hex puzzle), **Scavenging** (passive walk + alley nodes), **Bio-Botany** (RTC hydroponic planters).
-- **Safehouse Builder, Weather & Events:** Placeable room furniture saved to `/sdcard/save/`; `Clear Night`, `Acid Rain`, `Cyber-Fog`, and `Ion Storm` weather modifiers; random ambushes, black-market drones, and Anya Glitch Surges.
+### 6.6 Steps, Pet Care, Aging & Life Skills
+- **Steps (4A):** every 100 real steps = +10 Athletics XP (+1 max HP per 100 XP, cap +50).
+  *(4B)*: Background Training Slots, daily chests at 1k / 3k / 5k steps.
+- **Pet care (4A):** a TAMA pet in good care (hatched, healthy, fed, ≤ 2 stage care mistakes) gives
+  +10 % EXP and +5 % crit.
+- *(4B)*: RTC aging (Youth → Prime → Veteran → Chromed Legend), 6 life skills (Crafting, Fishing,
+  Cooking, Net-Mining, Scavenging, Bio-Botany), weather (`Clear Night`, `Acid Rain`, `Cyber-Fog`,
+  `Ion Storm`), random events, and a multi-slot Safehouse built on the TAMA FURN pieces.
 
 ---
 
@@ -1303,4 +1383,4 @@ Enemies flash a clear visual telegraph `1.2s` before special attacks:
 1. **Phase 1:** Set up `.github/workflows/build.yml` (ESP-IDF `release/v6.1` cloud build), lock `waveshare-esp32-s3-touch-lcd-3.49` **V2** pinout, configure dual ESP-SR custom wake words (`"hi xiao wen,xiao wen,hi a ni ya,a ni ya"`), implement `GPIO4` Li-Po battery percentage + charging indicator in the top bar, build the **5-Tab LVGL shell (`640 × 172`)**, the **`[ SET ]` System Settings tab** (30s screen timeout, V2 backlight PWM brightness, `ES8311` volume, Wi-Fi/BT toggles, and Work/DND toggle), Pixel Anya sprite + lip-sync, and `AnyaBehaviorManager` (boredom timer + IMU pick-up + DND suppression + randomized `"Master"`/`"Coughfee"` offline `.wav` playback + `"HENSHIN!"` animation).
 2. **Phase 2:** Add microSD `/save/cyberdeck.sav` persistence, `QMI8658` pedometer task, and the Cyberpunk MP3 Player tab with `ES8311` voice-chat pause/resume.
 3. **Phase 3:** Implement the native Tamagotchi Meets-style care/evolution tab linked to shared save state.
-4. **Phase 4:** Implement the side-scrolling Cyberpunk RPG (5-zone world map, Metro fast travel, enemy bestiary with telegraphs, 5 jobs × 3 tiers, RTC aging, Safehouse builder, 6 life skills, weather, random events, and 5-tier loot/inventory).
+4. **Phase 4 (4A done: lane slice; 4B: the rest, §6):** Implement the side-scrolling Cyberpunk RPG (5-zone world map, Metro fast travel, enemy bestiary with telegraphs, 5 jobs × 3 tiers, RTC aging, Safehouse builder, 6 life skills, weather, random events, and 5-tier loot/inventory).
