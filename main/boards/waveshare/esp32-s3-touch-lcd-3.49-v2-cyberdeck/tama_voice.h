@@ -16,9 +16,13 @@ std::string Key(const std::string& s);
 // at least 3 characters), or a 1-based number ("2" -> 1); -1 if none.
 int MatchName(const std::string& query, const char* const* names, int count);
 
-int MatchFood(const std::string& query);         // kFoodTable
-int MatchSnack(const std::string& query);        // kSnackTable
-int MatchBackground(const std::string& query);   // kBackgroundNames
+int MatchFood(const std::string& query);         // meal ids 0..kMeals-1 (MealInfo)
+int MatchSnack(const std::string& query);        // snack ids 0..kAllSnacks-1 (SnackInfo)
+int MatchBackground(const std::string& query);   // room ids 0..kRooms-1 (RoomName), festival rooms too
+int MatchSupp(const std::string& query);         // kSuppTable
+// PR #37 accessories by name or alias ("santa hat", "witch", "shades"):
+// ACC id kWearables..kAccItems-1, else -1 (the 30 wearables use MatchWear).
+int MatchAccessory(const std::string& query);
 int MatchDestination(const std::string& query);  // kDestinationNames
 int MatchNpc(const std::string& query);          // kNpcTable
 // Eggs by number or any name word ("neon_bio" -> 0, "chrome_core" -> 1, "egg_7" / "omega" -> 6), else -1.

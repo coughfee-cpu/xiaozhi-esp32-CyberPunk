@@ -16,7 +16,9 @@ Sheet layout it understands
 
 Columns (poses), left to right by default
     idle_0 idle_1 eat_0 eat_1 sleep_0 sleep_1 refuse happy angry hurt_0 hurt_1
-    attack, then optional sad (13 columns) and cutin (14 columns).
+    attack, then optional sad (13 columns), cutin (14) and sick_0 / sick_1
+    (15-16). A sick pet shows hurt_0 / hurt_1, else sick_0 / sick_1, else idle
+    with a distress cue.
     `--columns` gives another order (comma list of those names, or "skip").
 
 Each cell: the background (white / near-white, transparent or magenta pixels
@@ -61,7 +63,7 @@ import sys
 SPRITE = 32
 KEY = 0xF81F
 POSES = ["idle_0", "idle_1", "eat_0", "eat_1", "sleep_0", "sleep_1", "refuse", "happy", "angry", "hurt_0",
-         "hurt_1", "attack", "sad", "cutin"]
+         "hurt_1", "attack", "sad", "cutin", "sick_0", "sick_1"]
 EGGS = 7
 LOCALS = 20
 SPECIES_RE = re.compile(r"^egg([1-7])_(\d\d)$")

@@ -866,7 +866,7 @@ constexpr FoodStep kFoodArt[] = {
     {kOpLine, 0x0D0A1A, 8, 10, 11, 10},
     {kOpLine, 0x0D0A1A, 11, 10, 9, 13},
     {kOpEnd, 0, 0, 0, 0, 0},
-    // snack 3 Matcha-Gel
+    // snack 3 Matcha-Agar
     {kOpToon, 0xFFFFFF, 20, 31, 17, 3},
     {kOpToon, 0x7AD050, 20, 22, 13, 13},
     {kOpRect, 0x5AB040, 4, 14, 15, 14},
@@ -1345,6 +1345,353 @@ void Blit(uint16_t* dst, int dw, int dh, const uint16_t* src, int sw, int sh, in
                 }
             }
         }
+    }
+}
+
+
+// ============================================================== PR #37
+
+namespace {
+
+void Disc(Canvas& c, int cx, int cy, int r, uint16_t col) {
+    for (int y = -r; y <= r; y++) {
+        for (int x = -r; x <= r; x++) {
+            if (x * x + y * y <= r * r + r / 2) c.Px(cx + x, cy + y, col);
+        }
+    }
+}
+
+// Shared festival layout (static scene + animated layer use the same spots).
+constexpr int kTreeX = 310;                                    // Christmas tree centre
+constexpr int kLanternX[5] = {40, 120, 200, 280, 360};         // Lunar New Year
+constexpr int kPelitaX[6] = {24, 84, 144, 264, 324, 384};      // Hari Raya
+constexpr int kDiyaX[7] = {18, 74, 130, 186, 242, 298, 354};   // Deepavali
+constexpr int kPumpkinX[3] = {24, 300, 360};                   // Halloween
+
+void Flame(Canvas& c, int x, int y, bool tall) {
+    c.Px(x, y - 3, Rgb(0xFFF0A0));
+    c.Rect(x, y - 2, x, y, Rgb(0xFFD23F));
+    c.Px(x - 1, y, Rgb(0xFF7A1C));
+    c.Px(x + 1, y, Rgb(0xFF7A1C));
+    if (tall) c.Px(x, y - 4, Rgb(0xFFD23F));
+}
+
+void Lantern(Canvas& c, int x, int y) {
+    c.Line(x, 0, x, y - 6, Rgb(0x6A4A2A));
+    c.Rect(x - 4, y - 6, x + 4, y - 5, Rgb(0xFFD23F));
+    c.Ellipse(static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f, 7.0f, 5.5f, 0xE8283C);
+    for (int dx : {-3, 0, 3}) c.Rect(x + dx, y - 4, x + dx, y + 4, Rgb(0xB01828));
+    c.Rect(x - 4, y + 5, x + 4, y + 6, Rgb(0xFFD23F));
+    c.Line(x, y + 7, x, y + 12, Rgb(0xFFD23F));
+}
+
+void Pumpkin(Canvas& c, int x, int y) {
+    c.Ellipse(static_cast<float>(x), static_cast<float>(y), 11.0f, 8.0f, 0xFF7A1C);
+    c.Rect(x - 1, y - 11, x + 1, y - 8, Rgb(0x3A7A20));
+    c.Tri(x - 5, y - 4, 2, y - 1, Rgb(0x2A1004));
+    c.Tri(x + 5, y - 4, 2, y - 1, Rgb(0x2A1004));
+    c.Rect(x - 5, y + 2, x + 5, y + 3, Rgb(0x2A1004));
+}
+
+}  // namespace
+
+void DrawFestival(uint16_t* out, int w, int h, int festival) {
+    Canvas c{out, w, h};
+    Lcg r{0xFE57u + static_cast<uint32_t>(festival) * 104729u};
+    switch (festival) {
+        case 1: {  // Christmas: warm loft, snowy window, glowing tree with ornaments + gifts
+            VGradient(c, 0, kFloorY, 0x1A0E12, 0x3A1A1A);
+            c.Rect(30, 14, 150, 74, Rgb(0x0A1430));  // window
+            Skyline(c, r, 74, 8, 30, 0x081020, 0xFFD23F, 20);
+            c.Rect(30, 70, 150, 74, Rgb(0xE8F4FF));  // snow on the sill
+            for (int x : {30, 90, 150}) c.Rect(x, 14, x + 1, 74, Rgb(0x5A2A1A));
+            c.Rect(30, 14, 151, 15, Rgb(0x5A2A1A));
+            c.Rect(30, 44, 151, 44, Rgb(0x5A2A1A));
+            for (int i = 0; i < 60; i += 6) c.Rect(170 + i, 10, 172 + i, 12, Rgb(i % 12 ? 0x39FF88 : 0xE8283C));  // garland
+            c.Rect(kTreeX - 3, kFloorY - 12, kTreeX + 3, kFloorY - 1, Rgb(0x5A3A1A));
+            c.Tri(kTreeX, kFloorY - 44, 18, kFloorY - 26, Rgb(0x1E7A3A));
+            c.Tri(kTreeX, kFloorY - 58, 24, kFloorY - 30, Rgb(0x228A40));
+            c.Tri(kTreeX, kFloorY - 70, 30, kFloorY - 12, Rgb(0x1A6A32));
+            c.Tri(kTreeX, kFloorY - 84, 22, kFloorY - 44, Rgb(0x228A40));
+            c.Tri(kTreeX, kFloorY - 92, 14, kFloorY - 66, Rgb(0x2A9A48));
+            for (int y = kFloorY - 72; y < kFloorY - 16; y += 14) {  // tinsel
+                c.Line(kTreeX - (kFloorY - y) / 4, y, kTreeX + (kFloorY - y) / 4, y + 6, Rgb(0xFFD23F));
+            }
+            c.Rect(kTreeX - 30, kFloorY - 10, kTreeX - 16, kFloorY - 1, Rgb(0xE8283C));  // gifts
+            c.Rect(kTreeX - 24, kFloorY - 10, kTreeX - 22, kFloorY - 1, Rgb(0xFFD23F));
+            c.Rect(kTreeX + 18, kFloorY - 8, kTreeX + 32, kFloorY - 1, Rgb(0x00A0E8));
+            c.Rect(kTreeX + 18, kFloorY - 5, kTreeX + 32, kFloorY - 4, Rgb(0xE8F4FF));
+            Floor(c, 0x3A2018, 0xFFD23F, false);
+            break;
+        }
+        case 2: {  // New Year: night skyline, the fireworks are the animated layer
+            VGradient(c, 0, kFloorY, 0x02020C, 0x14123A);
+            Stars(c, r, 50, 60, 0xE8F7FF);
+            Skyline(c, r, kFloorY, 20, 60, 0x0A0A1C, 0xFFD23F, 30);
+            Floor(c, 0x12122A, 0xFFD23F, true);
+            break;
+        }
+        case 3: {  // Lunar New Year: dusk street, red lanterns, plum blossoms
+            VGradient(c, 0, kFloorY, 0x3A0A10, 0x8A2A1A);
+            Skyline(c, r, kFloorY, 20, 50, 0x2A0808, 0xFFD23F, 22);
+            c.Line(0, 6, w - 1, 10, Rgb(0x6A4A2A));
+            for (int x : kLanternX) Lantern(c, x, 28 + (x / 40) % 2 * 6);
+            c.Line(0, 70, 40, 50, Rgb(0x4A2A1A));  // plum branch
+            c.Line(20, 60, 50, 64, Rgb(0x4A2A1A));
+            c.Line(40, 50, 70, 40, Rgb(0x4A2A1A));
+            for (int i = 0; i < 14; i++) {
+                const int bx = 6 + static_cast<int>(r.Next(64)), by = 40 + static_cast<int>(r.Next(30));
+                c.Rect(bx, by, bx + 1, by + 1, Rgb(r.Next(2) ? 0xFF8AC0 : 0xFFD0E4));
+            }
+            Floor(c, 0x4A1410, 0xFFD23F, false);
+            break;
+        }
+        case 4: {  // Hari Raya: crescent moon, kampung house, pelita lamps, ketupat
+            VGradient(c, 0, kFloorY, 0x041420, 0x0A3A3A);
+            Stars(c, r, 40, 50, 0xFFF0C0);
+            Disc(c, 60, 24, 12, Rgb(0xFFF0A0));
+            Disc(c, 66, 20, 11, Rgb(0x061A26));  // crescent
+            c.Rect(220, 52, 330, kFloorY - 1, Rgb(0x3A2410));  // house on stilts
+            c.Tri(275, 28, 64, 52, Rgb(0x5A3418));
+            c.Rect(250, 64, 266, 80, Rgb(0xFFC860));
+            c.Rect(284, 64, 300, 80, Rgb(0xFFC860));
+            for (int x = 216; x < 336; x += 12) c.Rect(x, kFloorY - 10, x + 1, kFloorY - 1, Rgb(0x2A1808));
+            for (int x : {140, 180, 360}) {  // ketupat
+                c.Line(x, 0, x, 14, Rgb(0x6A4A2A));
+                c.Tri(x, 14, 6, 20, Rgb(0x8AC040));
+                for (int y = 20; y <= 26; y++) c.Rect(x - (26 - y), y, x + (26 - y), y, Rgb(0x6AA030));
+                c.Line(x - 4, 18, x + 4, 24, Rgb(0xFFE080));
+            }
+            for (int x : kPelitaX) c.Rect(x, kFloorY - 14, x + 1, kFloorY - 1, Rgb(0x6A4A2A));  // bamboo stakes
+            Floor(c, 0x10302A, 0xFFC860, false);
+            break;
+        }
+        case 5: {  // Halloween: purple night, full moon, jack-o'-lanterns
+            VGradient(c, 0, kFloorY, 0x0A0418, 0x2A0E3A);
+            Stars(c, r, 30, 50, 0xC8B8FF);
+            Disc(c, 330, 26, 16, Rgb(0xFFF0C0));
+            Disc(c, 336, 22, 3, Rgb(0xE0D0A0));
+            Skyline(c, r, kFloorY, 15, 40, 0x10061C, 0xFF7A1C, 12);
+            c.Line(110, kFloorY - 1, 130, 40, Rgb(0x1A0A0A));  // bare tree
+            c.Line(122, 56, 150, 44, Rgb(0x1A0A0A));
+            c.Line(126, 50, 104, 34, Rgb(0x1A0A0A));
+            Floor(c, 0x1A0A24, 0xFF7A1C, false);
+            for (int x : kPumpkinX) Pumpkin(c, x, kFloorY - 8);
+            break;
+        }
+        case 6: {  // Deepavali: warm courtyard, rangoli floor, diya lamps
+            VGradient(c, 0, kFloorY, 0x2A0A2A, 0x8A3A1A);
+            c.Rect(0, 30, w - 1, kFloorY - 1, Rgb(0x6A2A20));  // courtyard wall
+            for (int x = 10; x < w; x += 40) {  // arches
+                c.Rect(x, 44, x + 22, kFloorY - 1, Rgb(0x3A1010));
+                Disc(c, x + 11, 44, 11, Rgb(0x3A1010));
+            }
+            for (int x = 0; x < w; x += 8) c.Rect(x, 30, x + 3, 32, Rgb(x % 16 ? 0xFF9A1C : 0xFFD23F));  // marigold string
+            Floor(c, 0x3A1A12, 0xFFD23F, false);
+            const int cx = w / 2, cy = kFloorY + 5;  // rangoli
+            const uint32_t ring[4] = {0xFF2E97, 0xFFD23F, 0x39FF88, 0x00C8FF};
+            for (int k = 4; k >= 1; k--) {
+                for (int y = -k * 2; y <= k * 2; y++) {
+                    const int half = k * 9 - std::abs(y) * 4;
+                    if (half > 0) c.Rect(cx - half, cy + y, cx + half, cy + y, Rgb(ring[k - 1]));
+                }
+            }
+            for (int x : kDiyaX) {
+                c.Ellipse(static_cast<float>(x) + 4.5f, static_cast<float>(kFloorY) - 2.0f, 5.0f, 2.5f, 0xB0502A);
+            }
+            break;
+        }
+        default:
+            DrawBackground(out, w, h, 0);
+            break;
+    }
+}
+
+void FestivalOverlay(uint16_t* frame, int w, int h, int festival, uint32_t tick) {
+    Canvas c{frame, w, h};
+    switch (festival) {
+        case 1: {  // falling snow + twinkling ornaments and star
+            for (int i = 0; i < 24; i++) {
+                const int x = static_cast<int>((static_cast<uint32_t>(i) * 53u + tick * (i % 3 == 0 ? 2u : 1u)) % static_cast<uint32_t>(w));
+                const int y = static_cast<int>((static_cast<uint32_t>(i) * 37u + tick * 2u) % static_cast<uint32_t>(kFloorY));
+                c.Px(x, y, Rgb(0xF0F8FF));
+                if (i % 4 == 0) c.Px(x + 1, y, Rgb(0xC8DCF0));
+            }
+            static constexpr int kBall[8][2] = {{-12, -20}, {10, -26}, {-6, -40}, {14, -46},
+                                                {-16, -56}, {4, -62}, {-4, -76}, {8, -32}};
+            static constexpr uint32_t kBallCol[3] = {0xE8283C, 0xFFD23F, 0x00C8FF};
+            for (int i = 0; i < 8; i++) {
+                const bool lit = ((tick / 3 + static_cast<uint32_t>(i)) % 4) != 0;
+                const uint16_t col = lit ? Rgb(kBallCol[i % 3]) : Rgb(0xFFFFFF);
+                c.Rect(kTreeX + kBall[i][0], kFloorY + kBall[i][1], kTreeX + kBall[i][0] + 2,
+                       kFloorY + kBall[i][1] + 2, col);
+            }
+            const uint16_t star = (tick & 4) ? Rgb(0xFFFFFF) : Rgb(0xFFD23F);
+            c.Rect(kTreeX - 1, kFloorY - 97, kTreeX + 1, kFloorY - 91, star);
+            c.Rect(kTreeX - 3, kFloorY - 95, kTreeX + 3, kFloorY - 93, star);
+            break;
+        }
+        case 2: {  // fireworks: 3 bursts on staggered 24-tick cycles
+            static constexpr int kBurst[3][2] = {{80, 28}, {210, 18}, {330, 34}};
+            static constexpr uint32_t kCol[3] = {0xFF2E97, 0xFFD23F, 0x39FF88};
+            for (int b = 0; b < 3; b++) {
+                const int t = static_cast<int>((tick + static_cast<uint32_t>(b) * 8u) % 24u);
+                if (t < 6) {  // the rocket climbing
+                    c.Rect(kBurst[b][0], kFloorY - 20 - t * 10, kBurst[b][0], kFloorY - 16 - t * 10, Rgb(0xFFF0C0));
+                    continue;
+                }
+                const int rad = (t - 6) * 2;
+                if (rad > 22) continue;
+                for (int k = 0; k < 12; k++) {
+                    static constexpr int kDx[12] = {10, 9, 5, 0, -5, -9, -10, -9, -5, 0, 5, 9};
+                    static constexpr int kDy[12] = {0, 5, 9, 10, 9, 5, 0, -5, -9, -10, -9, -5};
+                    c.Px(kBurst[b][0] + kDx[k] * rad / 10, kBurst[b][1] + kDy[k] * rad / 10 + rad / 6,
+                         rad > 16 ? Rgb(0xFFFFFF) : Rgb(kCol[b]));
+                }
+            }
+            break;
+        }
+        case 3: {  // lantern glow flicker + drifting petals
+            for (int i = 0; i < 5; i++) {
+                const int y = 28 + (kLanternX[i] / 40) % 2 * 6;
+                if ((tick / 2 + static_cast<uint32_t>(i)) % 3 == 0) {
+                    c.Rect(kLanternX[i] - 1, y - 2, kLanternX[i] + 1, y + 2, Rgb(0xFFE080));
+                }
+            }
+            for (int i = 0; i < 6; i++) {
+                const int x = static_cast<int>((static_cast<uint32_t>(i) * 67u + tick * 2u) % static_cast<uint32_t>(w));
+                const int y = 40 + static_cast<int>((static_cast<uint32_t>(i) * 13u + tick) % 60u);
+                c.Px(x, y, Rgb(0xFFB0D0));
+            }
+            break;
+        }
+        case 4:  // pelita flames flicker
+            for (int i = 0; i < 6; i++) Flame(c, kPelitaX[i], kFloorY - 15, ((tick + static_cast<uint32_t>(i)) & 2) != 0);
+            if (tick & 8) c.Px(84, 12, Rgb(0xFFFFFF));  // a star glint
+            break;
+        case 5: {  // bats flapping across the moon
+            for (int b = 0; b < 3; b++) {
+                const int x = static_cast<int>((tick * 3u + static_cast<uint32_t>(b) * 140u) % static_cast<uint32_t>(w + 40)) - 20;
+                const int y = 18 + b * 14 + static_cast<int>((tick / 2 + static_cast<uint32_t>(b)) % 4);
+                const bool up = ((tick + static_cast<uint32_t>(b)) & 2) != 0;
+                const uint16_t k = Rgb(0x05020A);
+                c.Rect(x - 1, y, x + 1, y + 1, k);
+                c.Line(x - 5, up ? y - 3 : y + 2, x - 1, y, k);
+                c.Line(x + 5, up ? y - 3 : y + 2, x + 1, y, k);
+            }
+            for (int i = 0; i < 3; i++) {  // candle flicker in the pumpkins
+                if ((tick + static_cast<uint32_t>(i)) & 2) c.Rect(kPumpkinX[i] - 1, kFloorY - 9, kPumpkinX[i] + 1, kFloorY - 8, Rgb(0xFFE080));
+            }
+            break;
+        }
+        case 6:  // diya flames + sparkles
+            for (int i = 0; i < 7; i++) Flame(c, kDiyaX[i] + 4, kFloorY - 5, ((tick + static_cast<uint32_t>(i)) & 2) != 0);
+            for (int i = 0; i < 4; i++) {
+                const int x = static_cast<int>((static_cast<uint32_t>(i) * 97u + tick * 5u) % static_cast<uint32_t>(w));
+                c.Px(x, 34 + i * 3, (tick + static_cast<uint32_t>(i)) & 1 ? Rgb(0xFFFFFF) : Rgb(0xFFD23F));
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+void DrawAccessory(uint16_t* out, int acc_kind, Anchor a) {
+    Canvas c{out, kSprite, kSprite};
+    c.Clear(kKey);
+    const int top = a.hy - a.hr;
+    const uint32_t col = acc_kind >= 0 && acc_kind < kAccessories ? kAccTable[acc_kind].color : 0xFFFFFF;
+    const uint16_t k = Rgb(col), kd = Rgb(Scale(col, 65)), white = Rgb(0xF4F8FF), gold = Rgb(0xFFD23F);
+    switch (static_cast<AccKind>(acc_kind)) {
+        case AccKind::kSantaHat:
+            c.Tri(a.hx, top - 7, a.hr - 1, top, k);
+            c.Line(a.hx, top - 7, a.hx + 4, top - 9, k);  // floppy tip
+            c.Rect(a.hx + 4, top - 11, a.hx + 6, top - 9, white);  // pompom
+            c.Rect(a.hx - a.hr, top, a.hx + a.hr, top + 1, white);  // brim
+            break;
+        case AccKind::kPartyHat:
+            c.Tri(a.hx, top - 9, 4, top, k);
+            c.Line(a.hx - 2, top - 3, a.hx + 2, top - 5, gold);
+            c.Line(a.hx - 3, top - 1, a.hx + 3, top - 3, gold);
+            c.Rect(a.hx - 1, top - 11, a.hx + 1, top - 10, gold);
+            break;
+        case AccKind::kLanternPin: {
+            const int x = a.hx + a.hr - 1, y = top + 2;
+            c.Rect(x - 1, y - 3, x + 1, y - 3, gold);
+            c.Rect(x - 2, y - 2, x + 2, y + 2, k);
+            c.Rect(x - 1, y - 2, x - 1, y + 2, kd);
+            c.Rect(x - 1, y + 3, x + 1, y + 3, gold);
+            c.Px(x, y + 4, gold);
+            break;
+        }
+        case AccKind::kSongkok:
+            c.Rect(a.hx - a.hr + 1, top - 4, a.hx + a.hr - 1, top, k);
+            c.Rect(a.hx - a.hr + 1, top - 4, a.hx + a.hr - 1, top - 4, Rgb(0x3A3A50));
+            c.Rect(a.hx - a.hr + 1, top - 1, a.hx + a.hr - 1, top - 1, gold);
+            break;
+        case AccKind::kWitchHat:
+            c.Rect(a.hx - a.hr - 3, top - 1, a.hx + a.hr + 3, top, k);
+            c.Tri(a.hx + 1, top - 12, a.hr - 2, top - 1, k);
+            c.Line(a.hx + 1, top - 12, a.hx + 4, top - 13, k);
+            c.Rect(a.hx - a.hr + 3, top - 3, a.hx + a.hr - 1, top - 2, gold);
+            break;
+        case AccKind::kMarigold:
+            for (int i = -a.hr; i <= a.hr; i += 2) {
+                const int y = a.hy + a.hr - 1 + (a.hr * a.hr - i * i) / (3 * a.hr + 1);
+                c.Rect(a.hx + i, y, a.hx + i + 1, y + 1, (i / 2) % 2 ? gold : k);
+            }
+            break;
+        case AccKind::kSunglasses:
+            c.Rect(a.hx - a.hr + 1, a.hy - 2, a.hx - 1, a.hy, k);
+            c.Rect(a.hx + 1, a.hy - 2, a.hx + a.hr - 1, a.hy, k);
+            c.Rect(a.hx - 1, a.hy - 2, a.hx + 1, a.hy - 2, k);
+            c.Px(a.hx - a.hr + 2, a.hy - 2, white);
+            c.Px(a.hx + 2, a.hy - 2, white);
+            break;
+        case AccKind::kMiniCrown:
+            c.Rect(a.hx - 3, top - 2, a.hx + 3, top, k);
+            for (int x : {a.hx - 3, a.hx, a.hx + 3}) c.Rect(x, top - 4, x, top - 3, k);
+            c.Px(a.hx, top - 1, Rgb(0x00F0FF));
+            break;
+        case AccKind::kBow: {
+            const int x = a.hx + a.hr - 3, y = top;
+            c.Tri(x - 3, y - 2, 2, y + 2, k);
+            c.Tri(x + 3, y - 2, 2, y + 2, k);
+            c.Rect(x - 1, y - 1, x + 1, y + 1, kd);
+            break;
+        }
+    }
+}
+
+Anchor HeadAnchorOf(const uint16_t* sprite, Anchor fallback) {
+    if (sprite == nullptr) {
+        return fallback;
+    }
+    int top = -1, x0 = kSprite, x1 = -1;
+    for (int y = 0; y < kSprite && (top < 0 || y < top + 6); y++) {
+        for (int x = 0; x < kSprite; x++) {
+            if (sprite[y * kSprite + x] == kKey) continue;
+            if (top < 0) top = y;
+            x0 = std::min(x0, x);
+            x1 = std::max(x1, x);
+        }
+    }
+    if (top < 0 || x1 < x0) {
+        return fallback;
+    }
+    const int hr = std::clamp((x1 - x0 + 1) / 2, 4, 10);
+    return {(x0 + x1 + 1) / 2, top + hr, hr};
+}
+
+void SickTint(uint16_t* dst, const uint16_t* src, int n) {
+    for (int i = 0; i < n; i++) {
+        const uint16_t v = src[i];
+        if (v == kKey) {
+            dst[i] = v;
+            continue;
+        }
+        const uint32_t rgb = ((v >> 11) & 0x1F) << 19 | ((v >> 5) & 0x3F) << 10 | (v & 0x1F) << 3;
+        dst[i] = Rgb(Lerp(rgb, 0x8AD07A, 80));  // ~30 % toward a pale sickly green
     }
 }
 

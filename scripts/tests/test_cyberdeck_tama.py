@@ -584,7 +584,7 @@ class TamaEngineTest(unittest.TestCase):
             exe = Path(tmp) / "t"
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
-                            str(BOARD / "tama_engine.cc"), str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"),
+                            str(BOARD / "tama_engine.cc"), str(BOARD / "tama_season.cc"), str(BOARD / "tama_shop.cc"), str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"),
                             str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_vs_flow.cc"), "-o", str(exe)],
                 check=True,
             )
@@ -1166,7 +1166,7 @@ BATTLE_TEST = textwrap.dedent(
         assert(copy.tables() == &tables);
 
         // Save v5: v4 blobs (NVS and the microSD frame) migrate in place, never back to an egg.
-        static_assert(kSaveVersion == 5 && sizeof(PetState) > sizeof(PetStateV4), "save v5");
+        static_assert(kSaveVersion >= 5 && sizeof(PetStateV5) > sizeof(PetStateV4), "save v5");
         Engine old = PetAt(5, 9);
         PetState os = old.state();
         os.trophies[kCupMegaMasters] = 2;
@@ -1228,7 +1228,7 @@ class TamaBattleTest(unittest.TestCase):
             exe = Path(tmp) / "b"
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
-                            str(BOARD / "tama_battle.cc"), str(BOARD / "tama_engine.cc"), str(BOARD / "tama_art.cc"),
+                            str(BOARD / "tama_battle.cc"), str(BOARD / "tama_engine.cc"), str(BOARD / "tama_season.cc"), str(BOARD / "tama_shop.cc"), str(BOARD / "tama_art.cc"),
                             str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_vs_flow.cc"),
                             str(BOARD / "save_format.cc"), "-o", str(exe)],
                 check=True,
@@ -1574,7 +1574,7 @@ class TamaEvoRulesTest(unittest.TestCase):
             exe = Path(tmp) / "r"
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
-                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_vs_flow.cc"), str(BOARD / "tama_engine.cc"),
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_vs_flow.cc"), str(BOARD / "tama_engine.cc"), str(BOARD / "tama_season.cc"), str(BOARD / "tama_shop.cc"),
                             str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"), "-o", str(exe)],
                 check=True,
             )
@@ -1681,7 +1681,7 @@ class TamaWakeTest(unittest.TestCase):
             exe = Path(tmp) / "w"
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
-                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_vs_flow.cc"), str(BOARD / "tama_engine.cc"),
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_vs_flow.cc"), str(BOARD / "tama_engine.cc"), str(BOARD / "tama_season.cc"), str(BOARD / "tama_shop.cc"),
                             str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"), "-o", str(exe)],
                 check=True,
             )
@@ -2069,7 +2069,7 @@ class TamaVsFlowTest(unittest.TestCase):
             exe = Path(tmp) / "v"
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
-                            str(BOARD / "tama_vs_flow.cc"), str(BOARD / "tama_battle.cc"), str(BOARD / "tama_engine.cc"),
+                            str(BOARD / "tama_vs_flow.cc"), str(BOARD / "tama_battle.cc"), str(BOARD / "tama_engine.cc"), str(BOARD / "tama_season.cc"), str(BOARD / "tama_shop.cc"),
                             str(BOARD / "tama_art.cc"), str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"),
                             "-o", str(exe)],
                 check=True,

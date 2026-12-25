@@ -547,9 +547,11 @@ void CyberdeckDisplay::SetupUI() {
                 break;
             case TamaPage::Sfx::kHit:
             case TamaPage::Sfx::kLose:
+            case TamaPage::Sfx::kFlush:  // the WC flush's rush of water
                 sound = Lang::Sounds::OGG_VIBRATION;
                 break;
             case TamaPage::Sfx::kWin:
+            case TamaPage::Sfx::kSparkle:  // the flush's sparkle finish
                 sound = Lang::Sounds::OGG_SUCCESS;
                 break;
             default:

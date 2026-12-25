@@ -8,6 +8,8 @@
 #include "tama_battle.h"
 #include "tama_data.h"
 #include "tama_evo_rules.h"
+#include "tama_season.h"
+#include "tama_shop.h"
 #include "tama_tables.h"
 #include "tama_vs_flow.h"
 
@@ -29,7 +31,8 @@
 namespace tama {
 
 constexpr uint32_t kSaveMagic = 0x544D4131;  // "TMA1"
-constexpr uint16_t kSaveVersion = 5;  // v5: DP, adventure areas, trophy ids, tag cups (PR #35);
+constexpr uint16_t kSaveVersion = 6;  // v6: AUTO room, accessories, extra foods, supplements (PR #37);
+                                      // v5: DP, adventure areas, trophy ids, tag cups (PR #35);
                                       // v4: Stage I-VI, training, battles, colosseum; v3: sleep cycle;
                                       // v2: 10 meals + 10 snacks (v1 had 4 + 3)
 constexpr uint32_t kMaxCatchUpMinutes = 7 * 24 * 60;
@@ -167,7 +170,8 @@ struct PetStateV4 : PetStateV3 {
 
 // v5 (PR #35): DP, adventure progress, trophy ids. Same rule as v4: Load
 // copies an older blob, then InitV5() sets these (never before the copy).
-struct PetState : PetStateV4 {
+// Frozen since v6: new fields go in PetState below.
+struct PetStateV5 : PetStateV4 {
     uint8_t dp;             // battle stamina 0..kMaxDp
     uint8_t areas_cleared;  // bit a-1: adventure Area a cleared (bit 6 = Area 7)
     uint8_t adv_area;       // adventure in progress: area 1..7, 0 none
@@ -175,9 +179,22 @@ struct PetState : PetStateV4 {
     uint16_t trophy_bits;   // bit id-1: trophy `id` (1..16) won; 4 = Mega Masters
     uint16_t reserved7;
 };
+
+// v6 (PR #37): grouped shop. Same rule: Load copies an older blob, then
+// InitV6() sets these. wear_equipped may now also hold an accessory id
+// (kWearables..kAccItems-1), bg_equipped a festival room (..kRooms-1).
+struct PetState : PetStateV5 {
+    uint8_t bg_auto;                   // 1: AUTO (festival room in season, else bg_equipped)
+    uint8_t reserved8;
+    uint16_t acc_owned;                // bit per accessory (item - kWearables)
+    uint8_t meal_inv2[kExtraMeals];    // meals kFoods..kMeals-1
+    uint8_t snack_inv2[kExtraSnacks];  // snacks kSnacks..kAllSnacks-1
+    uint8_t supp_inv[kSupps];
+    uint8_t reserved9[2];
+};
 static_assert(std::is_trivially_copyable_v<PetState>, "PetState is saved as a raw blob");
 static_assert(sizeof(PetStateV3) > sizeof(PetStateV2) && sizeof(PetStateV4) > sizeof(PetStateV3) &&
-                  sizeof(PetState) > sizeof(PetStateV4),
+                  sizeof(PetStateV5) > sizeof(PetStateV4) && sizeof(PetState) > sizeof(PetStateV5),
               "sizes tell the versions apart");
 
 enum class BattleKind : uint8_t { kWild = 0, kSpar, kCup, kAdventure };
@@ -208,6 +225,7 @@ struct Result {
     bool celebrate = false;  // favourite food: big jump + hearts
     int8_t food_icon = -1;   // eaten: 0..kFoods-1 meal, kFoods.. snack
     int16_t foe = -1;        // a foe to battle next (species index): wild encounter / cup round
+    int8_t flush = 0;        // poop piles just flushed (the habitat's WC animation)
     char msg[64] = {};
 };
 
@@ -258,10 +276,33 @@ public:
     Result Explore(int destination);  // -1: random
     Result BuyFood(int food);
     Result BuySnack(int snack);
+    // PR #37 ids: meals 0..kMeals-1, snacks 0..kAllSnacks-1, wear / ACC
+    // 0..kAccItems-1 (accessories from kWearables), rooms 0..kRooms-1.
     Result BuyWear(int index);
     Result BuyBackground(int index);
     Result EquipWear(int index);  // -1: take off
-    Result EquipBackground(int index);
+    Result EquipBackground(int index);  // a manual room: turns AUTO off
+    Result SetRoomAuto(bool on);        // AUTO: the festival room in season, else bg_equipped
+    Result BuySupp(int supp);
+    Result UseSupp(int supp);
+    // The room the habitat shows on local date `yyyymmdd` (0: clock unknown).
+    int ShownRoom(int32_t yyyymmdd) const;
+    int meal_count(int meal) const;
+    int snack_count(int snack) const;
+    int supp_count(int supp) const { return supp >= 0 && supp < kSupps ? s_.supp_inv[supp] : 0; }
+    // Today's SHOP shelf (tama_shop.h) for local date `yyyymmdd` (0: clock
+    // unknown, the pet's age seeds it) and whether an id is on it.
+    shop::Owned owned() const { return {s_.bg_owned, s_.wear_owned, s_.acc_owned}; }
+    shop::Shelf ShelfOf(shop::Category c, int32_t yyyymmdd) const {
+        return shop::ShelfFor(c, shop::SeedDay(yyyymmdd, s_.age_min), season::FestivalOn(yyyymmdd), owned());
+    }
+    bool OnShelf(shop::Category c, int id, int32_t yyyymmdd) const {
+        const shop::Shelf sh = ShelfOf(c, yyyymmdd);
+        for (int i = 0; i < sh.count; i++) {
+            if (sh.item[i] == id) return true;
+        }
+        return false;
+    }
     Result Mate(int npc);
     Result SetDaycare(bool on);
     Result SetLights(bool off);
@@ -351,8 +392,12 @@ public:
         return s_.sleep == static_cast<uint8_t>(Sleep::kNap) ||
                (s_.sleep == static_cast<uint8_t>(Sleep::kNight) && s_.lights_off);
     }
-    bool owns_wear(int i) const { return (s_.wear_owned >> i) & 1u; }
-    bool owns_bg(int i) const { return (s_.bg_owned >> i) & 1u; }
+    bool owns_wear(int i) const {
+        return i >= 0 && i < kWearables ? (s_.wear_owned >> i) & 1u
+               : IsAccessory(i)         ? (s_.acc_owned >> (i - kWearables)) & 1u
+                                        : false;
+    }
+    bool owns_bg(int i) const { return i >= 0 && i < kRooms && ((s_.bg_owned >> i) & 1u); }
     bool met(int npc) const { return (s_.npc_met >> npc) & 1u; }
     bool can_mate(int npc) const;
     Favorite favorite() const { return FavoriteOf(s_.egg, s_.local); }
@@ -366,6 +411,9 @@ private:
     void MarkGuide(int foe, bool beaten);
     static void InitV4(PetState& s);
     static void InitV5(PetState& s);
+    static void InitV6(PetState& s);
+    uint8_t* MealSlot(int meal);    // nullptr: free / unknown
+    uint8_t* SnackSlot(int snack);
     void BattleCosts(Result& r);
     void Daycare();
     void AddHeart(int npc);

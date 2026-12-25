@@ -9,6 +9,8 @@
 #include "tama_art.h"
 #include "tama_battle.h"
 #include "tama_engine.h"
+#include "tama_flush.h"
+#include "tama_shop.h"
 #include "tama_vs_flow.h"
 #include "ui_icons.h"
 
@@ -38,7 +40,7 @@ public:
     // Sound effects. The owner decides whether the speaker is free
     // (cyberdeck::StateAllowsSfx, no music / clip, DND off) and which sound
     // each one is. Called in the LVGL task; must not block.
-    enum class Sfx : uint8_t { kPet, kButton, kAlert, kHit, kWin, kLose };
+    enum class Sfx : uint8_t { kPet, kButton, kAlert, kHit, kWin, kLose, kFlush, kSparkle };
     void SetSfx(std::function<void(Sfx)> sfx) { sfx_ = std::move(sfx); }
     // Status-bar hint for the TAMA tab: the pet needs care (cheap, any task).
     static bool AlertActive();
@@ -74,6 +76,11 @@ private:
     void BuildAdventure();
     void BuildColosseum();
     void BuildFight();
+    void AddShopTabs();
+    void BuildShopShelf();
+    void BuildOwned();
+    void RenderFlush();
+    int SkullX(int x) const;
     // Battles / training (render-side state; results go through TamaGame).
     // `prompt_first`: show the FIGHT / EXIT prompt before the battle.
     void StartVs(tama::vs::Mode mode, tama::BattleKind kind, int foe, int foe2, bool prompt_first);
@@ -91,15 +98,23 @@ private:
     void UpdateOverlays();
     void FinishBattle(bool forfeit);
     void LoadFoe(int foe, uint16_t* const dst[2], int& loaded);
-    // The fight owns the habitat (a prompt only while the VS screen is shown).
-    bool fight_shown() const {
-        return flow_.active() && (flow_.phase != tama::vs::Phase::kPrompt || screen_ == tama::Screen::kBattle);
-    }
+    // The fight owns the habitat only while the VS screen is shown (PR #37).
+    // Leaving VS mid-fight pauses it (meter, volleys and the 4 s timeout
+    // freeze) and the habitat shows the room again; a result / banner still
+    // finishes off-screen, and a prompt reached there stops the flow (the run
+    // waits in the engine: CONTINUE). Before, the shot meter and HP bars kept
+    // drawing over STAT and the other screens.
+    bool fight_shown() const { return flow_.active() && screen_ == tama::Screen::kBattle; }
     const uint16_t* PetFrame(int sd_frame, int fallback) const;
     const uint16_t* FoeFrame(int sd_frame, int fallback) const;
     // Set by PetFrame / FoeFrame: the frame they returned faces left.
     mutable bool pet_art_left_ = false;
     mutable bool foe_art_left_ = false;
+    // Set by PetFrame: the frame came from an SD frame set (its head is
+    // measured for the wearable), or is a healthy frame of a sick pet
+    // (distress tint + wobble).
+    mutable bool pet_from_frames_ = false;
+    mutable bool pet_distress_ = false;
     lv_obj_t* AddText(const char* text, uint32_t color);
     // `icon`: food icon index (tama::kFoodIcons) shown at the left, -1 none.
     lv_obj_t* AddButton(const char* text, uint32_t color, uint8_t action, int arg, bool enabled = true,
@@ -174,7 +189,10 @@ private:
 
     tama::PetState st_ = {};
     tama::Screen screen_ = tama::Screen::kStatus;
-    bool item_shop_ = true;          // ITEM screen: shop / bag
+    bool item_shop_ = true;          // ITEM screen: today's shelf / OWNED
+    int shop_cat_ = static_cast<int>(tama::shop::Category::kFood);  // ITEM category tab
+    int32_t today_ = 0;              // local yyyymmdd, 0 unknown (refreshed every 64 ticks)
+    int festival_ = 0;               // festival of the room shown (0: an ordinary room)
     bool yen_glyph_ = false;
     uint32_t panel_sig_ = 0;
     bool panel_dirty_ = true;
@@ -189,6 +207,8 @@ private:
     bool asset_accent_ = false;
     bool asset_sick_ = false;
     bool wear_from_sd_ = false;
+    bool pet_from_sd_ = false;       // pet_[] came from /sdcard/tama/pet (no sick variant)
+    tama::art::Anchor wear_anchor_ = {-1, -1, -1};  // head the wear_ overlay was drawn for
     bool cache_seen_ = false;        // TamaCache (SD art in PSRAM) was ready at the last load
     bool scrolling_ = false;
     std::function<void()> scroll_hook_;
@@ -212,6 +232,7 @@ private:
     };
     Heart hearts_[6] = {};
     int refuse_ticks_ = 0;           // a refused action: refuse / angry frame
+    tama::FlushAnim flush_;          // WC flush (PR #37)
     uint32_t rng_ = 0x1234567u;
 
     // Battle / training view (PR #36: tama_vs_flow.h drives the phases)

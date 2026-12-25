@@ -230,7 +230,7 @@ void TamaCache::LoadEvoRules() {
 const char* TamaCache::SpriteFrameName(int frame) {
     static constexpr const char* kNames[kSpriteFrames] = {
         "idle_0", "idle_1", "eat_0", "eat_1", "sleep_0", "sleep_1", "refuse",
-        "happy", "angry", "hurt_0", "hurt_1", "attack", "sad", "cutin"};
+        "happy", "angry", "hurt_0", "hurt_1", "attack", "sad", "cutin", "sick_0", "sick_1"};
     return frame >= 0 && frame < kSpriteFrames ? kNames[frame] : "";
 }
 
@@ -258,6 +258,14 @@ const uint16_t* TamaCache::sprite(int slot, int species_index, int frame) const 
         return nullptr;
     }
     return sprites_[slot] + static_cast<size_t>(frame) * tama::art::kSprite * tama::art::kSprite;
+}
+
+uint32_t TamaCache::sprite_frames(int slot, int species_index) const {
+    if (slot < 0 || slot >= kSpriteSlots || species_index < 0 || sprites_[slot] == nullptr ||
+        sprite_have_[slot].load(std::memory_order_acquire) != species_index) {
+        return 0;
+    }
+    return sprite_mask_[slot];
 }
 
 bool TamaCache::sprite_faces_left(int slot, int species_index) const {
@@ -328,7 +336,7 @@ void TamaCache::LoadSprites() {
         int want = sprite_want_[slot].load();
         while (want != sprite_have_[slot].load()) {
             sprite_have_[slot].store(-2, std::memory_order_release);  // readers fall back while we write
-            uint16_t mask = 0;
+            uint32_t mask = 0;
             bool shot_ok = false;
             bool left = false;
             if (want >= 0) {
@@ -339,7 +347,7 @@ void TamaCache::LoadSprites() {
                 for (int f = 0; f < kSpriteFrames && sprites_[slot] != nullptr; f++) {
                     snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/%s.bin", id, SpriteFrameName(f));
                     if (LoadBin(path, sprites_[slot] + kSpr * f, nullptr, tama::art::kSprite, tama::art::kSprite)) {
-                        mask = static_cast<uint16_t>(mask | (1u << f));
+                        mask |= 1u << f;
                     } else if (f == kIdle0) {
                         break;  // no idle_0: no frame set for this species
                     }
@@ -357,7 +365,7 @@ void TamaCache::LoadSprites() {
                     left = tama::FacesLeft(ReadFacing(path), ReadFacing(TAMA_SPRITE_ROOT "/facing.txt"));
                 }
                 if (mask != 0 || shot_ok) {
-                    ESP_LOGI(TAG, "Sprites %s: %d frames%s%s", id, __builtin_popcount(mask),
+                    ESP_LOGI(TAG, "Sprites %s: %d frames%s%s", id, __builtin_popcount(static_cast<unsigned>(mask)),
                              mask != 0 ? (left ? ", facing left" : ", facing right") : "", shot_ok ? " + shot" : "");
                 }
             }

@@ -402,7 +402,8 @@ inline uint32_t StageMinutes(Stage s) {
 }
 
 // ---------------------------------------------------------------- food
-// No pork or alcohol anywhere on the menu.
+// No pork, gelatin or alcohol anywhere on the menu (PR #37: Matcha-Gel became
+// Matcha-Agar; dumplings and katsu are chicken).
 struct FoodInfo {
     const char* name;
     uint16_t price;   // credits; 0 = free / unlimited
@@ -418,7 +419,7 @@ inline constexpr FoodInfo kFoodTable[kFoods] = {
     {"Tempura-Chips", 12, 2, 0},
     {"Katsu-Don", 28, 4, 0},  // chicken
     {"Plasma-Curry", 30, 4, 1},
-    {"Data-Dumplings", 18, 3, 0},
+    {"Data-Dumplings", 18, 3, 0},  // chicken
     {"Grid-Wrap", 15, 2, 1},
     {"Wagyu-Skewer", 45, 5, 2},
 };
@@ -427,7 +428,7 @@ inline constexpr FoodInfo kSnackTable[kSnacks] = {
     {"Neon-Boba", 15, 0, 1},
     {"Plasma-Donut", 25, 0, 2},
     {"Volt-Candy", 40, 0, 3},
-    {"Matcha-Gel", 12, 0, 1},
+    {"Matcha-Agar", 12, 0, 1},  // agar: plant-based
     {"Holo-Mochi", 22, 0, 2},
     {"Byte-Pudding", 20, 0, 2},
     {"Cyber-Taiyaki", 26, 0, 2},
@@ -488,6 +489,112 @@ inline constexpr const char* kBackgroundNames[kBackgrounds] = {
     "Sky-Spire", "Sewer Glow", "Arcade", "Server Garden", "Blackwall",
 };
 inline uint16_t BackgroundPrice(int index) { return index == 0 ? 0 : static_cast<uint16_t>(80 + index * 20); }
+
+// ---------------------------------------------------------------- PR #37 catalog
+// More meals and snacks, supplements, accessories and festival rooms. The
+// original 10 + 10 foods, 30 wearables and 10 rooms keep their indices (save
+// layout, SD art file numbers); the new ones are appended after them and
+// reuse an existing food icon each.
+constexpr int kExtraMeals = 8;
+inline constexpr FoodInfo kExtraMealTable[kExtraMeals] = {
+    {"Chicken Rice", 22, 4, 0},
+    {"Cheese Bento", 32, 4, 1},
+    {"Fried Noodles", 16, 3, 0},
+    {"Grilled Fish", 38, 5, 1},
+    {"Egg Toast", 10, 2, 0},
+    {"Veggie Pasta", 24, 3, 1},
+    {"Curry Puff Bowl", 26, 4, 0},
+    {"Nasi Lemak", 30, 4, 1},
+};
+inline constexpr uint8_t kExtraMealIcon[kExtraMeals] = {5, 3, 1, 9, 8, 1, 6, 3};
+constexpr int kMeals = kFoods + kExtraMeals;  // FEED / SHOP meal ids 0..kMeals-1
+inline const FoodInfo& MealInfo(int i) { return i < kFoods ? kFoodTable[i] : kExtraMealTable[i - kFoods]; }
+inline int MealIcon(int i) { return i < kFoods ? i : kExtraMealIcon[i - kFoods]; }
+
+constexpr int kExtraSnacks = 6;
+inline constexpr FoodInfo kExtraSnackTable[kExtraSnacks] = {
+    {"Waffle", 16, 0, 1},
+    {"Cupcake", 20, 0, 2},
+    {"Apple Pie", 24, 0, 2},
+    {"Popcorn", 12, 0, 1},
+    {"Kuih Lapis", 18, 0, 2},
+    {"Mooncake", 28, 0, 2},
+};
+inline constexpr uint8_t kExtraSnackIcon[kExtraSnacks] = {6, 5, 1, 2, 4, 8};  // + kFoods
+constexpr int kAllSnacks = kSnacks + kExtraSnacks;  // snack ids 0..kAllSnacks-1
+inline const FoodInfo& SnackInfo(int i) { return i < kSnacks ? kSnackTable[i] : kExtraSnackTable[i - kSnacks]; }
+inline int SnackIcon(int i) { return kFoods + (i < kSnacks ? i : kExtraSnackIcon[i - kSnacks]); }
+
+// Supplements: bought into the bag, used from ITEMS (awake pets only).
+enum class SuppEffect : uint8_t { kVitamin, kStamina, kElectrolyte, kStrength, kProtein, kBalm };
+struct SuppInfo {
+    const char* name;
+    uint16_t price;
+    SuppEffect effect;
+    const char* hint;  // shop row
+    uint8_t icon;      // food icon index
+};
+constexpr int kSupps = 6;
+inline constexpr SuppInfo kSuppTable[kSupps] = {
+    {"Vitamin Drop", 25, SuppEffect::kVitamin, "+1 HUN +1 HAP", kFoods + 2},
+    {"Stamina Tea", 40, SuppEffect::kStamina, "+2 DP", kFoods + 3},
+    {"Electrolyte Drink", 30, SuppEffect::kElectrolyte, "+1 DP +1 HAP", kFoods + 9},
+    {"Strength Tonic", 45, SuppEffect::kStrength, "+1 STR", kFoods + 0},
+    {"Protein Bite", 35, SuppEffect::kProtein, "+1 EFF +1g", kFoods + 8},
+    {"Herbal Balm", 60, SuppEffect::kBalm, "cures sick", kFoods + 4},
+};
+
+// Festival rooms (tama_season.h order): room ids kBackgrounds..kRooms-1, drawn
+// procedurally only (no /sdcard/tama/ file). bg_owned has exactly 16 bits.
+constexpr int kFestivalRooms = 6;
+constexpr int kRooms = kBackgrounds + kFestivalRooms;
+static_assert(kRooms <= 16, "bg_owned is a uint16_t");
+inline constexpr const char* kFestivalRoomNames[kFestivalRooms] = {
+    "Xmas Tree Loft", "New Year Skyline", "Lantern Street", "Raya Kampung", "Pumpkin Arcade", "Diya Courtyard",
+};
+inline const char* RoomName(int i) {
+    return i >= kBackgrounds && i < kRooms ? kFestivalRoomNames[i - kBackgrounds]
+                                           : kBackgroundNames[i >= 0 && i < kBackgrounds ? i : 0];
+}
+inline uint16_t RoomPrice(int i) { return i >= kBackgrounds ? 150 : BackgroundPrice(i); }
+// festival 1..6 (season::Festival) <-> room id
+inline int FestivalRoom(int festival) { return festival >= 1 && festival <= kFestivalRooms ? kBackgrounds + festival - 1 : -1; }
+
+// Accessories: wearable ids kWearables..kAccItems-1 (one worn at a time,
+// shared with the 30 original wearables in wear_equipped). Drawn on the pet's
+// measured head top, so they fit SD frame sets too.
+enum class AccKind : uint8_t {
+    kSantaHat, kPartyHat, kLanternPin, kSongkok, kWitchHat, kMarigold, kSunglasses, kMiniCrown, kBow,
+};
+constexpr int kAccessories = 9;
+constexpr int kAccItems = kWearables + kAccessories;  // ACC ids 0..kAccItems-1
+static_assert(kAccItems < 127, "wear_equipped is an int8_t");
+struct AccInfo {
+    const char* name;
+    uint16_t price;
+    uint32_t color;
+    uint8_t festival;  // 0 everyday, else the season::Festival it is featured for
+};
+inline constexpr AccInfo kAccTable[kAccessories] = {
+    {"Santa Hat", 90, 0xE8283C, 1},
+    {"Party Hat", 70, 0xFF2E97, 2},
+    {"Lantern Pin", 70, 0xE8283C, 3},
+    {"Songkok", 80, 0x1A1A2A, 4},
+    {"Witch Hat", 80, 0x6A2AB0, 5},
+    {"Marigold Garland", 75, 0xFF9A1C, 6},
+    {"Sunglasses", 65, 0x101018, 0},
+    {"Mini Crown", 110, 0xFFD23F, 0},
+    {"Bow", 55, 0xFF5AA8, 0},
+};
+inline bool IsAccessory(int item) { return item >= kWearables && item < kAccItems; }
+inline uint16_t AccItemPrice(int item) { return IsAccessory(item) ? kAccTable[item - kWearables].price : WearPrice(item); }
+inline uint32_t AccItemColor(int item) { return IsAccessory(item) ? kAccTable[item - kWearables].color : WearColorOf(item); }
+inline int FestivalAccessory(int festival) {
+    for (int k = 0; k < kAccessories; k++) {
+        if (kAccTable[k].festival == festival && festival != 0) return kWearables + k;
+    }
+    return -1;
+}
 
 // ---------------------------------------------------------------- exploration
 constexpr int kDestinations = 5;

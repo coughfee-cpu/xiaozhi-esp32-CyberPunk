@@ -51,7 +51,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
      `affection`, `mp3_repeat`, `mp3_viz`, `steps`, `steps_day` (yyyymmdd),
      `lock_voice` (LOCK VOICE WAKE, default off)
    - the `[ TAMA ]` pet is a separate namespace **`tama`**, one versioned blob `pet`
-     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 5)
+     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 6)
    - **microSD mirror** (PR #31, `save_mirror.*` + pure `save_format.*`): `/sdcard/save/
      settings.txt` (key=value + `crc=`) and `/sdcard/save/tama.sav` ("TMSV" + length +
      CRC-32 + the `PetState` blob). NVS stays primary. `RestoreAndStart()` runs in
@@ -190,6 +190,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       PetState : PetStateV4` adds `dp`, `areas_cleared`, `adv_area` / `adv_wave`,
       `trophy_bits`, `reserved7` (rule 25). Same rule: copy, then `InitV5()` (full DP, legacy
       per-cup trophies become trophy-id bits). The SD mirror goes through the same `Load`.
+    - Save v6 (`kSaveVersion 6`, PR #37): the v5 struct is frozen as `PetStateV5`; `struct
+      PetState : PetStateV5` adds `bg_auto`, `acc_owned`, `meal_inv2[8]`, `snack_inv2[6]`,
+      `supp_inv[6]` (rule 27). Copy, then `InitV6()` (AUTO on only if the room was the
+      default one). `Load` clamps an unowned accessory / room back to none / room 0.
     - **WAKE** (PR #31): `Engine::WakeUp()` always adds 1 to the stage's `disturb` (the
       evo_rules counter; no cooldown for an explicit WAKE), sets awake; at night lights on +
       `wake_left = kWokenMinutes` 30 (then it falls asleep again); a cut nap sets `napped`.
@@ -487,12 +491,14 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       runs the page timer is 40 ms (`period_ms()`, re-timed by `CyberdeckDisplay::OnTamaTick`),
       else 125 ms. Pre-checks use a throwaway `EngineCopy()`. A battle never rebuilds the
       panel inside a row's click (`panel_dirty_`).
-    - **SD pose frames:** `/sdcard/tama_sprites/<egg<E>_<NN>>/<pose>.bin` (14 poses, 32 x 32
+    - **SD pose frames:** `/sdcard/tama_sprites/<egg<E>_<NN>>/<pose>.bin` (16 poses since PR #37, 32 x 32
       TMA1). `TamaCache::RequestSprites(slot, species)` (slot 0 pet, 1 foe) loads them on a
       short-lived background task (atomics `sprite_want_` / `sprite_have_`, -2 while
       writing); `sprite()` returns nullptr until loaded. Requests before the SD mount are
       served at the end of the preload. Missing poses fall back to idle, then to the built-in
-      art. Sick pets always use the built-in art.
+      art. Since PR #37 (rule 27) sick / injured pets use their SD frames too, picked by
+      `pose::PickPetPose` (`sprite_pose.h`): `hurt_0` / `hurt_1` → optional `sick_0` /
+      `sick_1` → idle + distress tint / wobble → built-in art only with no SD frames.
     - **Battle projectiles** (PR #29): optional `/sdcard/tama_sprites/fx/shot_00..43.bin`
       (16 x 16, `kShots 44`, `kShotSize 16`) are cached with the preload; a species folder's
       `shot.bin` is loaded with its frame set (slot 0 / 1). `TamaCache::shot(slot, species)`
@@ -658,6 +664,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `/sdcard/tama/` art (`foe2_` / `ally_` PSRAM frames); only the pet and foe 1 have SD
       pose sets and shots. Facing: `DrawActor` mirrors with `MirrorFor(!mine, art_left)`
       (PR #32 rule kept). SFX gating is unchanged (`StateAllowsSfx`, pre-pairing too).
+    - **Fight only on the VS screen (PR #37):** `fight_shown()` = flow active **and**
+      `screen_ == kBattle`. Off-screen the fight pauses (meter, volleys, 4 s timeout),
+      except result / banner, which finish; a prompt reached off-screen stops the flow
+      (the run stays in the engine: CONTINUE). Before, the meter and HP bars kept drawing
+      over STAT (the pink / cyan bars).
     - **Panel:** `fight_shown()` owns the panel and habitat; `VsView` (menu / adventure /
       colosseum) is part of `PanelSignature`. Rebuilds still go through `panel_dirty_`,
       never inside the clicked row (rule 24).
@@ -666,6 +677,47 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       (below the meter frame, its time bar and the HP bars; `static_assert`ed) during a
       fight, and hides the credits / `!` labels (they sat over the meter's value). The
       labels are not clickable, so a tap anywhere on the habitat reaches the meter.
+
+27. **TAMA polish (PR #37):** sick SD art, WC flush, festival rooms, grouped daily SHOP,
+    seasonal accessories, save v6. Original content only (no franchise names, host-grepped).
+    - **Sick / injured art:** the old code skipped SD art whenever `sick` (`PetFrame`,
+      `LoadAssets`, `RenderSleeper`), so `hurt_*` frames were only seen in battles. Now
+      `pose::PickPetPose(have, want, phase, sick)` (pure, host-tested): sick = `hurt_0` /
+      `hurt_1` alternating (one alone stays) → `sick_0` / `sick_1` (new optional poses 15-16,
+      `TamaCache::kSick0/1`, converter `POSES`) → SD idle with `distress` (`art::SickTint`
+      + 1 px shiver) → -1 = built-in `DrawPet(sick)`. `/sdcard/tama/pet` art is kept when
+      sick (distress cue). Facing keeps `MirrorFor(face_left_, pet_art_left_)`. The skull
+      floats outside the 64 px sprite box (`SkullX`), clear of accessories.
+    - **WC flush:** `CleanPoop` / `CleanRoom` set `Result::flush` = piles (poop is already 0);
+      `TamaGame::Event::flush` → `FlushAnim` (`tama_flush.h`, pure): rise 4 / sweep 12 /
+      sparkle 6 page ticks (~2.75 s), stepped in `Tick()`, no waits. Piles ride the crest off
+      the right edge (`PileX`). SFX `kFlush` (vibration OGG) at start, `kSparkle` (success)
+      when it drains, same `StateAllowsSfx` / music / clip / DND gate. DEEP CLEAN still cures.
+    - **Festivals** (`tama_season.*`, pure): Christmas Dec 15-31, New Year Jan 1-7,
+      Halloween Oct 20-31, Lunar New Year (2026-2030 table, -5 / +14 days; Jan 21-Feb 15
+      outside it), Hari Raya (table, -2 / +14), Deepavali (table, +-3). Overlaps: nearest
+      main day, ties to the lower enum. Date 0 (no clock) = none. Rooms 10-15
+      (`kFestivalRooms`, `kRooms 16`) are procedural (`art::DrawFestival` once into `room_`,
+      `art::FestivalOverlay` each frame: snow / twinkle, fireworks, lanterns, pelita, bats,
+      diyas). `bg_auto`: AUTO shows today's festival room, else `bg_equipped`
+      (`Engine::ShownRoom`); equipping or buying a room turns AUTO off; OWNED > BG > AUTO
+      turns it back on. The 10 original rooms are unchanged.
+    - **SHOP** (`tama_shop.*`, pure): 5 tabs BG / FOOD / SNACK / SUPP / ACC (44 x 30 px,
+      rebuilt via `panel_dirty_`), <= 5 items per tab per day by a seeded shuffle of the day
+      number (no clock: pet age in days), no NVS write. The festival room / accessory is
+      featured in slot 0 with a `SEASON` badge (Santa Hat Dec 15-31) and sold only in its
+      window. Owned rooms / wearables leave the shelf; the OWNED view equips them any time
+      (ACC: NONE + owned, one worn at a time). Voice `shop_equip buy` needs the item on
+      today's shelf. Menu: 18 meals, 16 snacks (8 + 6 new), 6 supplements (`UseSupp`:
+      Vitamin, Stamina +2 DP, Electrolyte, Strength, Protein, Balm cures), no pork /
+      gelatin / alcohol (a host test greps; Matcha-Gel is now Matcha-Agar).
+    - **Accessories:** wear ids 30-38 (`kAccTable`, `IsAccessory`, `acc_owned` bits): Santa
+      Hat, Party Hat, Red Lantern Pin, Songkok, Witch Hat, Marigold Garland (seasonal), and
+      Sunglasses, Mini Crown, Bow. `art::DrawAccessory` at the head anchor: species anchor for
+      built-in art, `art::HeadAnchorOf` (top rows of the frame) for SD frames, so they bob
+      and mirror with the sprite. The 30 legacy wearables keep `kWearAnchor`.
+    - **Status:** `get_status` adds `accessory`, `room` (shown), `room_mode` auto / manual,
+      `seasonal_theme`; `shop_equip list` returns the five shelves + owned ids.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -800,6 +852,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   rounds, staggered DOUBLE shots, ADVENTURE area list with lock / clear badges and wave
   prompts, COLOSSEUM 1v1 / 2v2 cups with trophy badges, 30 HP team pools and banners,
   battles from Stage II (§0.2 rule 26). On-device check pending.
+- **TAMA polish (PR #37):** sick / injured pets keep their SD art (hurt_0/1 → sick_0/1 →
+  idle + distress → built-in), fights only render on the VS screen, timer-driven WC flush,
+  6 procedural festival rooms with AUTO, grouped daily SHOP (5 tabs x 5, SEASON items),
+  supplements, 9 head accessories, save v6 (§0.2 rule 27). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -824,7 +880,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   Use TALK, or wait for the 350 ms after she stops.
 - **TAMA:**
   - pets don't die; neglect only adds care mistakes (worse adults) and sickness
-  - SD sprite sheets have no sick variant (the sick icon still shows)
+  - festival dates are tables for 2026-2030 (Lunar New Year has a rough fallback after
+    that; Hari Raya / Deepavali need a table update) and use the local date only
+  - accessories on SD frames are anchored to the frame's top rows: unusual shapes (ears,
+    antennae) may put a hat slightly high
   - the "night" for Glitch-Phantom, steps and the sleep schedule need a valid clock (RTC or
     network time); without one the pet never goes to bed (babies still nap)
   - a catch-up uses the current time zone offset for the whole replayed span
