@@ -349,7 +349,14 @@ ES7210 reference channel. The Cyberdeck differences are:
   - **EXPL (Stage IV+):** Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire,
     Undercity Sewer. A trip costs 1 hunger and has a 20 min cooldown: meet one of
     the place's 2 NPCs (+1 heart), or find credits, food or a wearable.
-  - **ITEM:** five tabs, BG / FOOD / SNACK / SUPP / ACC. SHOP shows at most 5
+  - **ITEM:** five pixel-icon tabs, BG (framed picture) / FOOD (rice bowl) /
+    SNACK (cupcake) / SUPP (bottle) / ACC (crown), then cart (SHOP) and bag
+    (OWNED) icons and your wallet. Items are tiles with their own art (room
+    thumbnails, the wearable on a ghost head, food icons) and only a price or
+    count; a magenta dot marks SEASON, a green dot owned, a yellow border
+    equipped / in use. Tap a tile to select it (white border), then press the
+    button under the grid, which names the item: BUY / SET / EAT / USE /
+    EQUIP / TAKE OFF. A tile tap never buys. SHOP shows at most 5
     items per tab, a new pick every day (seeded by the date, or the pet's age
     without a clock). During a festival its room and accessory are featured
     with a SEASON badge (the Santa Hat is always there Dec 15-31). OWNED lists
@@ -451,11 +458,35 @@ ES7210 reference channel. The Cyberdeck differences are:
       ai_meter2,trophy_id` (cups 1-6, `mode` = `1v1` / `2v2`, rounds 1-4,
       trophy 1-16; 1v1 rows have `egg2`, `local2` and `ai_meter2` = 0). A cup
       not in the file uses the built-in bracket (trophy id = cup number).
-- **Credits:** 1 per 50 steps (100 to start), plus play tips, exploration finds,
-  battle wins and cup prizes.
+- **Credits (¥):** 100 to start. A floating `+¥N` appears under the wallet
+  whenever you earn (held until a fight leaves the screen). Daily caps reset
+  with the date (the pet's age in days without a clock).
+
+  | Source | Pays | Daily cap |
+  |---|---|---|
+  | Steps | 1 per 50 steps, plus 10 per 500 steps walked today | bonus 100 |
+  | TRAIN | 2 hits 10, 3 hits 15 (still no DP, no injury, no record) | 150 |
+  | SPAR / wild | 5 + 5 × foe stage for a win + 15 bonus; a loss 1 + 3 | DP-limited |
+  | ADVENTURE | base + 8 + 2 × area per wave; boss wave 50 × area + 20 + 10 × area; first clear of an area 60 × area once (Area 7 + 500 more) | DP-limited |
+  | COLOSSEUM | base + 10 + 10 × cup per round; champion purse (150 / 300 / 500 / 1000, Tag 400 / Tag Masters 1200) + Mega Masters 400 / Tag 150 / Tag Masters 300 | DP-limited |
+  | WC | 3 per pile flushed, DEEP CLEAN cure 15 | 40 |
+  | Evolving | 20 × the new stage number (I 20 ... Super 140), once per stage | - |
+  | Play / explore | tips and finds as before | - |
+
+  `self.tama.get_status` has an `earnings` object: today per source, the
+  caps, today's total and the lifetime total.
+- **Body language:** a refused action (asleep, too full, no money...) makes
+  the pet shake its head left-right 4 times (1.6 s; SD `refuse` pose if the
+  frame set has one, else its idle frame flipped; the accessory follows).
+  Now and then it patrols to a habitat wall, faces it and does its attack
+  pose twice (SD `attack` frame, else a 4 px lunge), then walks back. Both are
+  silent and cosmetic, only while awake and healthy, and stop for fights,
+  sleep, eating and the WC flush.
 - **Saving:** NVS namespace `tama`, blob `pet` (versioned; v2 grew the menu, v3
   added the sleep cycle, v4 the Stage I-VI fields, training, battle record,
-  cups, trophies and Field Guide, v5 DP, adventure areas and trophy ids;
+  cups, trophies and Field Guide, v5 DP, adventure areas and trophy ids,
+  v6 the grouped shop, v7 the coin counters (an old save keeps everything
+  and starts with today's counters at 0);
   v1-v4 saves, in NVS or the microSD mirror, are migrated with everything
   kept: a v4 pet keeps its stage and record, gets full DP, and cups it already
   won count as trophy ids). Actions and events are saved within a

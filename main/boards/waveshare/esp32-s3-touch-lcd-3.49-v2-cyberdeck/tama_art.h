@@ -76,6 +76,10 @@ void FestivalOverlay(uint16_t* frame, int w, int h, int festival, uint32_t tick)
 // 32 x 32 accessory overlay (AccKind index 0..kAccessories-1) around `anchor`,
 // kKey transparent; mirrored together with the pet sprite.
 void DrawAccessory(uint16_t* out, int acc_kind, Anchor anchor);
+// Shop thumbnails (PR #38): a dim head silhouette (and eyes) at `anchor`,
+// drawn only on transparent (kKey) pixels of a 32 x 32 wearable / accessory,
+// so the item reads as worn.
+void UnderlayHead(uint16_t* out, Anchor anchor);
 // Head of an SD (or any) 32 x 32 sprite, measured from its top rows: hx the
 // middle of the top 6 opaque rows, hr half their width (4..10), hy = top + hr.
 // Returns `fallback` for an empty sprite.

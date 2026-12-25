@@ -354,7 +354,9 @@ ENGINE_TEST = textwrap.dedent(
         // Steps -> credits + Solar-Kitsune; neglect -> care mistakes.
         uint32_t cr = e.state().credits;
         e.FeedSteps(kActiveSteps + 500, 20261213);
-        assert(e.state().credits == cr + (kActiveSteps + 500) / kStepsPerCredit);
+        // 1 per 50 steps, plus the PR #38 milestone bonus (+10 per 500 steps, max 100 a day).
+        assert(e.state().credits == cr + (kActiveSteps + 500) / kStepsPerCredit +
+                                        std::min<uint32_t>(100, (kActiveSteps + 500) / 500 * 10));
         assert(e.met(kNpcSolarKitsune));
         while (e.stage() != Stage::kAdult) e.TickMinute();
         assert(e.state().total_cm > kGoodCareMaxCm && e.alert());

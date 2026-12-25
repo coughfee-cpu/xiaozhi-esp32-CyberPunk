@@ -307,7 +307,7 @@ POLISH_TEST = textwrap.dedent(
     }
 
     static void SaveTests() {
-        static_assert(kSaveVersion == 6 && sizeof(PetState) > sizeof(PetStateV5), "save v6");
+        static_assert(kSaveVersion >= 6 && sizeof(PetStateV6) > sizeof(PetStateV5), "save v6");
         Engine p = Pet();
         PetState s = p.state();
         s.dp = 3;
@@ -479,7 +479,7 @@ class TamaPolishWiringTest(unittest.TestCase):
 
     def test_shop_tabs(self):
         self.assertIn("void TamaPage::AddShopTabs()", self.page)
-        self.assertIn("lv_obj_set_size(tab, 44, 30)", self.page)  # 44 px targets, rule 24
+        self.assertIn("lv_obj_set_size(tab, 44, 34)", self.page)  # 44 px targets, rule 24
         self.assertIn("SEASON", self.page)
         # The tab click never rebuilds the panel inside its own callback.
         m = re.search(r"if \(action == kActShopCat\) \{(.*?)\n    \}", self.page, re.S)

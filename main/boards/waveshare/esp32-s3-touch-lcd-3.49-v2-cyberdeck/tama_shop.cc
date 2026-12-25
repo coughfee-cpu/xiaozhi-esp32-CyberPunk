@@ -103,4 +103,45 @@ Shelf ShelfFor(Category c, int32_t seed_day, season::Festival fest, const Owned&
     return shelf;
 }
 
+ItemIcon ItemIconOf(Category c, int id) {
+    ItemIcon ic;
+    if (id < 0 || id >= ItemCount(c)) {
+        return ic;
+    }
+    switch (c) {
+        case Category::kBg: ic = {IconKind::kRoom, id}; break;
+        case Category::kFood: ic = {IconKind::kFood, MealIcon(id)}; break;
+        case Category::kSnack: ic = {IconKind::kFood, SnackIcon(id)}; break;
+        case Category::kSupp: ic = {IconKind::kFood, kSuppTable[id].icon}; break;
+        case Category::kAcc:
+            ic = IsAccessory(id) ? ItemIcon{IconKind::kAcc, id - kWearables} : ItemIcon{IconKind::kWear, id};
+            break;
+        case Category::kCount: break;
+    }
+    return ic;
+}
+
+int ItemCount(Category c) {
+    switch (c) {
+        case Category::kBg: return kRooms;
+        case Category::kFood: return kMeals;
+        case Category::kSnack: return kAllSnacks;
+        case Category::kSupp: return kSupps;
+        case Category::kAcc: return kAccItems;
+        case Category::kCount: break;
+    }
+    return 0;
+}
+
+const char* ActionVerb(Category c, bool shop) {
+    if (shop) return "BUY";
+    switch (c) {
+        case Category::kBg: return "SET";
+        case Category::kFood:
+        case Category::kSnack: return "EAT";
+        case Category::kSupp: return "USE";
+        default: return "EQUIP";
+    }
+}
+
 }  // namespace tama::shop

@@ -1596,6 +1596,22 @@ void FestivalOverlay(uint16_t* frame, int w, int h, int festival, uint32_t tick)
     }
 }
 
+void UnderlayHead(uint16_t* out, Anchor a) {
+    constexpr uint16_t kHead = Rgb(0x222C4A), kEdge = Rgb(0x3A4670), kEyes = Rgb(0x8A9AC0);
+    for (int y = 0; y < kSprite; y++) {
+        for (int x = 0; x < kSprite; x++) {
+            uint16_t& p = out[y * kSprite + x];
+            if (p != kKey) continue;
+            const int dx = x - a.hx, dy = y - a.hy;
+            const int d2 = dx * dx + dy * dy, r2 = a.hr * a.hr;
+            if (d2 <= r2) {
+                p = d2 > (a.hr - 1) * (a.hr - 1) ? kEdge : kHead;
+                if (dy == 0 && (dx == -3 || dx == 2)) p = kEyes;
+            }
+        }
+    }
+}
+
 void DrawAccessory(uint16_t* out, int acc_kind, Anchor a) {
     Canvas c{out, kSprite, kSprite};
     c.Clear(kKey);

@@ -51,7 +51,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
      `affection`, `mp3_repeat`, `mp3_viz`, `steps`, `steps_day` (yyyymmdd),
      `lock_voice` (LOCK VOICE WAKE, default off)
    - the `[ TAMA ]` pet is a separate namespace **`tama`**, one versioned blob `pet`
-     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 6)
+     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 7)
    - **microSD mirror** (PR #31, `save_mirror.*` + pure `save_format.*`): `/sdcard/save/
      settings.txt` (key=value + `crc=`) and `/sdcard/save/tama.sav` ("TMSV" + length +
      CRC-32 + the `PetState` blob). NVS stays primary. `RestoreAndStart()` runs in
@@ -194,6 +194,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       PetState : PetStateV5` adds `bg_auto`, `acc_owned`, `meal_inv2[8]`, `snack_inv2[6]`,
       `supp_inv[6]` (rule 27). Copy, then `InitV6()` (AUTO on only if the room was the
       default one). `Load` clamps an unowned accessory / room back to none / room 0.
+    - Save v7 (`kSaveVersion 7`, PR #38): the v6 struct is frozen as `PetStateV6`; `struct
+      PetState : PetStateV6` adds `earn_day`, `earn_today[earn::kSources]`, `earn_total`,
+      `step_ms_paid`, `reserved10[3]` (rule 28). Copy, then `InitV7()` (counters 0,
+      `step_ms_paid` = today's steps / 500, so an update never pays today's milestones twice).
     - **WAKE** (PR #31): `Engine::WakeUp()` always adds 1 to the stage's `disturb` (the
       evo_rules counter; no cooldown for an explicit WAKE), sets awake; at night lights on +
       `wake_left = kWokenMinutes` 30 (then it falls asleep again); a cut nap sets `napped`.
@@ -719,6 +723,47 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - **Status:** `get_status` adds `accessory`, `room` (shown), `room_mode` auto / manual,
       `seasonal_theme`; `shop_equip list` returns the five shelves + owned ids.
 
+28. **TAMA coins, icon shop, body language (PR #38).** Original content only (host-grepped).
+    - **Every credit goes through `Engine::Earn(source, amount)`** (`tama_earn.h`, pure:
+      sources, `kDailyCap`, payout formulas). It is the only `s_.credits +=` in the engine (a
+      test counts it); purchases subtract directly. Daily caps reset when the day key
+      `shop::SeedDay(today_, age_min)` changes; `today_` is set by `TamaGame::Tick` from
+      `Today()` (`Engine::SetToday`, not saved). Caps: step bonus 100, TRAIN 150, WC 40;
+      battles are DP-limited. Payouts: TRAIN 2 / 3 hits 10 / 15 (no DP, injury or record);
+      SPAR / wild base (5 + 5 x foe stage, loss 1) + 15 win bonus or 3 consolation;
+      adventure wave 8 + 2a, final wave 50a + boss 20 + 10a + first clear 60a once (Area 7
+      + 500); cup round 10 + 10c, champion purse + Mega Masters 400 / Tag 150 / Tag Masters
+      300; WC 3 per pile + cure 15; steps keep 1 per 50 and add 10 per 500 (`step_ms_paid`
+      marks paid milestones, even past the cap); evolving 20 x stage number. Messages end
+      with `+N CR` (`AppendCoins`). `get_status.earnings`: `today` per source,
+      `daily_caps`, `today_total`, `lifetime_total` (`AddEarnJson`, noinline).
+    - **Coin cue:** `TamaPage::UpdateCoinCue()` watches the credits snapshot (any source),
+      floats `+¥N` 16 px up over 1.5 s under the wallet, right edge at `kHabW - 44` (left of
+      the light button). Gains during `fight_shown()` are held until the fight leaves the
+      screen (never over the meter / HP bars). Not shown for a fresh / restored save.
+    - **Icon shop:** 5 category tabs (`ui_icons::kShopBg/Food/Snack/Supp/Acc`, 44 x 34 like
+      the icon bar, 44 px columns), cart / bag view icons (`kShopCart` / `kShopOwned`) +
+      wallet, a grid of 44 x 46 tiles (5 per row; the shelf is one row, OWNED wraps): art +
+      price / count, SEASON magenta dot, owned green dot, equipped yellow border, selected
+      white border. A tile tap only selects (`kActShopSel`, arg id + 8, `panel_dirty_`);
+      the action button (`kActShopGo` -> `ShopGoAction`) names the item and does BUY / SET /
+      EAT / USE / EQUIP / TAKE OFF. `shop::ItemIconOf` (pure) maps every id to its art:
+      foods / supplements the food icons, rooms a 36 x 24 nearest-sampled thumbnail, ACC
+      the wearable / accessory over `art::UnderlayHead` (24 x 24, centred). Thumbnails are
+      drawn once into PSRAM (`ThumbDsc`, `scratch_` as the 32 x 32 work buffer, room art
+      from `TamaCache` or procedural), RGB565 on kBg, never read from the card in a callback.
+    - **Refuse shake** (`anim::RefuseShake`, `tama_anim.h`, pure): 8 x 200 ms facing
+      segments (4 left-right flips, 1.6 s), starting away, ending on the original facing.
+      SD `refuse` pose else idle; the flip (and accessory) is `MirrorFor(shake facing,
+      pet_art_left_)`, the PR #32 `MirrorFor(face_left_, ...)` stays the default.
+    - **Edge patrol** (`anim::EdgePatrol`): idle at `kRoamMin` / `kRoamMax` while awake,
+      healthy, not eating / hopping / flushing / refusing / fighting: turn 250 ms, attack
+      375, gap 250, attack 375 (SD `attack` frame + 4 px lunge toward the wall), then roam
+      back inward; re-armed only after 24 px inside. 1 in 4 roam targets is a wall.
+      Silent, no counters, no projectile / flash.
+    - Both animations run on elapsed page-timer ms; a fight, sleep, a WC flush or a > 1 s
+      gap between ticks (tab hidden, screen locked) cancels them.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -856,6 +901,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   idle + distress → built-in), fights only render on the VS screen, timer-driven WC flush,
   6 procedural festival rooms with AUTO, grouped daily SHOP (5 tabs x 5, SEASON items),
   supplements, 9 head accessories, save v6 (§0.2 rule 27). On-device check pending.
+- **TAMA coins + icon shop (PR #38):** capped daily payouts for TRAIN, SPAR, ADVENTURE
+  (waves, bosses, first clears), COLOSSEUM (rounds, purses), WC, 500-step milestones and
+  evolutions with a `+¥` cue and a `get_status.earnings` breakdown, pixel-icon shop tabs,
+  icon item grid with select-then-act, refuse head shake, wall patrol attack, save v7
+  (§0.2 rule 28). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -888,6 +938,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     network time); without one the pet never goes to bed (babies still nap)
   - a catch-up uses the current time zone offset for the whole replayed span
   - battle balance (hit chances, foe strength, cup difficulty) is only host-simulated so far
+  - coin payouts and caps are tuned on paper / host tests only; with no clock the daily
+    caps follow the pet's age in days
+  - shop tiles show no names (the action button and voice do); wearable thumbnails sit on a
+    generic ghost head, not the pet's own shape
   - the 2v2 ally and second foe use built-in / `/sdcard/tama/` art (no SD pose frames or
     shot icons for them)
   - only the pet's and the current foe's SD pose sets are in PSRAM at a time; the Field Guide

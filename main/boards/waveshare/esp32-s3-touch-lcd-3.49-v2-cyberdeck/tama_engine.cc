@@ -28,6 +28,17 @@ uint8_t Add(uint8_t v, int d, int max) { return static_cast<uint8_t>(std::clamp<
 
 Engine::Engine() { Reset(); }
 
+namespace {
+// " +N CR" after a result message, when there is room.
+void AppendCoins(Result& r, int paid) {
+    if (paid <= 0) return;
+    const size_t n = strlen(r.msg);
+    if (n + 8 < sizeof(r.msg)) {
+        snprintf(r.msg + n, sizeof(r.msg) - n, " +%d CR", paid);
+    }
+}
+}  // namespace
+
 void Engine::Reset() {
     uint32_t rng = s_.rng != 0 ? s_.rng : 0x9E3779B9u;
     s_ = {};
@@ -44,6 +55,7 @@ void Engine::Reset() {
     InitV4(s_);
     InitV5(s_);
     InitV6(s_);
+    InitV7(s_);
     s_.bg_auto = 1;  // a new save follows the festivals
     s_.weight = MinWeight(Stage::kEgg);
 }
@@ -86,6 +98,16 @@ void Engine::InitV6(PetState& s) {
     memset(s.snack_inv2, 0, sizeof(s.snack_inv2));
     memset(s.supp_inv, 0, sizeof(s.supp_inv));
     memset(s.reserved9, 0, sizeof(s.reserved9));
+}
+
+void Engine::InitV7(PetState& s) {
+    s.earn_day = 0;
+    memset(s.earn_today, 0, sizeof(s.earn_today));
+    s.earn_total = 0;
+    // Steps already walked today were paid at 1 per 50 before v7: don't pay
+    // their milestones again after an update.
+    s.step_ms_paid = static_cast<uint8_t>(earn::StepMilestones(s.steps_seen));
+    memset(s.reserved10, 0, sizeof(s.reserved10));
 }
 
 namespace {
@@ -131,6 +153,13 @@ bool Engine::Load(const void* blob, uint32_t size) {
         if (in.version != kSaveVersion) {
             return false;
         }
+    } else if (size == sizeof(PetStateV6)) {
+        // v6 (PR #37): keep every field (rooms, accessories, inventories), add the coin counters.
+        memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV6));
+        if (in.version != 6) {
+            return false;
+        }
+        InitV7(in);
     } else if (size == sizeof(PetStateV5)) {
         // v5 (PR #35 / #36): keep every field (DP, trophies, areas), add the shop fields.
         memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV5));
@@ -138,6 +167,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
             return false;
         }
         InitV6(in);
+        InitV7(in);
     } else if (size == sizeof(PetStateV4)) {
         // v4 (PR #28-#34): keep every field, add DP / areas / trophy ids.
         memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV4));
@@ -146,6 +176,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         }
         InitV5(in);
         InitV6(in);
+        InitV7(in);
     } else if (size == sizeof(PetStateV3)) {
         memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV3));
         if (in.version != 3) {
@@ -154,6 +185,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         InitV4(in);
         InitV5(in);
         InitV6(in);
+        InitV7(in);
     } else if (size == sizeof(PetStateV2)) {
         memcpy(&v2, blob, sizeof(v2));
         if (v2.version != 2) {
@@ -165,6 +197,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         InitV4(in);
         InitV5(in);
         InitV6(in);
+        InitV7(in);
     } else if (size == sizeof(PetStateV1)) {
         if (!MigrateV1(blob, v2)) {
             return false;
@@ -175,6 +208,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         InitV4(in);
         InitV5(in);
         InitV6(in);
+        InitV7(in);
     } else {
         return false;
     }
@@ -667,6 +701,8 @@ void Engine::Evolve() {
         event_ = Ok(true, "%s evolved into %s!", old_name, species().name);
     }
     event_.celebrate = AtLeast(stage(), Stage::kPerfect);
+    // One-off celebration bonus for the new stage (Stage I 20 .. Super 140).
+    AppendCoins(event_, Earn(earn::kEvolve, earn::EvolvePay(static_cast<int>(stage()))));
     has_event_ = true;
 }
 
@@ -721,11 +757,48 @@ uint32_t Engine::CatchUpTo(int64_t now_epoch_s, int32_t tz_offset_s, CatchUpRepo
     return run;
 }
 
+// ============================================================== coins
+
+int32_t Engine::earn_day_key() const { return shop::SeedDay(today_, s_.age_min); }
+
+int Engine::earned_today(int source) const {
+    if (source < 0 || source >= earn::kSources || s_.earn_day != earn_day_key()) {
+        return 0;
+    }
+    return s_.earn_today[source];
+}
+
+int Engine::earned_today_total() const {
+    int sum = 0;
+    for (int i = 0; i < earn::kSources; i++) sum += earned_today(i);
+    return sum;
+}
+
+int Engine::Earn(earn::Source source, int amount) {
+    if (source >= earn::kSources || amount <= 0) {
+        return 0;
+    }
+    const int32_t key = earn_day_key();
+    if (s_.earn_day != key) {  // a new day: today's counters (and caps) restart
+        s_.earn_day = key;
+        memset(s_.earn_today, 0, sizeof(s_.earn_today));
+    }
+    const int pay = earn::Capped(amount, s_.earn_today[source], earn::kDailyCap[source]);
+    if (pay <= 0) {
+        return 0;
+    }
+    s_.credits += static_cast<uint32_t>(pay);
+    s_.earn_today[source] = static_cast<uint16_t>(std::min<int>(UINT16_MAX, s_.earn_today[source] + pay));
+    s_.earn_total += static_cast<uint32_t>(pay);
+    return pay;
+}
+
 void Engine::FeedSteps(uint32_t daily_steps, int32_t day) {
     if (day != s_.steps_day) {
         // New day (or first run): the counter restarted from 0.
         s_.steps_day = day;
         s_.steps_seen = 0;
+        s_.step_ms_paid = 0;
     }
     if (daily_steps < s_.steps_seen) {
         s_.steps_seen = daily_steps;
@@ -740,8 +813,15 @@ void Engine::FeedSteps(uint32_t daily_steps, int32_t day) {
         s_.stage_steps += delta;
     }
     s_.step_carry += delta;
-    s_.credits += s_.step_carry / kStepsPerCredit;
+    Earn(earn::kSteps, static_cast<int>(s_.step_carry / kStepsPerCredit));
     s_.step_carry %= kStepsPerCredit;
+    // Milestone bonus: +10 per 500 steps today, capped per day. A milestone
+    // past the cap is still marked paid, so it is never retried.
+    const int ms = earn::StepMilestones(daily_steps);
+    while (s_.step_ms_paid < ms) {
+        s_.step_ms_paid++;
+        Earn(earn::kStepBonus, earn::kStepMilestonePay);
+    }
 
     if (daily_steps >= kActiveSteps && day != 0 && s_.solar_day != day) {
         s_.solar_day = day;
@@ -891,6 +971,7 @@ Result Engine::CleanPoop() {
     s_.dirty_min = 0;
     Result ok = Ok(true, "Flushed! Squeaky clean");
     ok.flush = static_cast<int8_t>(piles);
+    AppendCoins(ok, Earn(earn::kCare, earn::FlushPay(piles)));  // capped per day
     return ok;
 }
 
@@ -914,6 +995,7 @@ Result Engine::CleanRoom() {
     s_.happy = Add(s_.happy, 1, kMaxStat);
     Result ok = Ok(true, was_sick ? "Deep clean + nano-meds: cured!" : "Room sanitized! HAP +1");
     ok.flush = static_cast<int8_t>(piles);
+    AppendCoins(ok, Earn(earn::kCare, earn::FlushPay(piles) + (was_sick ? earn::kCurePay : 0)));
     return ok;
 }
 
@@ -932,7 +1014,7 @@ Result Engine::Play() {
     s_.happy = Add(s_.happy, 1, kMaxStat);
     s_.happy_timer = 0;
     uint32_t tip = 1 + Rand(5);  // small variable reward
-    s_.credits += tip;
+    Earn(earn::kOther, static_cast<int>(tip));
     return Ok(true, "Played tag! HAP +1, +%u CR", static_cast<unsigned>(tip));
 }
 
@@ -965,7 +1047,7 @@ Result Engine::Explore(int destination) {
     }
     if (roll < 80) {
         uint32_t cr = 5 + Rand(36);
-        s_.credits += cr;
+        Earn(earn::kOther, static_cast<int>(cr));
         return Ok(true, "%s: found %u CR", place, static_cast<unsigned>(cr));
     }
     // An item: usually food, sometimes a wearable you don't own yet.
@@ -1355,6 +1437,9 @@ Result Engine::Train(int hits) {
         s_.effort = Add(s_.effort, 1, kMaxEffort);
         s_.strength = Add(s_.strength, 1, kMaxStrength);
     }
+    // Coins for a good drill (capped per day). Still no DP, no injury and no
+    // battle record.
+    const int paid = Earn(earn::kTrain, earn::TrainPay(hits));
     // Wild encounter: 15 % + up to 35 % more from today's steps (1 % per 200).
     if (AtLeast(stage(), Stage::kTeen) && s_.pending_foe < 0) {
         const uint32_t chance = 15 + std::min<uint32_t>(35, s_.steps_seen / 200);
@@ -1364,12 +1449,15 @@ Result Engine::Train(int hits) {
             MarkGuide(s_.pending_foe, false);
             r = Ok(true, "Wild %s appeared! FIGHT?", kSpecies[s_.pending_foe].name);
             r.foe = s_.pending_foe;
+            AppendCoins(r, paid);
             return r;
         }
     }
     if (good) {
-        return Ok(true, "Great training! EFF %u/%d STR %u/%d %ug", static_cast<unsigned>(s_.effort), kMaxEffort,
-                  static_cast<unsigned>(s_.strength), kMaxStrength, static_cast<unsigned>(s_.weight));
+        r = Ok(true, "Great training! EFF %u/%d STR %u/%d %ug", static_cast<unsigned>(s_.effort), kMaxEffort,
+               static_cast<unsigned>(s_.strength), kMaxStrength, static_cast<unsigned>(s_.weight));
+        AppendCoins(r, paid);
+        return r;
     }
     return Ok(false, "Training %u/3 hits. %ug. Keep going!", static_cast<unsigned>(hits),
               static_cast<unsigned>(s_.weight));
@@ -1601,8 +1689,12 @@ Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
         s_.wins_total++;
     }
     s_.xp += won ? 10u + 5u * static_cast<uint32_t>(foe_stage) : 3u;
-    const uint32_t bits = won ? 5u + 5u * static_cast<uint32_t>(foe_stage) : 1u;
-    s_.credits += bits;
+    // Base prize (unchanged) under the battle's own source, then the PR #38
+    // extras per mode below.
+    const earn::Source src = kind == BattleKind::kAdventure ? earn::kAdventure
+                             : kind == BattleKind::kCup     ? earn::kColosseum
+                                                            : earn::kSpar;
+    int paid = Earn(src, won ? 5 + 5 * foe_stage : 1);
     MarkGuide(foe, won);
     if (kind == BattleKind::kCup && cup_foe2() >= 0) {
         MarkGuide(cup_foe2(), won);
@@ -1624,23 +1716,30 @@ Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
             r = Ok(false, "Area %d: out at wave %u", area, wave);
         } else if (++s_.adv_wave < adventure_waves(area)) {
             const int next = adventure_foe();
+            paid += Earn(earn::kAdventure, earn::WavePay(area));
             r = Ok(true, "Wave %u cleared! Next: %s", static_cast<unsigned>(s_.adv_wave), kSpecies[next].name);
             r.foe = static_cast<int16_t>(next);
+            AppendCoins(r, paid);
         } else {
+            const bool first = !((s_.areas_cleared >> (area - 1)) & 1u);
             s_.areas_cleared = static_cast<uint8_t>(s_.areas_cleared | (1u << (area - 1)));
             s_.adv_area = s_.adv_wave = 0;
-            const unsigned prize = 50u * static_cast<unsigned>(area);
-            s_.credits += prize;
-            r = Ok(true, area == kAreas ? "Area 7 CLEARED! All areas done +%u CR" : "Area %d cleared! +%u CR",
-                   area == kAreas ? prize : static_cast<unsigned>(area), prize);
+            // Area prize (50 x area, every clear) + boss bonus + the one-time first-clear purse.
+            paid += Earn(earn::kAdventure, 50 * area + earn::BossBonus(area) + (first ? earn::FirstClearPay(area) : 0));
+            if (area == kAreas) {
+                r = Ok(true, first ? "Area 7 CLEARED! First clear +%d CR" : "Area 7 CLEARED! +%d CR", paid);
+            } else {
+                r = Ok(true, first ? "Area %d cleared! New record +%d CR" : "Area %d cleared! +%d CR", area, paid);
+            }
             r.celebrate = true;
         }
         BattleCosts(r);
         return r;
     }
     if (kind != BattleKind::kCup) {
-        r = won ? Ok(true, "Beat %s! +%u CR (wins %d%%)", foe_name, static_cast<unsigned>(bits), win_ratio())
-                : Ok(false, "Lost to %s (wins %d%%)", foe_name, win_ratio());
+        paid += Earn(earn::kSpar, earn::SparBonus(won));  // win bonus, or a consolation
+        r = won ? Ok(true, "Beat %s! +%d CR (wins %d%%)", foe_name, paid, win_ratio())
+                : Ok(false, "Lost to %s. +%d CR (wins %d%%)", foe_name, paid, win_ratio());
         BattleCosts(r);
         return r;
     }
@@ -1657,8 +1756,10 @@ Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
     s_.cup_round++;
     if (s_.cup_round < rounds) {
         const int next = cup_foe();
+        paid += Earn(earn::kColosseum, earn::RoundPay(cup));
         r = Ok(true, "Round %u won! Next: %s", static_cast<unsigned>(s_.cup_round), kSpecies[next].name);
         r.foe = static_cast<int16_t>(next);
+        AppendCoins(r, paid);
         BattleCosts(r);
         return r;
     }
@@ -1684,10 +1785,10 @@ Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
     } else {
         prize = cup == kCups ? 400u : 1200u;  // Tag Cup / Tag Masters
     }
-    s_.credits += prize;
+    paid += Earn(earn::kColosseum, static_cast<int>(prize) + earn::ChampionBonus(cup));  // purse + Mega / Tag bonus
     s_.cup_active = 0;
     s_.cup_round = 0;
-    r = Ok(true, "%s CHAMPION! +%u CR%s", CupName(cup + 1), prize, unlock ? " + unlock" : "");
+    r = Ok(true, "%s CHAMPION! +%d CR%s", CupName(cup + 1), paid, unlock ? " + unlock" : "");
     r.celebrate = true;
     BattleCosts(r);
     return r;

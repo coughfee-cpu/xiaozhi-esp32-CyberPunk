@@ -8,6 +8,7 @@
 #include "tama_battle.h"
 #include "tama_data.h"
 #include "tama_evo_rules.h"
+#include "tama_earn.h"
 #include "tama_season.h"
 #include "tama_shop.h"
 #include "tama_tables.h"
@@ -31,7 +32,8 @@
 namespace tama {
 
 constexpr uint32_t kSaveMagic = 0x544D4131;  // "TMA1"
-constexpr uint16_t kSaveVersion = 6;  // v6: AUTO room, accessories, extra foods, supplements (PR #37);
+constexpr uint16_t kSaveVersion = 7;  // v7: coin earnings, daily caps (PR #38);
+                                      // v6: AUTO room, accessories, extra foods, supplements (PR #37);
                                       // v5: DP, adventure areas, trophy ids, tag cups (PR #35);
                                       // v4: Stage I-VI, training, battles, colosseum; v3: sleep cycle;
                                       // v2: 10 meals + 10 snacks (v1 had 4 + 3)
@@ -183,7 +185,7 @@ struct PetStateV5 : PetStateV4 {
 // v6 (PR #37): grouped shop. Same rule: Load copies an older blob, then
 // InitV6() sets these. wear_equipped may now also hold an accessory id
 // (kWearables..kAccItems-1), bg_equipped a festival room (..kRooms-1).
-struct PetState : PetStateV5 {
+struct PetStateV6 : PetStateV5 {
     uint8_t bg_auto;                   // 1: AUTO (festival room in season, else bg_equipped)
     uint8_t reserved8;
     uint16_t acc_owned;                // bit per accessory (item - kWearables)
@@ -192,9 +194,20 @@ struct PetState : PetStateV5 {
     uint8_t supp_inv[kSupps];
     uint8_t reserved9[2];
 };
+
+// v7 (PR #38): coin earnings. Same rule: Load copies an older blob, then
+// InitV7() sets these. The daily caps reset when the day key changes.
+struct PetState : PetStateV6 {
+    int32_t earn_day;                      // day key of earn_today (shop::SeedDay), 0 none yet
+    uint16_t earn_today[earn::kSources];   // credits earned today, per source
+    uint32_t earn_total;                   // lifetime credits earned (all sources)
+    uint8_t step_ms_paid;                  // 500-step milestones paid for steps_day
+    uint8_t reserved10[3];
+};
 static_assert(std::is_trivially_copyable_v<PetState>, "PetState is saved as a raw blob");
 static_assert(sizeof(PetStateV3) > sizeof(PetStateV2) && sizeof(PetStateV4) > sizeof(PetStateV3) &&
-                  sizeof(PetStateV5) > sizeof(PetStateV4) && sizeof(PetState) > sizeof(PetStateV5),
+                  sizeof(PetStateV5) > sizeof(PetStateV4) && sizeof(PetStateV6) > sizeof(PetStateV5) &&
+                  sizeof(PetState) > sizeof(PetStateV6),
               "sizes tell the versions apart");
 
 enum class BattleKind : uint8_t { kWild = 0, kSpar, kCup, kAdventure };
@@ -258,8 +271,18 @@ public:
     // local minus UTC). Returns the minutes simulated. A zero / backwards
     // clock just re-anchors without simulating.
     uint32_t CatchUpTo(int64_t now_epoch_s, int32_t tz_offset_s = 0, CatchUpReport* report = nullptr);
-    // Daily QMI8658 step total (resets each day) -> stage steps + credits.
+    // Daily QMI8658 step total (resets each day) -> stage steps + credits
+    // (1 per 50 steps) + a capped bonus per 500-step milestone.
     void FeedSteps(uint32_t daily_steps, int32_t day);
+    // Local date (yyyymmdd, 0 unknown) for the daily coin caps; TamaGame
+    // sets it every second. Not saved.
+    void SetToday(int32_t yyyymmdd) { today_ = yyyymmdd; }
+    // Pays `amount` credits from `source`, after its daily cap; returns what
+    // was paid. Every credit the engine hands out goes through here.
+    int Earn(earn::Source source, int amount);
+    int32_t earn_day_key() const;
+    int earned_today(int source) const;  // 0 after the day rolled over
+    int earned_today_total() const;
     // Lift or shake at `hour` on `night` (yyyymmdd of the evening): the
     // Glitch-Phantom visits between 22:00 and 04:00, once per night.
     bool OnMotionEvent(int hour, int32_t night);
@@ -412,6 +435,7 @@ private:
     static void InitV4(PetState& s);
     static void InitV5(PetState& s);
     static void InitV6(PetState& s);
+    static void InitV7(PetState& s);
     uint8_t* MealSlot(int meal);    // nullptr: free / unknown
     uint8_t* SnackSlot(int snack);
     void BattleCosts(Result& r);
@@ -424,6 +448,7 @@ private:
     void UpdateSleep(int minute_of_day);
 
     PetState s_ = {};
+    int32_t today_ = 0;  // local yyyymmdd for the daily coin caps (SetToday), 0 unknown
     const EvoRules* rules_ = nullptr;
     const BattleTables* tables_ = nullptr;
     Result event_ = {};
