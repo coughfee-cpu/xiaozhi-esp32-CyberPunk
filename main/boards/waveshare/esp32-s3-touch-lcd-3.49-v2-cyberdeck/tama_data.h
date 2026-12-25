@@ -365,17 +365,17 @@ struct CupInfo {
     uint8_t rounds;
     Stage foes[4];
     uint16_t credits;
-    int8_t wear;   // wearable unlocked on the first win, -1 none
-    int8_t wear2;
+    int8_t furn;   // furniture piece unlocked on the first win, -1 none
+    int8_t furn2;
     int8_t bg;     // room unlocked on the first win, -1 none
 };
 constexpr int kCups = 4;
 constexpr int kMaxCupRounds = 4;
 inline constexpr CupInfo kCupTable[kCups] = {
-    {"Rookie Cup", Stage::kBaby2, 3, {Stage::kTeen, Stage::kTeen, Stage::kAdult, Stage::kAdult}, 150, 21, -1, -1},
+    {"Rookie Cup", Stage::kBaby2, 3, {Stage::kTeen, Stage::kTeen, Stage::kAdult, Stage::kAdult}, 150, 6, -1, -1},
     {"Champion Cup", Stage::kAdult, 3, {Stage::kAdult, Stage::kAdult, Stage::kPerfect, Stage::kPerfect}, 300, -1, -1, 7},
-    {"Ultimate Cup", Stage::kPerfect, 4, {Stage::kAdult, Stage::kPerfect, Stage::kPerfect, Stage::kUltimate}, 500, 20, -1, -1},
-    {"Mega Masters", Stage::kUltimate, 4, {Stage::kPerfect, Stage::kUltimate, Stage::kUltimate, Stage::kSuper}, 1000, 8, -1, 9},
+    {"Ultimate Cup", Stage::kPerfect, 4, {Stage::kAdult, Stage::kPerfect, Stage::kPerfect, Stage::kUltimate}, 500, 9, -1, -1},
+    {"Mega Masters", Stage::kUltimate, 4, {Stage::kPerfect, Stage::kUltimate, Stage::kUltimate, Stage::kSuper}, 1000, 11, -1, 9},
 };
 constexpr int kCupMegaMasters = 3;
 
@@ -458,29 +458,12 @@ inline Favorite FavoriteOf(int egg, int local) {
     return {static_cast<int8_t>((egg * 7 + local * 3) % 10), static_cast<int8_t>((egg * 3 + local * 7 + 1) % 10)};
 }
 
-// ---------------------------------------------------------------- wearables
-enum class WearKind : uint8_t {
-    kVisor,
-    kCyberEars,
-    kHalo,
-    kScarf,
-    kWings,
-    kHoloBadge,
-    kCrown,
-    kHeadphones,
-    kMask,
-    kAntenna,
-};
+// ---------------------------------------------------------------- legacy wearables
+// PR #42: the 30 head wearables (10 kinds x 3 colours) are gone. Their ids
+// 0..29 and the `wear_owned` bits only matter for loading an old save, which
+// maps each owned kind onto an everyday furniture piece (LegacyWearFurniture).
 constexpr int kWearKinds = 10;
-constexpr int kWearables = 30;  // 10 kinds x 3 colours
-inline constexpr const char* kWearKindNames[kWearKinds] = {
-    "Visor", "Cyber-Ears", "Halo", "Scarf", "Wings", "Holo-Badge", "Crown", "Headphones", "Mask", "Antenna",
-};
-inline constexpr const char* kWearColorNames[3] = {"Neon", "Chrome", "Gold"};
-inline constexpr uint32_t kWearColors[3] = {0xFF2E97, 0x00F0FF, 0xFFD23F};
-inline WearKind WearKindOf(int index) { return static_cast<WearKind>(index / 3); }
-inline uint32_t WearColorOf(int index) { return kWearColors[index % 3]; }
-inline uint16_t WearPrice(int index) { return static_cast<uint16_t>(60 + (index / 3) * 15 + (index % 3) * 10); }
+constexpr int kWearables = 30;  // legacy id range; furniture ids start here
 
 // ---------------------------------------------------------------- rooms
 constexpr int kBackgrounds = 10;
@@ -492,7 +475,7 @@ inline uint16_t BackgroundPrice(int index) { return index == 0 ? 0 : static_cast
 
 // ---------------------------------------------------------------- PR #37 catalog
 // More meals and snacks, supplements, accessories and festival rooms. The
-// original 10 + 10 foods, 30 wearables and 10 rooms keep their indices (save
+// original 10 + 10 foods and 10 rooms keep their indices (save
 // layout, SD art file numbers); the new ones are appended after them and
 // reuse an existing food icon each.
 constexpr int kExtraMeals = 8;
@@ -560,41 +543,58 @@ inline uint16_t RoomPrice(int i) { return i >= kBackgrounds ? 150 : BackgroundPr
 // festival 1..6 (season::Festival) <-> room id
 inline int FestivalRoom(int festival) { return festival >= 1 && festival <= kFestivalRooms ? kBackgrounds + festival - 1 : -1; }
 
-// Accessories: wearable ids kWearables..kAccItems-1 (one worn at a time,
-// shared with the 30 original wearables in wear_equipped). Drawn on the pet's
-// measured head top, so they fit SD frame sets too.
-enum class AccKind : uint8_t {
-    kSantaHat, kPartyHat, kLanternPin, kSongkok, kWitchHat, kMarigold, kSunglasses, kMiniCrown, kBow,
+// House furniture (PR #42; replaces the PR #37 head accessories). One piece
+// stands in the room at a time, behind the pet. Storage reuses the accessory
+// slots so a v8 save keeps its size: piece k is bit k of `acc_owned`, and the
+// placed piece is `wear_equipped` = kWearables + k (-1 none). Pieces 0..8 are
+// the old accessory slots (a bought Santa Hat is now the Mini Fireplace, ...),
+// 9..11 are new. Seasonal pieces 0..5 follow season::Festival 1..6.
+enum class FurnKind : uint8_t {
+    kFireplace, kBalloonStand, kLanternStand, kPelitaStand, kPumpkinLamp, kDiyaRack,
+    kArcade, kPlant, kBeanbag, kRetroTv, kFloorLamp, kBookshelf,
 };
-constexpr int kAccessories = 9;
-constexpr int kAccItems = kWearables + kAccessories;  // ACC ids 0..kAccItems-1
-static_assert(kAccItems < 127, "wear_equipped is an int8_t");
-struct AccInfo {
+constexpr int kFurniture = 12;
+constexpr int kSeasonalFurniture = 6;
+constexpr int kFurnIdEnd = kWearables + kFurniture;  // wear_equipped range end
+static_assert(kFurnIdEnd < 127, "wear_equipped is an int8_t");
+static_assert(kFurniture <= 16, "acc_owned is a uint16_t");
+struct FurnInfo {
     const char* name;
     uint16_t price;
-    uint32_t color;
+    uint32_t color;    // main colour (tile hint)
     uint8_t festival;  // 0 everyday, else the season::Festival it is featured for
 };
-inline constexpr AccInfo kAccTable[kAccessories] = {
-    {"Santa Hat", 90, 0xE8283C, 1},
-    {"Party Hat", 70, 0xFF2E97, 2},
-    {"Lantern Pin", 70, 0xE8283C, 3},
-    {"Songkok", 80, 0x1A1A2A, 4},
-    {"Witch Hat", 80, 0x6A2AB0, 5},
-    {"Marigold Garland", 75, 0xFF9A1C, 6},
-    {"Sunglasses", 65, 0x101018, 0},
-    {"Mini Crown", 110, 0xFFD23F, 0},
-    {"Bow", 55, 0xFF5AA8, 0},
+inline constexpr FurnInfo kFurnTable[kFurniture] = {
+    {"Mini Fireplace", 90, 0xE8283C, 1},
+    {"Party Balloon Stand", 70, 0xFF2E97, 2},
+    {"Lantern Stand", 75, 0xE8283C, 3},
+    {"Pelita Lamp Stand", 75, 0xFFB000, 4},
+    {"Pumpkin Lamp", 70, 0xFF8A1C, 5},
+    {"Diya Lamp Rack", 75, 0xFF9A1C, 6},
+    {"Mini Arcade", 120, 0x00F0FF, 0},
+    {"Potted Plant", 45, 0x39FF88, 0},
+    {"Beanbag Cushion", 60, 0xC040FF, 0},
+    {"Retro TV", 95, 0xFFD23F, 0},
+    {"Floor Lamp", 55, 0xFFF0C0, 0},
+    {"Bookshelf", 85, 0x8A5A2A, 0},
 };
-inline bool IsAccessory(int item) { return item >= kWearables && item < kAccItems; }
-inline uint16_t AccItemPrice(int item) { return IsAccessory(item) ? kAccTable[item - kWearables].price : WearPrice(item); }
-inline uint32_t AccItemColor(int item) { return IsAccessory(item) ? kAccTable[item - kWearables].color : WearColorOf(item); }
-inline int FestivalAccessory(int festival) {
-    for (int k = 0; k < kAccessories; k++) {
-        if (kAccTable[k].festival == festival && festival != 0) return kWearables + k;
+inline bool IsFurniturePiece(int piece) { return piece >= 0 && piece < kFurniture; }
+inline const char* FurnName(int piece) { return IsFurniturePiece(piece) ? kFurnTable[piece].name : "?"; }
+inline uint16_t FurnPrice(int piece) { return IsFurniturePiece(piece) ? kFurnTable[piece].price : 0; }
+// festival 1..6 -> its seasonal piece, else -1
+inline int FestivalFurniture(int festival) {
+    for (int k = 0; k < kFurniture; k++) {
+        if (kFurnTable[k].festival == festival && festival != 0) return k;
     }
     return -1;
 }
+// Old save: legacy wearable id 0..29 -> the everyday piece its kind becomes.
+inline int LegacyWearFurniture(int wear) {
+    return wear >= 0 && wear < kWearables ? kSeasonalFurniture + (wear / 3) % (kFurniture - kSeasonalFurniture) : -1;
+}
+// Stored `wear_equipped` <-> piece.
+inline int FurnFromStored(int stored) { return stored >= kWearables && stored < kFurnIdEnd ? stored - kWearables : -1; }
+inline int8_t FurnToStored(int piece) { return static_cast<int8_t>(IsFurniturePiece(piece) ? kWearables + piece : -1); }
 
 // ---------------------------------------------------------------- exploration
 constexpr int kDestinations = 5;

@@ -69,8 +69,8 @@ PR41_TEST = textwrap.dedent(
 
     static std::set<int> Owned(const Engine& e) {
         std::set<int> out;
-        for (int k = 0; k < kAccessories; k++) {
-            if (e.owns_wear(kWearables + k)) out.insert(kWearables + k);
+        for (int k = 0; k < kFurniture; k++) {
+            if (e.owns_furniture(k)) out.insert(k);
         }
         return out;
     }
@@ -257,19 +257,19 @@ PR41_TEST = textwrap.dedent(
                 acc = true;
                 assert(owned1.size() == owned0.size() + 1);
                 for (int item : owned1) {
-                    if (!owned0.count(item)) assert(kAccTable[item - kWearables].festival == 0);
+                    if (!owned0.count(item)) assert(kFurnTable[item].festival == 0);
                 }
             }
             assert(changed == 1);
         }
         assert(saw[0] && saw[1] && saw[2] && saw[3]);
-        assert(meal2 && snack2 && supp && acc);  // PR #37 meals / snacks, supplements, accessories
+        assert(meal2 && snack2 && supp && acc);  // PR #37 meals / snacks, supplements, PR #42 furniture
 
-        // Owned accessories never drop again: with every everyday one owned, none comes.
+        // Owned furniture never drops again: with every piece owned, none comes.
         for (int i = 0; i < 400; i++) {
             Engine e = PetAt(Stage::kAdult);
             PetState s = e.state();
-            s.acc_owned = static_cast<uint16_t>((1u << kAccessories) - 1);
+            s.acc_owned = static_cast<uint16_t>((1u << kFurniture) - 1);
             s.rng = 0xBEEF00u + static_cast<uint32_t>(i) * 977u;
             s.pending_foe = 0;  // no wild draw
             e = Reload(s);
@@ -279,21 +279,21 @@ PR41_TEST = textwrap.dedent(
             e.ClaimOuting();
             assert(e.state().acc_owned == s.acc_owned);
         }
-        // Festival day: today's festival accessory may drop, other seasonal ones never.
+        // Festival day: today's festival piece may drop, other seasonal ones never.
         bool santa = false;
         for (int i = 0; i < 3000 && !santa; i++) {
             Engine e = PetAt(Stage::kAdult);
             PetState s = e.state();
             s.rng = 0xA5A5u + static_cast<uint32_t>(i) * 7919u;
             s.pending_foe = 0;
-            s.acc_owned = static_cast<uint16_t>(0x7u << 6);  // the 3 everyday ones
+            s.acc_owned = static_cast<uint16_t>(0x3Fu << 6);  // the 6 everyday pieces
             e = Reload(s);
             e.SetToday(20261225);  // Christmas
             assert(e.Explore(0).ok);
             for (int k = 0; k < outing::kOutingMinutes; k++) e.TickMinute();
             e.ClaimOuting();
             const uint16_t added = static_cast<uint16_t>(e.state().acc_owned & ~s.acc_owned);
-            assert(added == 0 || added == 1u);  // bit 0 = Santa Hat only
+            assert(added == 0 || added == 1u);  // bit 0 = the Mini Fireplace only
             santa = added == 1u;
         }
         assert(santa);

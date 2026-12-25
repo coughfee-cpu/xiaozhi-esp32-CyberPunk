@@ -180,7 +180,7 @@ ES7210 reference channel. The Cyberdeck differences are:
 
 ## Virtual pet (`[ TAMA ]`)
 
-- **Layout:** a 400 × 116 habitat (room, roaming pet with its wearable, poop,
+- **Layout:** a 400 × 116 habitat (room, placed furniture, roaming pet, poop,
   sick / heart icons, a blinking `!` alert, credits), a 9-button icon bar
   `STAT FEED WC ! EXPL ITEM LOVE CARE VS` (42 × 44 touch targets) and a 232 px
   panel for the selected screen. The habitat animates at 8 FPS (25 FPS during
@@ -358,19 +358,20 @@ ES7210 reference channel. The Cyberdeck differences are:
     light button on the habitat (blinking green when it's back). CANCEL brings
     it home early (hunger refunded, no find). CLAIM shows the find: a heart from
     one of the place's NPCs, 5-40 CR (`explore` coins, 80 CR a day), a meal /
-    snack / supplement for FEED, an accessory you don't own yet for HOME > ACC,
+    snack / supplement for FEED, a furniture piece you don't own yet for HOME > FURN,
     or a wild foe that followed it home (fight it from SPAR's `WILD` slot, with
     the normal battle costs). Sick, starving or sleeping pets can't leave; a
     trip survives a reboot.
   - **SHOP (ITEM icon):** five pixel-icon tabs, BG (framed picture) / FOOD
-    (rice bowl) / SNACK (cupcake) / SUPP (bottle) / ACC (crown); your wallet is
-    in the title. Only things for sale are shown: tiles with their own art
-    (room thumbnails, the wearable on a ghost head, food icons) and a price; a
+    (rice bowl) / SNACK (cupcake) / SUPP (bottle) / FURN (armchair); your wallet
+    is in the title. Only things for sale are shown: tiles with their own art
+    (room thumbnails, furniture, food icons) and a price; a
     magenta dot marks SEASON. Tap a tile to select it, then press BUY under the
     grid (a tile tap never buys). At most 5 items per tab, a new pick every day
     (seeded by the date, or the pet's age without a clock). During a festival
-    its room and accessory are featured with a SEASON badge (the Santa Hat Dec
-    15-31). Rooms and accessories you own never show up here: buying one frees
+    its room and furniture piece are featured with a SEASON badge (Christmas
+    Dec 15-31: the Mini Fireplace). Rooms and furniture you own never show up
+    here: buying one frees
     its slot for another, and a tab where you own everything says so. Food,
     snacks and supplements (Vitamin Drop, Stamina Tea +2 DP, Electrolyte Drink,
     Strength Tonic, Protein Bite, Herbal Balm cures) can always be restocked.
@@ -386,16 +387,21 @@ ES7210 reference channel. The Cyberdeck differences are:
     on every date change.
   - **LOVE:** hearts (0-5) for the 10 explore NPCs plus 2 hidden visitors:
     Glitch-Phantom (lift or shake the deck between 22:00 and 04:00, once a night)
-    and Solar-Kitsune (3,000+ steps in a day). At 5/5 a Stage IV+ pet can **MATE**: the
-    next generation (GEN + 1) starts as a new egg choice and inherits the
-    partner's accent colour.
+    and Solar-Kitsune (3,000+ steps in a day). Each row shows the full name and
+    five heart pips (hidden visitors in yellow; unmet ones as `???` with a
+    short hint). Tap a friend to select them: the bar at the bottom says
+    `MATE <name>`. At 5/5 a Stage IV+ pet can **MATE** (not while asleep, sick
+    or injured, out exploring or with an unclaimed EXPLORE find): the egg
+    picker opens right away, the next generation (GEN + 1) inherits the
+    partner's accent colour, and the furniture stays in the room.
   - **VS:** four entries: TRAIN, SPAR, ADVENTURE and COLOSSEUM (below), plus
     the battle record and the Field Guide. All four open at Stage II (Baby II);
     an Egg / Stage I pet sees `AT STAGE II` on each row and a tap says so.
   - **HOME (house icon):** three tabs. BG (picture): AUTO (the festival room
     in season, else your room; a SEASON dot on festival days) plus every room
-    you own; SET puts one up. ACC (crown): NONE plus every wearable and
-    accessory you own; EQUIP / TAKE OFF. A yellow border marks what is in use.
+    you own; SET puts one up. FURN (armchair): NONE plus every furniture piece
+    you own; PLACE / REMOVE (one piece at a time). A yellow border marks what
+    is in use.
     ANYA CARE (house): ANYA DAY CARE on / off. Anya feeds, plays, cleans and
     cures for free on every tick, offline too, and turns the lights off at
     bedtime, so no care mistakes happen. LIGHTS ON / OFF is here too.
@@ -504,7 +510,7 @@ ES7210 reference channel. The Cyberdeck differences are:
   caps, today's total and the lifetime total.
 - **Body language:** a refused action (asleep, too full, no money...) makes
   the pet shake its head left-right 4 times (1.6 s; SD `refuse` pose if the
-  frame set has one, else its idle frame flipped; the accessory follows).
+  frame set has one, else its idle frame flipped).
   Every other walk ends at a habitat wall (alternating left / right); there
   it faces the wall and does its attack pose twice (SD `attack` frame, else a
   4 px lunge), once per arrival, then walks back. Both are
@@ -515,16 +521,17 @@ ES7210 reference channel. The Cyberdeck differences are:
   cups, trophies and Field Guide, v5 DP, adventure areas and trophy ids,
   v6 the grouped shop, v7 the coin counters (an old save keeps everything
   and starts with today's counters at 0), v8 the EXPLORE trip and its coin
-  counter (a v7 save loads with every field kept and no trip running);
+  counter (a v7 save loads with every field kept and no trip running; PR #42
+  keeps v8 and turns owned / worn wearables and accessories into furniture);
   v1-v4 saves, in NVS or the microSD mirror, are migrated with everything
   kept: a v4 pet keeps its stage and record, gets full DP, and cups it already
   won count as trophy ids). Actions and events are saved within a
   second; time-only changes every 5 min (lost minutes are replayed from the
   saved time anyway), and at once on PWR power-off or a reboot.
 - **Art on the microSD card (optional):** the firmware draws every sprite,
-  wearable and room procedurally. `python3 tools/tama_assets.py --out <card>`
+  room and furniture piece procedurally. `python3 tools/tama_assets.py --out <card>`
   writes richer versions to `/sdcard/tama/` (`pet/pet_<egg>_<nn>.bin` 64 × 32
-  two-frame sheets, `wear/wear_01..30.bin` 32 × 32, `bg/bg_01..10.bin`
+  two-frame sheets, `bg/bg_01..10.bin`
   400 × 116), loaded into PSRAM when needed. `--from-png art.png --to file.bin`
   converts your own art (alpha = transparent). Food icons:
   `food/meal_01..10.bin` and `food/snack_01..10.bin`, 20 × 20. The generated
@@ -575,7 +582,7 @@ ES7210 reference channel. The Cyberdeck differences are:
   shot; `--show-grid` prints what it found.
 - **Voice / MCP:**
   - `self.tama.get_status`: species, stage, generation, hunger, happiness, poop,
-    sickness, credits, care mistakes, alert and reasons, day care, wearable, room,
+    sickness, credits, care mistakes, alert and reasons, day care, `furniture` / `furniture_id` (also as `accessory`), room,
     favourite meal and snack, `sleep` (`awake` / `sleeping` / `napping`),
     `lights_on`, `bedtime` (e.g. `22:00-08:00`) and, after a long time off,
     `offline_catch_up` (minutes, slept minutes, decay-paused minutes, care
@@ -589,7 +596,7 @@ ES7210 reference channel. The Cyberdeck differences are:
     `trophies` (per cup), `trophy_ids`, `field_guide` (seen / beaten / total), a waiting
     `wild_foe_waiting`, `evolution` (minutes, care mistakes, overfeeds, sleep
     disturbances and steps in this stage, minutes to the next stage and what it
-    is `waiting_for`), `inventory` (meals, snacks, wearables and rooms
+    is `waiting_for`), `inventory` (meals, snacks, furniture and rooms
     owned) and `relationships` (hearts with everyone met, `can_mate`).
   - `self.tama.care` (`action`, optional `item`): `feed_food`, `feed_snack`
     (`item` names a meal or snack, e.g. `Synth-Noodles`, `Neon-Boba`; else a
@@ -603,8 +610,8 @@ ES7210 reference channel. The Cyberdeck differences are:
     picks the egg for a new game or after mating. `restart = true` replaces a
     living pet with a new generation-1 egg (credits, items and hearts reset).
   - `self.tama.shop_equip` (`action` = `list` / `buy` / `equip` / `unequip`,
-    `category` = `food` / `snack` / `wear` / `room` or empty, `item` = a name
-    such as "gold crown" or a 1-based number). Equipping something not owned
+    `category` = `food` / `snack` / `furn` (old `wear` / `acc` still work) /
+    `room` or empty, `item` = a name such as "retro tv" or a 1-based number). Equipping something not owned
     buys it first when affordable. Names are matched loosely by `tama_voice.*`
     (host-tested).
   - `self.tama.train` (`fight`, default true): one training session (counts

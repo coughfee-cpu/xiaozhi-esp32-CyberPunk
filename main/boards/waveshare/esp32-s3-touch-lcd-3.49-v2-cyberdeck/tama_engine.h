@@ -103,8 +103,8 @@ struct PetStateT {
     uint16_t play_cd;
     uint8_t food_inv[kFoodSlots];
     uint8_t snack_inv[kSnackSlots];
-    uint32_t wear_owned;   // bit per wearable
-    int8_t wear_equipped;  // -1: none
+    uint32_t wear_owned;   // legacy wearables: mapped to furniture and cleared on Load (PR #42)
+    int8_t wear_equipped;  // placed furniture: kWearables + piece (PR #42), -1: none
     uint8_t bg_equipped;
     uint16_t bg_owned;     // bit per background (bit 0 always set)
     uint8_t hearts[kNpcs];
@@ -184,12 +184,12 @@ struct PetStateV5 : PetStateV4 {
 };
 
 // v6 (PR #37): grouped shop. Same rule: Load copies an older blob, then
-// InitV6() sets these. wear_equipped may now also hold an accessory id
-// (kWearables..kAccItems-1), bg_equipped a festival room (..kRooms-1).
+// InitV6() sets these. wear_equipped holds kWearables + furniture piece
+// (PR #42; the PR #37 accessory slots), bg_equipped a festival room (..kRooms-1).
 struct PetStateV6 : PetStateV5 {
     uint8_t bg_auto;                   // 1: AUTO (festival room in season, else bg_equipped)
     uint8_t reserved8;
-    uint16_t acc_owned;                // bit per accessory (item - kWearables)
+    uint16_t acc_owned;                // bit per furniture piece (PR #42; was accessories)
     uint8_t meal_inv2[kExtraMeals];    // meals kFoods..kMeals-1
     uint8_t snack_inv2[kExtraSnacks];  // snacks kSnacks..kAllSnacks-1
     uint8_t supp_inv[kSupps];
@@ -319,11 +319,11 @@ public:
     outing::State outing() const { return static_cast<outing::State>(s_.outing); }
     Result BuyFood(int food);
     Result BuySnack(int snack);
-    // PR #37 ids: meals 0..kMeals-1, snacks 0..kAllSnacks-1, wear / ACC
-    // 0..kAccItems-1 (accessories from kWearables), rooms 0..kRooms-1.
-    Result BuyWear(int index);
+    // PR #37 ids: meals 0..kMeals-1, snacks 0..kAllSnacks-1, rooms 0..kRooms-1;
+    // PR #42 furniture pieces 0..kFurniture-1 (one placed at a time).
+    Result BuyFurniture(int piece);    // buys and places it (owned: places it)
     Result BuyBackground(int index);
-    Result EquipWear(int index);  // -1: take off
+    Result PlaceFurniture(int piece);  // -1 or the placed piece again: empty room
     Result EquipBackground(int index);  // a manual room: turns AUTO off
     Result SetRoomAuto(bool on);        // AUTO: the festival room in season, else bg_equipped
     Result BuySupp(int supp);
@@ -335,7 +335,7 @@ public:
     int supp_count(int supp) const { return supp >= 0 && supp < kSupps ? s_.supp_inv[supp] : 0; }
     // Today's SHOP shelf (tama_shop.h) for local date `yyyymmdd` (0: clock
     // unknown, the pet's age seeds it) and whether an id is on it.
-    shop::Owned owned() const { return {s_.bg_owned, s_.wear_owned, s_.acc_owned}; }
+    shop::Owned owned() const { return {s_.bg_owned, s_.acc_owned}; }
     // Consumable counts for FEED (PR #40).
     shop::Stock stock() const {
         shop::Stock st;
@@ -354,6 +354,8 @@ public:
         }
         return false;
     }
+    // MATE (LOVE): adult, 5/5 hearts, awake, healthy and home (no EXPLORE
+    // trip away or waiting to be claimed). Keeps the placed furniture.
     Result Mate(int npc);
     Result SetDaycare(bool on);
     Result SetLights(bool off);
@@ -443,11 +445,8 @@ public:
         return s_.sleep == static_cast<uint8_t>(Sleep::kNap) ||
                (s_.sleep == static_cast<uint8_t>(Sleep::kNight) && s_.lights_off);
     }
-    bool owns_wear(int i) const {
-        return i >= 0 && i < kWearables ? (s_.wear_owned >> i) & 1u
-               : IsAccessory(i)         ? (s_.acc_owned >> (i - kWearables)) & 1u
-                                        : false;
-    }
+    bool owns_furniture(int piece) const { return IsFurniturePiece(piece) && ((s_.acc_owned >> piece) & 1u); }
+    int placed_furniture() const { return FurnFromStored(s_.wear_equipped); }  // -1: none
     bool owns_bg(int i) const { return i >= 0 && i < kRooms && ((s_.bg_owned >> i) & 1u); }
     bool met(int npc) const { return (s_.npc_met >> npc) & 1u; }
     bool can_mate(int npc) const;
@@ -465,6 +464,7 @@ private:
     static void InitV6(PetState& s);
     static void InitV7(PetState& s);
     static void InitV8(PetState& s);
+    static void MigrateFurniture(PetState& s);
     uint16_t* EarnSlot(int source);  // today's counter for a source (v7 array or v8 field)
     void OutingArrive();             // away -> back (time or steps reached)
     Result OutingItem(const char* place);

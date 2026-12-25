@@ -268,7 +268,7 @@ EARN_TEST = textwrap.dedent(
     static void SaveTests() {
         static_assert(kSaveVersion >= 7 && sizeof(PetStateV7) > sizeof(PetStateV6), "save v7");
         Engine p = Pet();
-        assert(p.BuyWear(kWearables + 1).ok && p.BuySupp(1).ok && p.BuyFood(kFoods + 2).ok && p.BuySnack(kSnacks + 1).ok);
+        assert(p.BuyFurniture(1).ok && p.BuySupp(1).ok && p.BuyFood(kFoods + 2).ok && p.BuySnack(kSnacks + 1).ok);
         PetState s = p.state();
         s.dp = 4;
         s.trophy_bits = 0x12;
@@ -296,7 +296,7 @@ EARN_TEST = textwrap.dedent(
             assert(n.version == kSaveVersion && n.egg == s.egg && n.local == s.local && n.credits == 4321);
             assert(n.dp == 4 && n.trophy_bits == 0x12 && n.areas_cleared == 0x1F);
             assert(n.bg_owned == 0x5 && n.bg_equipped == 2 && n.bg_auto == 0);
-            assert(n.wear_equipped == kWearables + 1 && m.owns_wear(kWearables + 1));
+            assert(n.wear_equipped == kWearables + 1 && m.owns_furniture(1) && m.placed_furniture() == 1);
             assert(m.supp_count(1) == 1 && m.meal_count(kFoods + 2) == 1 && m.snack_count(kSnacks + 1) == 1);
             assert(n.earn_total == 0 && n.earn_day == 0 && m.earned_today_total() == 0);
             assert(n.step_ms_paid == 1234 / 500);  // today's milestones aren't paid twice after the update
@@ -322,8 +322,7 @@ EARN_TEST = textwrap.dedent(
                 const ItemIcon ic = ItemIconOf(c, id);
                 switch (ic.kind) {
                     case IconKind::kFood: assert(ic.index >= 0 && ic.index < kFoodIcons); break;
-                    case IconKind::kWear: assert(c == Category::kAcc && ic.index == id && id < kWearables); break;
-                    case IconKind::kAcc: assert(c == Category::kAcc && ic.index == id - kWearables && ic.index < kAccessories); break;
+                    case IconKind::kFurn: assert(c == Category::kFurn && ic.index == id && id < kFurniture); break;
                     case IconKind::kRoom: assert(c == Category::kBg && ic.index == id && id < kRooms); break;
                     case IconKind::kNone: assert(false); break;
                 }
@@ -335,7 +334,7 @@ EARN_TEST = textwrap.dedent(
         assert(ItemIconOf(Category::kSupp, 5).index == kSuppTable[5].icon);
         assert(std::strcmp(ActionVerb(Category::kFood, true), "BUY") == 0);
         assert(std::strcmp(ActionVerb(Category::kSupp, false), "USE") == 0);
-        assert(std::strcmp(ActionVerb(Category::kAcc, false), "EQUIP") == 0);
+        assert(std::strcmp(ActionVerb(Category::kFurn, false), "PLACE") == 0);
         assert(std::strcmp(ActionVerb(Category::kBg, false), "SET") == 0);
         // Shelves: at most 5, every item has art, SEASON item first, owned flags.
         Owned owned;
@@ -354,15 +353,15 @@ EARN_TEST = textwrap.dedent(
                 if (sh.featured >= 0) assert(sh.item[0] == sh.featured);
             }
         }
-        const Shelf xmas = ShelfFor(Category::kAcc, SeedDay(20261220, 0), season::FestivalOn(20261220), owned);
-        assert(xmas.featured == kWearables && xmas.item[0] == kWearables);  // Santa Hat
-        owned.acc = 1;
-        const Shelf xmas2 = ShelfFor(Category::kAcc, SeedDay(20261220, 0), season::FestivalOn(20261220), owned);
-        assert(xmas2.featured == -1 && OwnsAcc(owned, kWearables));  // PR #40: bought, so off the shelf
-        for (int i = 0; i < xmas2.count; i++) assert(xmas2.item[i] != kWearables);
+        const Shelf xmas = ShelfFor(Category::kFurn, SeedDay(20261220, 0), season::FestivalOn(20261220), owned);
+        assert(xmas.featured == 0 && xmas.item[0] == 0);  // Mini Fireplace (PR #42)
+        owned.furn = 1;
+        const Shelf xmas2 = ShelfFor(Category::kFurn, SeedDay(20261220, 0), season::FestivalOn(20261220), owned);
+        assert(xmas2.featured == -1 && OwnsFurn(owned, 0));  // PR #40: bought, so off the shelf
+        for (int i = 0; i < xmas2.count; i++) assert(xmas2.item[i] != 0);
         // Tab icons exist and differ from each other.
         const ui_icons::Icon tabs[] = {ui_icons::kShopBg, ui_icons::kShopFood, ui_icons::kShopSnack,
-                                       ui_icons::kShopSupp, ui_icons::kShopAcc, ui_icons::kShopCart,
+                                       ui_icons::kShopSupp, ui_icons::kShopFurn, ui_icons::kShopCart,
                                        ui_icons::kShopOwned};
         for (ui_icons::Icon t : tabs) {
             int ink = 0;

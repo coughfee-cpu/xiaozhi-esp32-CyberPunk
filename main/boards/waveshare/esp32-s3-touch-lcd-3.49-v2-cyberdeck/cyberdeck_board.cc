@@ -849,7 +849,7 @@ private:
             "whether it needs care (alert + reasons), ANYA DAY CARE, its sleep state (awake / "
             "sleeping / napping, lights_on, bedtime window), offline_catch_up (what happened while "
             "the deck was off), evolution (minutes in this stage, care mistakes, steps, minutes to "
-            "the next stage), inventory (meals, snacks, wearables, rooms owned) and relationships "
+            "the next stage), inventory (meals, snacks, supplements, furniture, rooms owned), the placed furniture and relationships "
             "(hearts with each character met, can_mate). Use it to tell the user how their pet is "
             "doing.",
             PropertyList(), [](const PropertyList&) -> ReturnValue {
@@ -918,12 +918,13 @@ private:
             "self.tama.shop_equip",
             "The [ TAMA ] shop (5 groups, at most 5 items each per day, rotating daily; a festival "
             "item is featured in season) and bag. action: list (today's shelves, prices, what is "
-            "owned), buy (from today's shelf only), equip (wear an owned accessory, move to an owned "
-            "room, eat a food, use a supplement) or unequip (take the accessory off). category: room "
-            "(item \"auto\" = seasonal festival room), food, snack, supp (supplements: Vitamin Drop, "
-            "Stamina Tea, Electrolyte Drink, Strength Tonic, Protein Bite, Herbal Balm) or acc "
-            "(wearables such as \"gold crown\" and accessories such as Santa Hat, Party Hat, Witch "
-            "Hat, Sunglasses, Bow); may be empty when the item name says it. item: the name.",
+            "owned), buy (from today's shelf only), equip (place an owned furniture piece, move to an "
+            "owned room, eat a food, use a supplement) or unequip (clear the furniture from the room). "
+            "category: room (item \"auto\" = seasonal festival room), food, snack, supp (supplements: "
+            "Vitamin Drop, Stamina Tea, Electrolyte Drink, Strength Tonic, Protein Bite, Herbal Balm) or "
+            "furn (house furniture, one placed in the room: Mini Arcade, Potted Plant, Beanbag "
+            "Cushion, Retro TV, Floor Lamp, Bookshelf, and festival pieces such as the Mini "
+            "Fireplace); may be empty when the item name says it. item: the name.",
             PropertyList({Property("action", kPropertyTypeString), Property("category", kPropertyTypeString, ""),
                           Property("item", kPropertyTypeString, "")}),
             [](const PropertyList& properties) -> ReturnValue {

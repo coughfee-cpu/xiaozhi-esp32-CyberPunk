@@ -225,8 +225,11 @@ void TamaGame::LogSeasonLocked(int32_t today) const {
     tama::season::FormatDate(today, date, sizeof(date));
     const tama::season::Festival fest = tama::season::FestivalOn(today);
     const tama::PetState& s = engine_.state();
-    ESP_LOGI(TAG, "Clock: date %s (%s), festival %s, room %s (%s)", date, today != 0 ? "synced" : "NOT set",
-             tama::season::FestivalName(fest), tama::RoomName(engine_.ShownRoom(today)), s.bg_auto ? "AUTO" : "manual");
+    const int piece = engine_.placed_furniture();
+    ESP_LOGI(TAG, "Clock: date %s (%s), festival %s, room %s (%s), furniture %s (%d)", date,
+             today != 0 ? "synced" : "NOT set", tama::season::FestivalName(fest),
+             tama::RoomName(engine_.ShownRoom(today)), s.bg_auto ? "AUTO" : "manual",
+             piece >= 0 ? tama::FurnName(piece) : "none", piece);
 }
 
 void TamaGame::Tick(uint32_t daily_steps, int32_t today) {
@@ -587,7 +590,7 @@ tama::Result TamaGame::ShopEquip(const std::string& action, const std::string& c
         return FailMsg("action: buy, equip, unequip or list");
     }
     if (unequip) {
-        return Do([](Engine& e) { return e.EquipWear(-1); });
+        return Do([](Engine& e) { return e.PlaceFurniture(-1); });
     }
     std::string name = item;
     if (name.empty() && index > 0) {
@@ -600,7 +603,7 @@ tama::Result TamaGame::ShopEquip(const std::string& action, const std::string& c
     const int32_t today = Today();
     using tama::shop::Category;
     // Buying goes through today's shelf (max 5 per category, rotates daily);
-    // owned rooms / wearables can always be equipped.
+    // owned rooms / furniture can always be placed.
     auto shelf_fail = [](Category c) {
         tama::Result r;
         snprintf(r.msg, sizeof(r.msg), "Not on today's %s shelf (it rotates daily)", tama::shop::CategoryName(c));
@@ -626,41 +629,26 @@ tama::Result TamaGame::ShopEquip(const std::string& action, const std::string& c
             });
         }
     }
-    // Accessories + wearables (one worn at a time)
-    if (any || cat == "wear" || cat == "wearable" || cat == "wearables" || cat == "accessory" || cat == "acc" ||
-        cat == "accessories") {
-        int acc = tama_voice::MatchAccessory(name);
-        int kind = -1, color = -1;
-        if (acc >= 0 || tama_voice::MatchWear(name, kind, color)) {
-            return Do([acc, kind, color, buy, today, shelf_fail](Engine& e) {
-                int w = acc;
-                if (w < 0) {
-                    int c = color;
-                    if (c < 0) {  // colour not said: one you own, else one on today's shelf, else Neon
-                        c = 0;
-                        for (int k = 2; k >= 0; k--) {
-                            if (e.OnShelf(Category::kAcc, kind * 3 + k, today)) c = k;
-                        }
-                        for (int k = 2; k >= 0; k--) {
-                            if (e.owns_wear(kind * 3 + k)) c = k;
-                        }
+    // House furniture (PR #42; one placed at a time). "wear" / "acc" are
+    // kept as old aliases: the head accessories became furniture.
+    if (any || cat == "furn" || cat == "furniture" || cat == "decor" || cat == "wear" || cat == "wearable" ||
+        cat == "wearables" || cat == "accessory" || cat == "acc" || cat == "accessories") {
+        const int piece = any && tama_voice::Key(name).size() < 3 ? -1 : tama_voice::MatchFurniture(name);  // a bare number needs category furn
+        if (piece >= 0) {
+            return Do([piece, today, shelf_fail](Engine& e) {
+                if (!e.owns_furniture(piece)) {
+                    if (!e.OnShelf(Category::kFurn, piece, today)) {
+                        return shelf_fail(Category::kFurn);
                     }
-                    w = kind * 3 + c;
+                    return e.BuyFurniture(piece);  // buys + places it
                 }
-                if (!e.owns_wear(w)) {
-                    if (!e.OnShelf(Category::kAcc, w, today)) {
-                        return shelf_fail(Category::kAcc);
-                    }
-                    return e.BuyWear(w);  // buys + wears it
-                }
-                if (e.state().wear_equipped == w) {
+                if (e.placed_furniture() == piece) {
                     tama::Result r;
                     r.ok = true;
-                    snprintf(r.msg, sizeof(r.msg), "Already wearing it");
+                    snprintf(r.msg, sizeof(r.msg), "%s is already in the room", tama::FurnName(piece));
                     return r;
                 }
-                (void)buy;
-                return e.EquipWear(w);
+                return e.PlaceFurniture(piece);
             });
         }
     }
@@ -713,7 +701,7 @@ cJSON* TamaGame::ShopJson(const std::string& category) const {
     cJSON_AddNumberToObject(root, "credits", s.credits);
     cJSON_AddStringToObject(root, "festival", tama::season::FestivalName(tama::season::FestivalOn(today)));
     cJSON_AddStringToObject(root, "note", "buy only from today's shelf (max 5 per category, rotates daily); owned "
-                                          "rooms / wearables can always be equipped");
+                                          "rooms / furniture can always be placed");
     // One shelf: today's items with prices, the seasonal one flagged.
     auto shelf = [&](const char* key, Category c) {
         const tama::shop::Shelf sh = e.ShelfOf(c, today);
@@ -728,13 +716,13 @@ cJSON* TamaGame::ShopJson(const std::string& category) const {
                 case Category::kFood: snprintf(name, sizeof(name), "%s", tama::MealInfo(id).name); price = tama::MealInfo(id).price; break;
                 case Category::kSnack: snprintf(name, sizeof(name), "%s", tama::SnackInfo(id).name); price = tama::SnackInfo(id).price; break;
                 case Category::kSupp: snprintf(name, sizeof(name), "%s", tama::kSuppTable[id].name); price = tama::kSuppTable[id].price; break;
-                default: tama::shop::AccItemName(id, name, sizeof(name)); price = tama::AccItemPrice(id); break;
+                default: snprintf(name, sizeof(name), "%s", tama::FurnName(id)); price = tama::FurnPrice(id); break;
             }
             cJSON_AddStringToObject(o, "name", name);
             cJSON_AddNumberToObject(o, "price", price);
             if (c == Category::kSupp) cJSON_AddStringToObject(o, "effect", tama::kSuppTable[id].hint);
             if (id == sh.featured) cJSON_AddBoolToObject(o, "seasonal", true);
-            if ((c == Category::kBg && e.owns_bg(id)) || (c == Category::kAcc && e.owns_wear(id))) {
+            if ((c == Category::kBg && e.owns_bg(id)) || (c == Category::kFurn && e.owns_furniture(id))) {
                 cJSON_AddBoolToObject(o, "owned", true);
             }
             cJSON_AddItemToArray(arr, o);
@@ -744,21 +732,21 @@ cJSON* TamaGame::ShopJson(const std::string& category) const {
     if (any || cat.rfind("food", 0) == 0 || cat.rfind("meal", 0) == 0) shelf("meals_today", Category::kFood);
     if (any || cat.rfind("snack", 0) == 0) shelf("snacks_today", Category::kSnack);
     if (any || cat.rfind("supp", 0) == 0) shelf("supplements_today", Category::kSupp);
-    if (any || cat.rfind("wear", 0) == 0 || cat.rfind("acc", 0) == 0) shelf("accessories_today", Category::kAcc);
+    if (any || cat.rfind("furn", 0) == 0 || cat.rfind("wear", 0) == 0 || cat.rfind("acc", 0) == 0) {
+        shelf("furniture_today", Category::kFurn);
+    }
     // Owned: what can be equipped / is in the bag.
     std::string rooms = s.bg_auto ? "AUTO (on)" : "AUTO";
     for (int i = 0; i < tama::kRooms; i++) {
         if (e.owns_bg(i)) rooms += std::string(", ") + tama::RoomName(i) + (!s.bg_auto && s.bg_equipped == i ? " (on)" : "");
     }
-    std::string wear;
-    char name[40];
-    for (int i = 0; i < tama::kAccItems; i++) {
-        if (!e.owns_wear(i)) continue;
-        tama::shop::AccItemName(i, name, sizeof(name));
-        wear += std::string(wear.empty() ? "" : ", ") + name + (s.wear_equipped == i ? " (worn)" : "");
+    std::string furn;
+    for (int k = 0; k < tama::kFurniture; k++) {
+        if (!e.owns_furniture(k)) continue;
+        furn += std::string(furn.empty() ? "" : ", ") + tama::FurnName(k) + (e.placed_furniture() == k ? " (placed)" : "");
     }
     cJSON_AddStringToObject(root, "owned_rooms", rooms.c_str());
-    cJSON_AddStringToObject(root, "owned_accessories", wear.c_str());
+    cJSON_AddStringToObject(root, "owned_furniture", furn.c_str());
     return root;
 }
 
@@ -999,15 +987,15 @@ cJSON* TamaGame::StatusJson() const {
         }
     }
     {
-        // PR #37: accessory, room mode and today's festival.
+        // PR #42: the placed furniture (the PR #37 `accessory` key is kept
+        // for old prompts and now names the same piece), room mode, festival.
         const int32_t today = Today();
         const tama::season::Festival fest = tama::season::FestivalOn(today);
-        char acc[40] = "none";
-        if (s.wear_equipped >= 0) {
-            tama::shop::AccItemName(s.wear_equipped, acc, sizeof(acc));
-            cJSON_AddStringToObject(root, "wearing", acc);
-        }
-        cJSON_AddStringToObject(root, "accessory", acc);
+        const int piece = e.placed_furniture();
+        const char* furn = piece >= 0 ? tama::FurnName(piece) : "none";
+        cJSON_AddStringToObject(root, "furniture", furn);
+        cJSON_AddNumberToObject(root, "furniture_id", piece);
+        cJSON_AddStringToObject(root, "accessory", furn);
         cJSON_AddStringToObject(root, "room", tama::RoomName(e.ShownRoom(today)));
         cJSON_AddStringToObject(root, "room_mode", s.bg_auto ? "auto" : "manual");
         cJSON_AddStringToObject(root, "seasonal_theme", tama::season::FestivalId(fest));
@@ -1054,7 +1042,7 @@ cJSON* TamaGame::StatusJson() const {
     AddBattleJson(root, e);
     // Inventory (owned items only, to keep the reply short).
     cJSON* inv = cJSON_AddObjectToObject(root, "inventory");
-    std::string meals, snacks, wears, rooms;
+    std::string meals, snacks, furn, rooms;
     std::string supps;
     for (int i = 0; i < tama::kMeals; i++) {
         if (e.meal_count(i) > 0) meals += std::string(tama::MealInfo(i).name) + " x" + std::to_string(e.meal_count(i)) + ", ";
@@ -1065,22 +1053,20 @@ cJSON* TamaGame::StatusJson() const {
     for (int i = 0; i < tama::kSupps; i++) {
         if (s.supp_inv[i] > 0) supps += std::string(tama::kSuppTable[i].name) + " x" + std::to_string(s.supp_inv[i]) + ", ";
     }
-    for (int i = 0; i < tama::kAccItems; i++) {
-        if (!e.owns_wear(i)) continue;
-        char n[40];
-        tama::shop::AccItemName(i, n, sizeof(n));
-        wears += std::string(n) + ", ";
+    for (int k = 0; k < tama::kFurniture; k++) {
+        if (e.owns_furniture(k)) furn += std::string(tama::FurnName(k)) + ", ";
     }
     for (int i = 0; i < tama::kRooms; i++) {
         if (e.owns_bg(i)) rooms += std::string(tama::RoomName(i)) + ", ";
     }
-    for (std::string* str : {&meals, &snacks, &supps, &wears, &rooms}) {
+    for (std::string* str : {&meals, &snacks, &supps, &furn, &rooms}) {
         if (str->size() >= 2) str->resize(str->size() - 2);
     }
     cJSON_AddStringToObject(inv, "meals", meals.empty() ? "Cyber-Ration (free)" : meals.c_str());
     cJSON_AddStringToObject(inv, "snacks", snacks.c_str());
     cJSON_AddStringToObject(inv, "supplements", supps.c_str());
-    cJSON_AddStringToObject(inv, "wearables", wears.c_str());
+    cJSON_AddStringToObject(inv, "furniture", furn.c_str());
+    cJSON_AddStringToObject(inv, "wearables", "");  // PR #42: head wearables became furniture
     cJSON_AddStringToObject(inv, "rooms", rooms.c_str());
     // Relationships: everyone met so far (hidden characters once unlocked).
     cJSON* rel = cJSON_AddArrayToObject(root, "relationships");

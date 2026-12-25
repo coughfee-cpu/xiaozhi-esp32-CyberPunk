@@ -130,13 +130,13 @@ POLISH_TEST = textwrap.dedent(
         assert(season::FestivalOn(20260905) == Festival::kNone);
         assert(std::strcmp(season::FestivalId(Festival::kChristmas), "christmas") == 0);
         assert(std::strcmp(season::FestivalId(Festival::kNone), "none") == 0);
-        // Festival rooms + accessories line up with the festivals.
+        // Festival rooms + furniture (PR #42) line up with the festivals.
         for (int f = 1; f <= season::kFestivals; f++) {
             assert(FestivalRoom(f) == kBackgrounds + f - 1 && FestivalRoom(f) < kRooms);
-            const int acc = FestivalAccessory(f);
-            assert(acc >= kWearables && acc < kAccItems && kAccTable[acc - kWearables].festival == f);
+            const int piece = FestivalFurniture(f);
+            assert(piece == f - 1 && kFurnTable[piece].festival == f);
         }
-        assert(FestivalRoom(0) < 0 && FestivalAccessory(0) < 0);
+        assert(FestivalRoom(0) < 0 && FestivalFurniture(0) < 0);
     }
 
     static void ShopTests() {
@@ -163,50 +163,45 @@ POLISH_TEST = textwrap.dedent(
             }
         }
         assert(seen.size() > 5);
-        // Santa Hat + the Christmas room are guaranteed Dec 15-31, featured first.
+        // The Christmas furniture + room are guaranteed Dec 15-31, featured first.
         for (int32_t d = 20261215; d <= 20261231; d++) {
-            const shop::Shelf acc = shop::ShelfFor(shop::Category::kAcc, shop::SeedDay(d, 0), season::FestivalOn(d), none);
-            assert(acc.featured == kWearables + static_cast<int>(AccKind::kSantaHat) && acc.item[0] == acc.featured);
+            const shop::Shelf acc = shop::ShelfFor(shop::Category::kFurn, shop::SeedDay(d, 0), season::FestivalOn(d), none);
+            assert(acc.featured == static_cast<int>(FurnKind::kFireplace) && acc.item[0] == acc.featured);
             const shop::Shelf bg = shop::ShelfFor(shop::Category::kBg, shop::SeedDay(d, 0), season::FestivalOn(d), none);
             assert(bg.featured == FestivalRoom(1) && bg.item[0] == bg.featured);
         }
         // Outside a festival no seasonal item is ever sold.
         for (int32_t d = 20260601; d < 20260701; d++) {
-            const shop::Shelf acc = shop::ShelfFor(shop::Category::kAcc, shop::SeedDay(d, 0), Festival::kNone, none);
+            const shop::Shelf acc = shop::ShelfFor(shop::Category::kFurn, shop::SeedDay(d, 0), Festival::kNone, none);
             assert(acc.featured == -1);
-            for (int i = 0; i < acc.count; i++) {
-                assert(!IsAccessory(acc.item[i]) || kAccTable[acc.item[i] - kWearables].festival == 0);
-            }
+            for (int i = 0; i < acc.count; i++) assert(kFurnTable[acc.item[i]].festival == 0);
             const shop::Shelf bg = shop::ShelfFor(shop::Category::kBg, shop::SeedDay(d, 0), Festival::kNone, none);
             for (int i = 0; i < bg.count; i++) assert(bg.item[i] >= 1 && bg.item[i] < kBackgrounds);
         }
-        // Owned rooms / wearables leave the shelf.
+        // Owned rooms / furniture leave the shelf.
         shop::Owned all;
         all.bg = 0x3FF;
-        all.wear = 0xFFFFFFFFu;
-        all.acc = 0xFFFF;
+        all.furn = 0xFFFF;
         const shop::Shelf full = shop::ShelfFor(shop::Category::kBg, shop::SeedDay(20260601, 0), Festival::kNone, all);
         assert(full.count == 0);
         // No clock: the pet's age seeds it (still daily, deterministic).
         assert(shop::SeedDay(0, 1440 * 3) != shop::SeedDay(0, 1440 * 4));
         assert(shop::SeedDay(0, 1440 * 3) == shop::SeedDay(0, 1440 * 3 + 100));
-        char name[40];
-        shop::AccItemName(kWearables, name, sizeof(name));
-        assert(std::strcmp(name, "Santa Hat") == 0);
+        assert(std::strcmp(FurnName(0), "Mini Fireplace") == 0);
 
         // Engine: buy only what is on the shelf (TamaGame checks OnShelf), keep
         // OWNED items equippable after they rotate out.
         Engine e = Pet();
         const int32_t xmas = 20261220, june = 20260610;
-        const int santa = kWearables + static_cast<int>(AccKind::kSantaHat);
-        assert(e.OnShelf(shop::Category::kAcc, santa, xmas));
-        assert(!e.OnShelf(shop::Category::kAcc, santa, june));
-        Result r = e.BuyWear(santa);
-        assert(r.ok && e.owns_wear(santa) && e.state().credits == 5000 - kAccTable[0].price);
-        assert(e.state().wear_equipped == santa);                     // buying puts it on
-        assert(e.EquipWear(santa).ok && e.state().wear_equipped == -1);  // tapping it again takes it off
-        assert(e.EquipWear(santa).ok && e.state().wear_equipped == santa);  // owned: equips after rotating out
-        assert(!e.OnShelf(shop::Category::kAcc, santa, xmas));  // PR #40: owned gear lives under HOME
+        const int santa = static_cast<int>(FurnKind::kFireplace);
+        assert(e.OnShelf(shop::Category::kFurn, santa, xmas));
+        assert(!e.OnShelf(shop::Category::kFurn, santa, june));
+        Result r = e.BuyFurniture(santa);
+        assert(r.ok && e.owns_furniture(santa) && e.state().credits == 5000 - kFurnTable[0].price);
+        assert(e.placed_furniture() == santa);                          // buying places it
+        assert(e.PlaceFurniture(santa).ok && e.placed_furniture() == -1);  // tapping it again puts it away
+        assert(e.PlaceFurniture(santa).ok && e.placed_furniture() == santa);  // owned: placed after rotating out
+        assert(!e.OnShelf(shop::Category::kFurn, santa, xmas));  // PR #40: owned gear lives under HOME
         // Rooms: festival room bought in season, equipped any time after.
         const int xroom = FestivalRoom(1);
         assert(e.BuyBackground(xroom).ok && e.owns_bg(xroom) && e.state().bg_auto == 0);
@@ -216,7 +211,7 @@ POLISH_TEST = textwrap.dedent(
         assert(e.ShownRoom(0) == 0);                                  // unsynced: normal room
         assert(e.ShownRoom(20261025) == FestivalRoom(5));             // AUTO shows unowned festival rooms too
         assert(!e.EquipBackground(FestivalRoom(6)).ok);               // not owned
-        assert(!e.EquipWear(kWearables + 1).ok);                      // not owned
+        assert(!e.PlaceFurniture(1).ok);                              // not owned
         // Extra meals / snacks: bought into their own inventory, eaten from it.
         assert(e.BuyFood(kFoods + 2).ok && e.meal_count(kFoods + 2) == 1);
         assert(e.BuySnack(kFoods + 1).ok && e.snack_count(kFoods + 1) == 1);
@@ -327,8 +322,10 @@ POLISH_TEST = textwrap.dedent(
         const PetState& n = m.state();
         assert(n.version == kSaveVersion && n.egg == s.egg && n.local == s.local && n.credits == 777);
         assert(n.dp == 3 && n.trophy_bits == (0x8 | 0x2) && n.areas_cleared == 0x7F && m.area_7_cleared());
-        assert(n.wear_equipped == 4 && n.bg_equipped == 2 && n.bg_auto == 0);  // a chosen room stays manual
-        assert(n.acc_owned == 0 && m.supp_count(0) == 0 && m.meal_count(kFoods) == 0 && m.snack_count(kFoods) == 0);
+        assert(n.bg_equipped == 2 && n.bg_auto == 0);  // a chosen room stays manual
+        // PR #42: the worn legacy wearable 4 (kind 1) became everyday furniture 7, placed.
+        assert(m.placed_furniture() == 7 && n.acc_owned == (1u << 7) && n.wear_owned == 0);
+        assert(m.supp_count(0) == 0 && m.meal_count(kFoods) == 0 && m.snack_count(kFoods) == 0);
         std::vector<uint8_t> framed = save_format::FrameBlob(&v5, sizeof(v5));
         const uint8_t* payload = nullptr;
         size_t len = 0;
@@ -339,20 +336,20 @@ POLISH_TEST = textwrap.dedent(
         v5.bg_equipped = 0;
         Engine a;
         assert(a.Load(&v5, sizeof(v5)) && a.state().bg_auto == 1);
-        // v6 round trip keeps accessories, AUTO, inventories.
+        // v6 round trip keeps furniture, AUTO, inventories.
         Engine e = Pet();
-        const int santa = kWearables;
-        assert(e.BuyWear(santa).ok && e.state().wear_equipped == santa && e.BuySupp(2).ok && e.BuyFood(kFoods + 1).ok);
+        const int santa = 0;
+        assert(e.BuyFurniture(santa).ok && e.placed_furniture() == santa && e.BuySupp(2).ok && e.BuyFood(kFoods + 1).ok);
         assert(e.SetRoomAuto(false).ok);
         Engine rt;
         assert(rt.Load(&e.state(), sizeof(PetState)));
-        assert(rt.state().wear_equipped == santa && rt.owns_wear(santa) && rt.supp_count(2) == 1);
+        assert(rt.placed_furniture() == santa && rt.owns_furniture(santa) && rt.supp_count(2) == 1);
         assert(rt.meal_count(kFoods + 1) == 1 && rt.state().bg_auto == 0);
         std::vector<uint8_t> f6 = save_format::FrameBlob(&e.state(), sizeof(PetState));
         assert(save_format::UnframeBlob(f6.data(), f6.size(), &payload, &len) && len == sizeof(PetState));
         Engine rt2;
-        assert(rt2.Load(payload, len) && rt2.state().wear_equipped == santa);
-        // Garbage v6 fields are clamped: unowned accessory / room fall back.
+        assert(rt2.Load(payload, len) && rt2.placed_furniture() == santa);
+        // Garbage v6 fields are clamped: unowned furniture / room fall back.
         PetState bad = e.state();
         bad.acc_owned = 0;
         bad.bg_equipped = 15;
@@ -382,24 +379,14 @@ POLISH_TEST = textwrap.dedent(
             }
             assert(changed);
         }
-        // Accessories draw on the head anchor and fit the 32 x 32 sprite.
-        static uint16_t spr[art::kSprite * art::kSprite];
-        const art::Anchor a{16, 12, 7};
-        for (int k = 0; k < kAccessories; k++) {
-            art::DrawAccessory(spr, k, a);
+        // PR #42: furniture pieces draw inside their cell, glow pixels are drawn ones.
+        static uint16_t furn[art::kFurnW * art::kFurnH], glow[art::kFurnW * art::kFurnH];
+        for (int k = 0; k < kFurniture; k++) {
+            art::DrawFurniture(furn, glow, k);
             int px = 0;
-            for (uint16_t v : spr) px += v != art::kKey;
-            assert(px > 4);
+            for (uint16_t v : furn) px += v != art::kKey;
+            assert(px > 4 && art::FurnitureGlowOk(furn, glow));
         }
-        // HeadAnchorOf finds the top of an SD frame.
-        for (uint16_t& v : spr) v = art::kKey;
-        for (int y = 10; y < 30; y++)
-            for (int x = 12; x < 22; x++) spr[y * art::kSprite + x] = 0x1234;
-        const art::Anchor h = art::HeadAnchorOf(spr, a);
-        assert(h.hy - h.hr == 10 && h.hx == 17 && h.hr == 5);
-        for (uint16_t& v : spr) v = art::kKey;
-        const art::Anchor fb = art::HeadAnchorOf(spr, a);
-        assert(fb.hx == a.hx && fb.hy == a.hy && fb.hr == a.hr);
         // SickTint keeps transparency and changes colours.
         uint16_t src[3] = {art::kKey, 0xF800, 0x001F}, dst[3];
         art::SickTint(dst, src, 3);
