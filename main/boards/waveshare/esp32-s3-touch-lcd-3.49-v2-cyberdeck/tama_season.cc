@@ -1,5 +1,6 @@
 #include "tama_season.h"
 
+#include <cstdio>
 #include <cstdlib>
 
 namespace tama::season {
@@ -126,6 +127,17 @@ const char* FestivalId(Festival f) {
         case Festival::kDeepavali: return "deepavali";
         default: return "none";
     }
+}
+
+void FormatDate(int32_t yyyymmdd, char* out, size_t size) {
+    if (out == nullptr || size == 0) return;
+    int32_t days = 0;
+    if (!DayNumber(yyyymmdd, days)) {
+        snprintf(out, size, "%s", "unknown");
+        return;
+    }
+    snprintf(out, size, "%04d-%02d-%02d", static_cast<int>(yyyymmdd / 10000), static_cast<int>(yyyymmdd / 100 % 100),
+             static_cast<int>(yyyymmdd % 100));
 }
 
 }  // namespace tama::season

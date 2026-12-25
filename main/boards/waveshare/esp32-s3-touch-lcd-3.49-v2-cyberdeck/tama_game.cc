@@ -219,13 +219,27 @@ void TamaGame::FlushNow() {
     SaveLocked();
 }
 
+void TamaGame::LogSeasonLocked(int32_t today) const {
+    char date[16];
+    tama::season::FormatDate(today, date, sizeof(date));
+    const tama::season::Festival fest = tama::season::FestivalOn(today);
+    const tama::PetState& s = engine_.state();
+    ESP_LOGI(TAG, "Clock: date %s (%s), festival %s, room %s (%s)", date, today != 0 ? "synced" : "NOT set",
+             tama::season::FestivalName(fest), tama::RoomName(engine_.ShownRoom(today)), s.bg_auto ? "AUTO" : "manual");
+}
+
 void TamaGame::Tick(uint32_t daily_steps, int32_t today) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!loaded_) {
         return;
     }
     int64_t now_us = esp_timer_get_time();
-    engine_.SetToday(Today());  // the daily coin caps follow the local date
+    const int32_t local_day = Today();
+    engine_.SetToday(local_day);  // the daily coin caps follow the local date
+    if (local_day != logged_day_) {
+        logged_day_ = local_day;  // at boot (first tick after load) and on every date change
+        LogSeasonLocked(local_day);
+    }
     tama::PetState before = engine_.state();
 
     if (time_t now = ValidNow(); now != 0) {
@@ -961,6 +975,12 @@ cJSON* TamaGame::StatusJson() const {
         cJSON_AddStringToObject(root, "room", tama::RoomName(e.ShownRoom(today)));
         cJSON_AddStringToObject(root, "room_mode", s.bg_auto ? "auto" : "manual");
         cJSON_AddStringToObject(root, "seasonal_theme", tama::season::FestivalId(fest));
+        // PR #39: what the festival check saw (local date, 0 = clock unknown).
+        char date[16];
+        tama::season::FormatDate(today, date, sizeof(date));
+        cJSON_AddStringToObject(root, "date", date);
+        cJSON_AddBoolToObject(root, "time_synced", today != 0);
+        cJSON_AddStringToObject(root, "active_season", tama::season::FestivalId(fest));
     }
     if (!s.choosing_egg && e.favorite().meal >= 0) {
         cJSON_AddStringToObject(root, "favorite_meal", tama::kFoodTable[e.favorite().meal].name);

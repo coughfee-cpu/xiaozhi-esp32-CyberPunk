@@ -230,7 +230,8 @@ void TamaCache::LoadEvoRules() {
 const char* TamaCache::SpriteFrameName(int frame) {
     static constexpr const char* kNames[kSpriteFrames] = {
         "idle_0", "idle_1", "eat_0", "eat_1", "sleep_0", "sleep_1", "refuse",
-        "happy", "angry", "hurt_0", "hurt_1", "attack", "sad", "cutin", "sick_0", "sick_1"};
+        "happy", "angry", "hurt_0", "hurt_1", "attack", "sad", "cutin", "sick_0", "sick_1",
+        "angry_0", "angry_1"};
     return frame >= 0 && frame < kSpriteFrames ? kNames[frame] : "";
 }
 
