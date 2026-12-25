@@ -68,6 +68,11 @@ private:
     void BuildToilet();
     void BuildAlert();
     void BuildExplore();
+    // EXPLORE outing (PR #41): live MM:SS / step bars on the panel, the
+    // habitat's map-pin badge.
+    void UpdateOutingCard();
+    void DrawOutingBadge();
+    lv_obj_t* AddBar(lv_obj_t* parent, int x, int y, int w, uint32_t color);  // returns the fill
     void BuildItem();
     void BuildLove();
     void BuildCare();
@@ -214,7 +219,14 @@ private:
     tama::Screen screen_ = tama::Screen::kStatus;
     int feed_tab_ = 0;               // FEED: FOOD / SNACK / SUPP (shop::kFeedTab)
     int home_tab_ = static_cast<int>(tama::shop::HomeTab::kCare);  // HOME: BG / ACC / ANYA CARE
-    int shop_sel_ = kSelNothing;     // selected grid slot's item id
+    int shop_sel_ = kSelNothing;     // selected grid slot's item id (EXPLORE: the place)
+    lv_obj_t* outing_time_lbl_ = nullptr;   // EXPLORE card (rebuilt with the panel)
+    lv_obj_t* outing_time_fill_ = nullptr;
+    lv_obj_t* outing_step_lbl_ = nullptr;
+    lv_obj_t* outing_step_fill_ = nullptr;
+    int outing_cd_seen_ = -1;      // explore_cd last seen (for the seconds between minute ticks)
+    bool outing_phase_known_ = false;
+    uint32_t outing_cd_ms_ = 0;    // lv_tick when explore_cd last changed
     // Item thumbnails on kBg (RGB565, PSRAM): rooms 36 x 24, ACC items 24 x 24.
     static constexpr int kThumbW = 36, kThumbH = 24, kWearThumb = 24;
     static constexpr int kThumbCells = tama::kRooms + tama::kAccItems;

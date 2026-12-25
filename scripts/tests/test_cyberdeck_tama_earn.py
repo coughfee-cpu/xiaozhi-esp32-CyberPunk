@@ -266,7 +266,7 @@ EARN_TEST = textwrap.dedent(
     }
 
     static void SaveTests() {
-        static_assert(kSaveVersion == 7 && sizeof(PetState) > sizeof(PetStateV6), "save v7");
+        static_assert(kSaveVersion >= 7 && sizeof(PetStateV7) > sizeof(PetStateV6), "save v7");
         Engine p = Pet();
         assert(p.BuyWear(kWearables + 1).ok && p.BuySupp(1).ok && p.BuyFood(kFoods + 2).ok && p.BuySnack(kSnacks + 1).ok);
         PetState s = p.state();

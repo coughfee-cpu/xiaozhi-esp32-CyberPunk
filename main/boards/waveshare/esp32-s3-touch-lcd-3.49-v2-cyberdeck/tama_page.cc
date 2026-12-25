@@ -97,6 +97,8 @@ enum Action : uint8_t {
     kActShopSel,    // arg = item id + 8 (select a grid slot)
     kActShopGo,     // the action button: BUY / EAT / USE / EQUIP the selection
     kActHomeTab,    // HOME tab (render-side), arg: shop::HomeTab
+    kActOutingClaim,   // EXPLORE: claim the find (PR #41)
+    kActOutingCancel,  // EXPLORE: bring the pet home early
 };
 
 void NoScroll(lv_obj_t* obj) {
@@ -682,7 +684,7 @@ uint32_t TamaPage::PanelSignature() const {
     mix(st_.bg_owned | (static_cast<uint32_t>(st_.npc_met) << 16));
     mix(st_.total_cm | (static_cast<uint32_t>(st_.stage_cm) << 16));
     mix(st_.age_min / 60);
-    mix(st_.explore_cd);
+    mix(st_.outing | (static_cast<uint32_t>(st_.outing_dest) << 8));  // not the countdown: the card updates live
     mix(st_.play_cd > 0);
     mix(st_.daycare_actions);
     mix(st_.sleep | (st_.lights_off << 8));
@@ -722,6 +724,7 @@ void TamaPage::RebuildPanel() {
     panel_sig_ = sig;
     panel_dirty_ = false;
     int32_t scroll = lv_obj_get_scroll_y(panel_list_);
+    outing_time_lbl_ = outing_time_fill_ = outing_step_lbl_ = outing_step_fill_ = nullptr;
     lv_obj_clean(panel_list_);
     if (fight_shown()) {
         BuildBattle();  // the fight owns the panel until it ends
@@ -915,29 +918,6 @@ void TamaPage::BuildAlert() {
             kDim);
 }
 
-void TamaPage::BuildExplore() {
-    char buf[80];
-    lv_label_set_text(panel_title_, "EXPLORE");
-    Stage stg = StageOf(st_.local);
-    if (!AtLeast(stg, Stage::kAdult)) {
-        AddText("LOCKED", kRed);
-        const int32_t left = std::max<int32_t>(0, TamaGame::GetInstance().EngineCopy().minutes_to_next_stage());
-        snprintf(buf, sizeof(buf), "Stage IV+ only. Next evolution in %luh %lum.",
-                 static_cast<unsigned long>(left / 60), static_cast<unsigned long>(left % 60));
-        AddText(buf, kDim);
-        return;
-    }
-    if (st_.explore_cd > 0) {
-        snprintf(buf, sizeof(buf), "Resting: next trip in %u min", static_cast<unsigned>(st_.explore_cd));
-        AddText(buf, kAmber);
-    } else {
-        AddText("Pick a destination (-1 HUN):", kText);
-    }
-    for (int d = 0; d < kDestinations; d++) {
-        AddButton(kDestinationNames[d], kCyan, kActExplore, d, st_.explore_cd == 0 && st_.hunger > 0);
-    }
-}
-
 // SHOP (ITEM screen; PR #37 grouped shelf, PR #38 icon grid, PR #40 for sale
 // only): the 5 category tabs (BG / FOOD / SNACK / SUPP / ACC), today's shelf
 // of at most 5 unowned / restockable items (tama_shop.h, rotates daily, a
@@ -1023,6 +1003,134 @@ constexpr int kTabH = 34;   // same height as the TAMA icon bar
 constexpr int kSlotH = 46;  // icon + price
 
 }  // namespace
+
+// EXPLORE (PR #41): pick a place (5 icon tiles, select then GO), then a card
+// with the trip's live MM:SS and step bars and CANCEL; once the pet is back,
+// CLAIM. Rows stay tappable: a refusal (sick, asleep, hungry) shows in the log
+// with the refuse head shake.
+namespace {
+constexpr ui_icons::Icon kPlaceIcon[kDestinations] = {ui_icons::kPlaceAlley, ui_icons::kPlaceAkiba,
+                                                      ui_icons::kPlaceDocks, ui_icons::kPlaceSpire,
+                                                      ui_icons::kPlaceSewer};
+constexpr int kCardBarW = kRowW - 54;  // the trip card's bars, right of the 44 px icon
+}  // namespace
+
+lv_obj_t* TamaPage::AddBar(lv_obj_t* parent, int x, int y, int w, uint32_t color) {
+    lv_obj_t* bar = lv_obj_create(parent);
+    FastRow(bar);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(bar, x, y);
+    lv_obj_set_size(bar, w, 8);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(kBg), 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(bar, lv_color_hex(kDim), 0);
+    lv_obj_set_style_border_width(bar, 1, 0);
+    lv_obj_set_style_radius(bar, 2, 0);
+    lv_obj_t* fill = lv_obj_create(bar);
+    lv_obj_remove_style_all(fill);
+    lv_obj_remove_flag(fill, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(fill, 1, 1);
+    lv_obj_set_size(fill, 0, 6);
+    lv_obj_set_style_bg_color(fill, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
+    return fill;
+}
+
+void TamaPage::BuildExplore() {
+    char buf[96];
+    const auto state = static_cast<outing::State>(st_.outing);
+    if (state != outing::State::kNone && !st_.choosing_egg) {
+        const int d = std::min<int>(st_.outing_dest, kDestinations - 1);
+        const bool back = state == outing::State::kBack;
+        snprintf(buf, sizeof(buf), "EXPLORE: %s", kDestinationNames[d]);
+        lv_label_set_text(panel_title_, buf);
+        const uint32_t ink = back ? kGreen : kCyan;
+        lv_obj_t* row = TileRow(panel_list_, kSlotH);
+        lv_obj_t* tile = ShopTile(row, 1, 44, kSlotH, false, ink);
+        lv_obj_remove_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+        TileImage(tile, IconDsc(kPlaceIcon[d], ink), 0);
+        if (back) {
+            lv_obj_t* l = lv_label_create(row);
+            lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+            lv_obj_set_width(l, kRowW - 52);
+            lv_obj_set_pos(l, 52, 4);
+            lv_label_set_text(l, "BACK HOME!\nA find is waiting.");
+            lv_obj_set_style_text_color(l, lv_color_hex(ink), 0);
+            AddButton("CLAIM\tsee the find", kGreen, kActOutingClaim, 0);
+            return;
+        }
+        // Inside the card, right of the icon: MM:SS + time bar, steps + step bar.
+        outing_time_lbl_ = lv_label_create(row);
+        lv_obj_set_pos(outing_time_lbl_, 52, -1);
+        lv_obj_set_style_text_color(outing_time_lbl_, lv_color_hex(kText), 0);
+        outing_time_fill_ = AddBar(row, 52, 15, kCardBarW, kCyan);
+        outing_step_lbl_ = lv_label_create(row);
+        lv_obj_set_pos(outing_step_lbl_, 52, 23);
+        lv_obj_set_style_text_color(outing_step_lbl_, lv_color_hex(kText), 0);
+        outing_step_fill_ = AddBar(row, 52, 38, kCardBarW, kGreen);
+        UpdateOutingCard();
+        AddButton("CANCEL\tHUN +1, no find", kAmber, kActOutingCancel, 0);
+        return;
+    }
+    lv_label_set_text(panel_title_, "EXPLORE");
+    Stage stg = StageOf(st_.local);
+    if (!AtLeast(stg, Stage::kBaby2)) {
+        AddText("AT STAGE II", kRed);
+        const int32_t left = std::max<int32_t>(0, TamaGame::GetInstance().EngineCopy().minutes_to_next_stage());
+        snprintf(buf, sizeof(buf), "EXPLORE opens at Stage II (Baby II). Next evolution in %luh %lum.",
+                 static_cast<unsigned long>(left / 60), static_cast<unsigned long>(left % 60));
+        AddText(buf, kDim);
+        return;
+    }
+    snprintf(buf, sizeof(buf), "Pick a place: back in %u min or %lu steps (-1 HUN).",
+             static_cast<unsigned>(outing::kOutingMinutes), static_cast<unsigned long>(outing::kOutingSteps));
+    AddText(buf, kText);
+    // Icon tiles only (like the icon bar): the GO button names the place.
+    lv_obj_t* row = TileRow(panel_list_, kTabH);
+    for (int d = 0; d < kDestinations; d++) {
+        const bool sel = d == shop_sel_;
+        lv_obj_t* tile = ShopTile(row, 1 + d * 44, 44, kTabH, sel, kDim);
+        TileImage(tile, IconDsc(kPlaceIcon[d], sel ? kBg : kCyan), 0);
+        lv_obj_set_user_data(tile, reinterpret_cast<void*>(Pack(kActShopSel, d + 8)));
+        lv_obj_add_event_cb(tile, OnRowClicked, LV_EVENT_CLICKED, this);
+    }
+    const bool blocked = st_.sick || st_.sleep != 0 || st_.hunger == 0;
+    if (st_.sick) {
+        AddText("Sick / injured: no trips. DEEP CLEAN or a Herbal Balm first.", kRed);
+    } else if (st_.sleep != 0) {
+        AddText("Asleep: trips start once it is awake.", kDim);
+    } else if (st_.hunger == 0) {
+        AddText("Too hungry to go out: feed it first.", kAmber);
+    }
+    if (shop_sel_ >= 0 && shop_sel_ < kDestinations) {
+        snprintf(buf, sizeof(buf), "GO: %s\t-1 HUN", kDestinationNames[shop_sel_]);
+        AddButton(buf, blocked ? kDim : kCyan, kActExplore, shop_sel_);  // tappable: a refusal is shown
+    } else {
+        AddText("Tap a place, then GO.", kDim);
+    }
+}
+
+// The running trip's bars: MM:SS left (the seconds between the minute ticks
+// are interpolated) and steps / target. Called on every Tick while shown.
+void TamaPage::UpdateOutingCard() {
+    if (outing_time_lbl_ == nullptr || st_.outing != static_cast<uint8_t>(outing::State::kAway)) {
+        return;
+    }
+    const int secs = outing_phase_known_ ? static_cast<int>(std::min<uint32_t>(59, lv_tick_elaps(outing_cd_ms_) / 1000)) : 0;
+    char left[12];
+    outing::FormatLeft(left, sizeof(left), st_.explore_cd, secs);
+    char buf[48];
+    snprintf(buf, sizeof(buf), "%s left", left);
+    lv_label_set_text(outing_time_lbl_, buf);
+    snprintf(buf, sizeof(buf), "%lu / %lu steps",
+             static_cast<unsigned long>(std::min<uint32_t>(st_.outing_steps, outing::kOutingSteps)),
+             static_cast<unsigned long>(outing::kOutingSteps));
+    lv_label_set_text(outing_step_lbl_, buf);
+    constexpr int kFillW = kCardBarW - 2;
+    lv_obj_set_width(outing_time_fill_, kFillW * outing::TimePercent(st_.explore_cd, secs) / 100);
+    lv_obj_set_width(outing_step_fill_, kFillW * outing::StepPercent(st_.outing_steps) / 100);
+}
+
 
 // A row of category tabs: pixel icons, 44 x 34 (the icon bar's tile, 44 px
 // columns that meet but never overlap), the open one filled cyan with a dark
@@ -1514,6 +1622,8 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
             case kActCleanRoom: return eng.CleanRoom();
             case kActPlay: return eng.Play();
             case kActExplore: return eng.Explore(arg);
+            case kActOutingClaim: return eng.ClaimOuting();
+            case kActOutingCancel: return eng.CancelOuting();
             case kActBuyFood: return eng.BuyFood(arg);
             case kActBuySnack: return eng.BuySnack(arg);
             case kActBuyWear: return eng.BuyWear(arg);
@@ -1850,6 +1960,7 @@ void TamaPage::Render() {
     if (st_.sleep != 0 && stg != Stage::kEgg) {
         RenderSleeper(static_cast<int>(pet_x_), st_.sleep == static_cast<uint8_t>(Sleep::kNight));
         RenderFlush();
+        DrawOutingBadge();
         return;
     }
     int frame;
@@ -1965,6 +2076,7 @@ void TamaPage::Render() {
     if (st_.lights_off) {
         art::NightTint(frame_, kHabW * kHabH);
     }
+    DrawOutingBadge();
 }
 
 // Asleep: eyes closed, tucked into bed at night (napping on the floor by
@@ -2037,6 +2149,16 @@ void TamaPage::Tick() {
     auto& game = TamaGame::GetInstance();
     st_ = game.Snapshot();
     UpdateSleepButton();
+    // EXPLORE: when the trip's minute counter moved, so the card can show the
+    // seconds in between (known after the first change seen).
+    if (static_cast<int>(st_.explore_cd) != outing_cd_seen_) {
+        outing_phase_known_ = outing_cd_seen_ >= 0 && st_.outing == static_cast<uint8_t>(outing::State::kAway);
+        outing_cd_seen_ = st_.explore_cd;
+        outing_cd_ms_ = lv_tick_get();
+    }
+    if (screen_ == Screen::kExplore) {
+        UpdateOutingCard();
+    }
 
     if (uint32_t seq = game.event_seq(); seq != seen_event_) {
         seen_event_ = seq;
@@ -2249,6 +2371,32 @@ void DrawNumber(uint16_t* f, int x, int y, int n, uint16_t c) {
 }
 
 }  // namespace
+
+// EXPLORE badge (PR #41): a 12 x 12 map pin with a 2 px progress strip,
+// cyan while away, blinking green when back. It sits under the light button
+// (y 26..56, touch to 63) and above the poop piles (from y 85): clear of the
+// log line, the wallet / "!", the coin cue and the meter (never drawn during
+// a fight).
+void TamaPage::DrawOutingBadge() {
+    if (st_.choosing_egg || st_.outing == 0 || fight_shown() || frame_ == nullptr) {
+        return;
+    }
+    const bool back = st_.outing == static_cast<uint8_t>(outing::State::kBack);
+    if (back && (ticks_ & 4)) {
+        return;  // blink
+    }
+    constexpr int kX = kHabW - 27, kY = 67;
+    const uint16_t ink = C565(back ? kGreen : kCyan);
+    FillRect(frame_, kX - 2, kY - 2, 16, 20, C565(kBg));
+    for (int y = 0; y < ui_icons::kGrid; y++) {
+        for (int x = 0; x < ui_icons::kGrid; x++) {
+            if (ui_icons::Ink(ui_icons::kExplore, x, y)) frame_[(kY + y) * kHabW + kX + x] = ink;
+        }
+    }
+    const int pct = back ? 100 : outing::ProgressPercent(st_.explore_cd, st_.outing_steps);
+    FillRect(frame_, kX - 1, kY + 13, 14, 2, C565(kDim));
+    FillRect(frame_, kX - 1, kY + 13, 14 * pct / 100, 2, ink);
+}
 
 // WC flush (tama_flush.h): water floods the floor, a foamy crest sweeps the
 // piles off to the right, then it drains with sparkles. ~2.75 s at 8 FPS.
@@ -2671,7 +2819,10 @@ void TamaPage::PlayImpact(int volley, int shot) {
         return;
     }
     flash_[to] = kImpactTicks;
-    dmg_ = v.per_hit;
+    if (shot > 0) {
+        return;  // a DOUBLE's second projectile: the volley's damage landed with the first
+    }
+    dmg_ = v.damage;
     dmg_crit_ = v.crit;
     dmg_ttl_ = 16;
     dmg_x_ = flow_.mode == vs::Mode::kTrain && to == vs::kFoe1 ? kDummyX + 4 : ActorX(to) + 20;
@@ -2680,9 +2831,9 @@ void TamaPage::PlayImpact(int volley, int shot) {
         return;
     }
     if (to == vs::kPet || to == vs::kAlly) {
-        my_hp_view_ = std::max(0, my_hp_view_ - v.per_hit);
+        my_hp_view_ = std::max(0, my_hp_view_ - v.damage);
     } else {
-        foe_hp_view_ = std::max(0, foe_hp_view_ - v.per_hit);
+        foe_hp_view_ = std::max(0, foe_hp_view_ - v.damage);
     }
 }
 
@@ -2981,19 +3132,13 @@ void TamaPage::RenderBattle() {
                 FillRect(frame_, kGaugeX + x0, kGaugeY - 4, 1, 2, 0xFFFF);
                 FillRect(frame_, kGaugeX + x0, kGaugeY + kGaugeH + 2, 1, 2, 0xFFFF);
             }
-            // HP pips inside the band (PR #40): SINGLE 1, DOUBLE 1 + 1 (two
-            // shots, a gap between them), CRITICAL 4 in a row (the big shot).
+            // HP pips inside the band: one pip per HP a landed volley deals,
+            // in a row: SINGLE 1, DOUBLE 2 (one roll, PR #41), CRITICAL 4.
             const int cx = kGaugeX + (x0 + x1) / 2, cy = kGaugeY + kGaugeH / 2;
             const uint16_t ink = C565(0x05060F);
-            if (z == 0) {
-                FillRect(frame_, cx - 1, cy - 1, 2, 2, ink);
-            } else if (z == 1) {
-                FillRect(frame_, cx - 5, cy - 1, 2, 2, ink);
-                FillRect(frame_, cx + 3, cy - 1, 2, 2, ink);
-            } else {
-                for (int k = 0; k < battle::kCritDamage; k++) {
-                    FillRect(frame_, cx - 7 + k * 4, cy - 1, 2, 2, ink);
-                }
+            const int pips = battle::HitDamage(zone);
+            for (int k = 0; k < pips; k++) {
+                FillRect(frame_, cx - (pips * 4 - 2) / 2 + k * 4, cy - 1, 2, 2, ink);
             }
         }
         const int value = live || ph == vs::Phase::kMeter ? flow_.meter.value : flow_.meters[flow_.tag ? 1 : 0];
@@ -3133,7 +3278,7 @@ void TamaPage::BuildFight() {
     if (flow_.tag) {
         AddText("TEAM 30 HP each. Lock METER 1 (you), then METER 2 (ally).", kCyan);
     }
-    AddText("Meter 1-49 SINGLE 1 HP, 50-84 DOUBLE 1+1 HP, 85+ CRITICAL 4 HP. No tap in 4 s locks it at 40.", kDim);
+    AddText("Meter 1-49 SINGLE 1 HP, 50-84 DOUBLE 2 HP, 85+ CRITICAL 4 HP. No tap in 4 s locks it at 40.", kDim);
     if (ph != vs::Phase::kResult) {
         AddButton("FORFEIT\t(a loss)", kRed, kActForfeit, 0);
     }

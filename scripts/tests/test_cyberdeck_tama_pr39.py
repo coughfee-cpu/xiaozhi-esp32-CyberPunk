@@ -207,9 +207,9 @@ PR39_TEST = textwrap.dedent(
             assert(ex.zone == z);
             const vs::RoundPlan p = vs::PlanRound(ex);
             assert(p.count >= 1 && p.v[0].from == vs::kPet && p.v[0].zone == z);
-            if (z == Zone::kSingle) assert(p.v[0].shots == 1 && !p.v[0].crit && p.v[0].per_hit == 1);  // PR #40: 1 HP
-            if (z == Zone::kDouble) assert(p.v[0].shots == 2 && !p.v[0].crit && p.v[0].per_hit == 1);  // 1 HP each
-            if (z == Zone::kCritical) assert(p.v[0].shots == 1 && p.v[0].crit && p.v[0].per_hit == 4);
+            if (z == Zone::kSingle) assert(p.v[0].shots == 1 && !p.v[0].crit && p.v[0].damage == (p.v[0].hits ? 1 : 0));
+            if (z == Zone::kDouble) assert(p.v[0].shots == 2 && !p.v[0].crit && p.v[0].damage == (p.v[0].hits ? 2 : 0));  // PR #41
+            if (z == Zone::kCritical) assert(p.v[0].shots == 1 && p.v[0].crit && p.v[0].damage == (p.v[0].hits ? 4 : 0));
             // 2v2: meter 1 drives the pet's volley, meter 2 the ally's.
             battle::TagBattle tg;
             tg.Start(a, b, b, a, 0x2000u + static_cast<uint32_t>(m), 50, 50);

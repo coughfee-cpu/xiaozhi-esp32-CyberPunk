@@ -56,6 +56,7 @@ void Engine::Reset() {
     InitV5(s_);
     InitV6(s_);
     InitV7(s_);
+    InitV8(s_);
     s_.bg_auto = 1;  // a new save follows the festivals
     s_.weight = MinWeight(Stage::kEgg);
 }
@@ -110,6 +111,17 @@ void Engine::InitV7(PetState& s) {
     memset(s.reserved10, 0, sizeof(s.reserved10));
 }
 
+void Engine::InitV8(PetState& s) {
+    s.earn_explore = 0;
+    s.outing = static_cast<uint8_t>(outing::State::kNone);
+    s.outing_dest = 0;
+    s.outing_steps = 0;
+    s.outing_min = 0;
+    s.reserved11 = 0;
+    // explore_cd was the old post-trip cooldown: no trip is running yet.
+    s.explore_cd = 0;
+}
+
 namespace {
 
 // v1 -> v2: identical fields, longer inventory arrays. Copy the parts before
@@ -153,6 +165,13 @@ bool Engine::Load(const void* blob, uint32_t size) {
         if (in.version != kSaveVersion) {
             return false;
         }
+    } else if (size == sizeof(PetStateV7)) {
+        // v7 (PR #38-#40): keep every field (coins, earnings, inventories), add the outing.
+        memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV7));
+        if (in.version != 7) {
+            return false;
+        }
+        InitV8(in);
     } else if (size == sizeof(PetStateV6)) {
         // v6 (PR #37): keep every field (rooms, accessories, inventories), add the coin counters.
         memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV6));
@@ -160,6 +179,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
             return false;
         }
         InitV7(in);
+        InitV8(in);
     } else if (size == sizeof(PetStateV5)) {
         // v5 (PR #35 / #36): keep every field (DP, trophies, areas), add the shop fields.
         memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV5));
@@ -168,6 +188,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         }
         InitV6(in);
         InitV7(in);
+        InitV8(in);
     } else if (size == sizeof(PetStateV4)) {
         // v4 (PR #28-#34): keep every field, add DP / areas / trophy ids.
         memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV4));
@@ -177,6 +198,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         InitV5(in);
         InitV6(in);
         InitV7(in);
+        InitV8(in);
     } else if (size == sizeof(PetStateV3)) {
         memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV3));
         if (in.version != 3) {
@@ -186,6 +208,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         InitV5(in);
         InitV6(in);
         InitV7(in);
+        InitV8(in);
     } else if (size == sizeof(PetStateV2)) {
         memcpy(&v2, blob, sizeof(v2));
         if (v2.version != 2) {
@@ -198,6 +221,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         InitV5(in);
         InitV6(in);
         InitV7(in);
+        InitV8(in);
     } else if (size == sizeof(PetStateV1)) {
         if (!MigrateV1(blob, v2)) {
             return false;
@@ -209,6 +233,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         InitV5(in);
         InitV6(in);
         InitV7(in);
+        InitV8(in);
     } else {
         return false;
     }
@@ -252,6 +277,18 @@ bool Engine::Load(const void* blob, uint32_t size) {
     }
     if (in.pending_foe >= kSpeciesTotal || in.pending_foe < -1) {
         in.pending_foe = -1;
+    }
+    if (in.outing > static_cast<uint8_t>(outing::State::kBack) || in.outing_dest >= kDestinations ||
+        in.choosing_egg) {
+        in.outing = static_cast<uint8_t>(outing::State::kNone);
+        in.outing_dest = 0;
+        in.outing_steps = 0;
+        in.outing_min = 0;
+    }
+    if (in.outing == static_cast<uint8_t>(outing::State::kAway)) {
+        in.explore_cd = std::min<uint16_t>(in.explore_cd, outing::kOutingMinutes);
+    } else {
+        in.explore_cd = 0;
     }
     s_ = in;
     return true;
@@ -453,8 +490,12 @@ void Engine::TickMinute(int minute_of_day) {
     }
     s_.age_min++;
     s_.stage_min++;
-    if (s_.explore_cd > 0) {
-        s_.explore_cd--;
+    // EXPLORE outing: the trip clock runs every minute, awake or asleep,
+    // locked or replayed offline (PR #41).
+    if (s_.outing == static_cast<uint8_t>(outing::State::kAway)) {
+        if (s_.explore_cd > 0) s_.explore_cd--;
+        if (s_.outing_min < UINT16_MAX) s_.outing_min++;
+        if (outing::Arrived(s_.explore_cd, s_.outing_steps)) OutingArrive();
     }
     if (s_.play_cd > 0) {
         s_.play_cd--;
@@ -761,11 +802,17 @@ uint32_t Engine::CatchUpTo(int64_t now_epoch_s, int32_t tz_offset_s, CatchUpRepo
 
 int32_t Engine::earn_day_key() const { return shop::SeedDay(today_, s_.age_min); }
 
+uint16_t* Engine::EarnSlot(int source) {
+    if (source < 0 || source >= earn::kSources) return nullptr;
+    if (source < earn::kV7Sources) return &s_.earn_today[source];
+    return &s_.earn_explore;  // earn::kExplore (v8)
+}
+
 int Engine::earned_today(int source) const {
     if (source < 0 || source >= earn::kSources || s_.earn_day != earn_day_key()) {
         return 0;
     }
-    return s_.earn_today[source];
+    return *const_cast<Engine*>(this)->EarnSlot(source);
 }
 
 int Engine::earned_today_total() const {
@@ -782,13 +829,15 @@ int Engine::Earn(earn::Source source, int amount) {
     if (s_.earn_day != key) {  // a new day: today's counters (and caps) restart
         s_.earn_day = key;
         memset(s_.earn_today, 0, sizeof(s_.earn_today));
+        s_.earn_explore = 0;
     }
-    const int pay = earn::Capped(amount, s_.earn_today[source], earn::kDailyCap[source]);
+    uint16_t* slot = EarnSlot(source);
+    const int pay = earn::Capped(amount, *slot, earn::kDailyCap[source]);
     if (pay <= 0) {
         return 0;
     }
     s_.credits += static_cast<uint32_t>(pay);
-    s_.earn_today[source] = static_cast<uint16_t>(std::min<int>(UINT16_MAX, s_.earn_today[source] + pay));
+    *slot = static_cast<uint16_t>(std::min<int>(UINT16_MAX, *slot + pay));
     s_.earn_total += static_cast<uint32_t>(pay);
     return pay;
 }
@@ -811,6 +860,10 @@ void Engine::FeedSteps(uint32_t daily_steps, int32_t day) {
     }
     if (!s_.choosing_egg) {
         s_.stage_steps += delta;
+    }
+    if (s_.outing == static_cast<uint8_t>(outing::State::kAway)) {  // the trip ends early after enough steps
+        s_.outing_steps += delta;
+        if (outing::Arrived(s_.explore_cd, s_.outing_steps)) OutingArrive();
     }
     s_.step_carry += delta;
     Earn(earn::kSteps, static_cast<int>(s_.step_carry / kStepsPerCredit));
@@ -879,6 +932,10 @@ Result Engine::ChooseEgg(int egg) {
     s_.neglect_min = s_.dirty_min = 0;
     s_.hunger_timer = s_.happy_timer = s_.poop_timer = 0;
     s_.explore_cd = s_.play_cd = 0;
+    s_.outing = 0;  // a new egg starts at home
+    s_.outing_dest = 0;
+    s_.outing_steps = 0;
+    s_.outing_min = 0;
     s_.lights_off = s_.sleep = s_.napped = s_.lights_cm_night = 0;
     s_.awake_min = s_.nap_left = s_.lights_late_min = 0;
     s_.wake_left = 0;
@@ -1018,55 +1075,160 @@ Result Engine::Play() {
     return Ok(true, "Played tag! HAP +1, +%u CR", static_cast<unsigned>(tip));
 }
 
+// ============================================================== EXPLORE outings (PR #41)
+
 Result Engine::Explore(int destination) {
     Result r;
+    if (!NeedsPet(r)) {
+        return r;
+    }
+    // One call does the obvious thing: claim a finished trip, report a running one.
+    if (s_.outing == static_cast<uint8_t>(outing::State::kBack)) {
+        return ClaimOuting();
+    }
+    if (s_.outing == static_cast<uint8_t>(outing::State::kAway)) {
+        return Ok(false, "%s: %u min or %lu steps to go", kDestinationNames[s_.outing_dest],
+                  static_cast<unsigned>(s_.explore_cd),
+                  static_cast<unsigned long>(outing::kOutingSteps -
+                                             std::min<uint32_t>(s_.outing_steps, outing::kOutingSteps)));
+    }
+    if (!AtLeast(stage(), Stage::kBaby2)) {
+        return Fail("EXPLORE unlocks at Stage II");
+    }
     if (!Awake(r)) {
         return r;
     }
-    if (!AtLeast(stage(), Stage::kAdult)) {
-        return Fail("Exploring unlocks at Stage IV");
-    }
-    if (s_.explore_cd > 0) {
-        return Fail("Resting: %u min until the next trip", static_cast<unsigned>(s_.explore_cd));
+    if (s_.sick) {
+        return Fail("Too sick to go out: DEEP CLEAN or a Herbal Balm first");
     }
     if (s_.hunger == 0) {
-        return Fail("Too hungry to explore");
+        return Fail("Too hungry to explore: feed it first");
     }
     if (destination < 0 || destination >= kDestinations) {
         destination = static_cast<int>(Rand(kDestinations));
     }
-    s_.explore_cd = kExploreCooldownMinutes;
     s_.hunger = Add(s_.hunger, -1, kMaxStat);
-    const char* place = kDestinationNames[destination];
-    uint32_t roll = Rand(100);
-    if (roll < 50) {
-        int npc = destination * 2 + static_cast<int>(Rand(2));
+    s_.outing = static_cast<uint8_t>(outing::State::kAway);
+    s_.outing_dest = static_cast<uint8_t>(destination);
+    s_.outing_steps = 0;
+    s_.outing_min = 0;
+    s_.explore_cd = outing::kOutingMinutes;
+    return Ok(true, "Off to %s: back in %u min or %lu steps", kDestinationNames[destination],
+              static_cast<unsigned>(outing::kOutingMinutes), static_cast<unsigned long>(outing::kOutingSteps));
+}
+
+void Engine::OutingArrive() {
+    s_.outing = static_cast<uint8_t>(outing::State::kBack);
+    s_.explore_cd = 0;
+    event_ = Ok(false, "Back from %s! CLAIM in EXPLORE", kDestinationNames[s_.outing_dest]);
+    has_event_ = true;
+}
+
+Result Engine::CancelOuting() {
+    Result r;
+    if (!NeedsPet(r)) {
+        return r;
+    }
+    if (s_.outing != static_cast<uint8_t>(outing::State::kAway)) {
+        return Fail(s_.outing == static_cast<uint8_t>(outing::State::kBack) ? "Already back: CLAIM it"
+                                                                            : "No trip to cancel");
+    }
+    // Home early: the hunger heart comes back, nothing is found. Works while
+    // asleep without counting a disturbance (it isn't an action on the pet).
+    const char* place = kDestinationNames[s_.outing_dest];
+    s_.outing = static_cast<uint8_t>(outing::State::kNone);
+    s_.outing_steps = 0;
+    s_.outing_min = 0;
+    s_.explore_cd = 0;
+    s_.hunger = Add(s_.hunger, 1, kMaxStat);
+    return Ok(false, "Came home early from %s (HUN +1)", place);
+}
+
+Result Engine::ClaimOuting() {
+    Result r;
+    if (!NeedsPet(r)) {
+        return r;
+    }
+    if (s_.outing != static_cast<uint8_t>(outing::State::kBack)) {
+        return Fail(s_.outing == static_cast<uint8_t>(outing::State::kAway) ? "Still out: wait or CANCEL"
+                                                                            : "No trip to claim");
+    }
+    // Claiming never needs the pet awake and never counts a disturbance: the
+    // find was waiting at the door (PR #41).
+    const int dest = s_.outing_dest;
+    const uint32_t trip_steps = s_.outing_steps;
+    const char* place = kDestinationNames[dest];
+    s_.outing = static_cast<uint8_t>(outing::State::kNone);
+    s_.outing_steps = 0;
+    s_.outing_min = 0;
+    s_.explore_cd = 0;
+    const uint32_t roll_wild = Rand(100);
+    const uint32_t roll = Rand(100);
+    const bool wild_ok = s_.pending_foe < 0 && AtLeast(stage(), Stage::kBaby2);
+    outing::Find find =
+        outing::Outcome(roll_wild, roll, outing::WildPercent(s_.steps_seen, trip_steps), wild_ok);
+    if (find == outing::Find::kWild) {
+        // SPAR's pending slot: the fight runs with every battle rule (DP, -4 g,
+        // injury, shot meter, the one-time encounter beat).
+        s_.pending_foe = static_cast<int16_t>(WildFoe());
+        if (s_.encounters < UINT16_MAX) s_.encounters++;
+        MarkGuide(s_.pending_foe, false);
+        r = Ok(true, "%s: wild %s followed it home! FIGHT in VS", place, kSpecies[s_.pending_foe].name);
+        r.foe = s_.pending_foe;
+        return r;
+    }
+    if (find == outing::Find::kNpc) {
+        const int npc = dest * 2 + static_cast<int>(Rand(2));
         AddHeart(npc);
-        return Ok(true, "%s: met %s (%u/5)", place, kNpcTable[npc].name,
-                  static_cast<unsigned>(s_.hearts[npc]));
+        return Ok(true, "%s: met %s (%u/5)", place, kNpcTable[npc].name, static_cast<unsigned>(s_.hearts[npc]));
     }
-    if (roll < 80) {
-        uint32_t cr = 5 + Rand(36);
-        Earn(earn::kOther, static_cast<int>(cr));
-        return Ok(true, "%s: found %u CR", place, static_cast<unsigned>(cr));
-    }
-    // An item: usually food, sometimes a wearable you don't own yet.
-    if (Rand(6) == 0 && s_.wear_owned != (1u << kWearables) - 1) {
-        int w = static_cast<int>(Rand(kWearables));
-        while (owns_wear(w)) {
-            w = (w + 1) % kWearables;
+    if (find == outing::Find::kCoins) {
+        const int paid = Earn(earn::kExplore, earn::ExploreCoins(Rand(1000)));
+        if (paid > 0) {
+            r = Ok(true, "%s: found coins", place);
+            AppendCoins(r, paid);
+            return r;
         }
-        s_.wear_owned |= 1u << w;
-        return Ok(true, "%s: found %s %s!", place, kWearColorNames[w % 3], kWearKindNames[w / 3]);
+        // Today's EXPLORE coins are used up: an item instead, never nothing.
     }
-    if (Rand(2) == 0) {
-        int f = 1 + static_cast<int>(Rand(kFoods - 1));
-        s_.food_inv[f] = Add(s_.food_inv[f], 1, 99);
-        return Ok(true, "%s: found %s", place, kFoodTable[f].name);
+    return OutingItem(place);
+}
+
+// An item from the current catalogues (PR #41): an accessory not owned yet
+// (everyday ones, plus today's festival one), else a supplement, a meal (not
+// the free ration) or a snack. Never an owned permanent item; the menu has no
+// pork, gelatin or alcohol (host-grepped).
+Result Engine::OutingItem(const char* place) {
+    int acc[kAccessories];
+    int n_acc = 0;
+    const int fest = static_cast<int>(season::FestivalOn(today_));
+    for (int k = 0; k < kAccessories; k++) {
+        const int item = kWearables + k;
+        if (owns_wear(item)) continue;
+        if (kAccTable[k].festival != 0 && kAccTable[k].festival != fest) continue;
+        acc[n_acc++] = item;
     }
-    int sn = static_cast<int>(Rand(kSnacks));
-    s_.snack_inv[sn] = Add(s_.snack_inv[sn], 1, 99);
-    return Ok(true, "%s: found %s", place, kSnackTable[sn].name);
+    if (n_acc > 0 && Rand(6) == 0) {
+        const int item = acc[Rand(static_cast<uint32_t>(n_acc))];
+        s_.acc_owned = static_cast<uint16_t>(s_.acc_owned | (1u << (item - kWearables)));
+        return Ok(true, "%s: found a %s! (HOME > ACC)", place, kAccTable[item - kWearables].name);
+    }
+    const uint32_t r = Rand(100);
+    if (r < 20) {
+        const int k = static_cast<int>(Rand(kSupps));
+        s_.supp_inv[k] = Add(s_.supp_inv[k], 1, 99);
+        return Ok(true, "%s: found %s (FEED > SUPP)", place, kSuppTable[k].name);
+    }
+    if (r < 60) {
+        const int meal = 1 + static_cast<int>(Rand(kMeals - 1));  // never the free Cyber-Ration
+        uint8_t* slot = MealSlot(meal);
+        *slot = Add(*slot, 1, 99);
+        return Ok(true, "%s: found %s (FEED > FOOD)", place, MealInfo(meal).name);
+    }
+    const int snack = static_cast<int>(Rand(kAllSnacks));
+    uint8_t* slot = SnackSlot(snack);
+    *slot = Add(*slot, 1, 99);
+    return Ok(true, "%s: found %s (FEED > SNACK)", place, SnackInfo(snack).name);
 }
 
 uint8_t* Engine::MealSlot(int meal) {

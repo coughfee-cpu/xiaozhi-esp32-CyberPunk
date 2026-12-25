@@ -51,7 +51,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
      `affection`, `mp3_repeat`, `mp3_viz`, `steps`, `steps_day` (yyyymmdd),
      `lock_voice` (LOCK VOICE WAKE, default off)
    - the `[ TAMA ]` pet is a separate namespace **`tama`**, one versioned blob `pet`
-     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 7)
+     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 8)
    - **microSD mirror** (PR #31, `save_mirror.*` + pure `save_format.*`): `/sdcard/save/
      settings.txt` (key=value + `crc=`) and `/sdcard/save/tama.sav` ("TMSV" + length +
      CRC-32 + the `PetState` blob). NVS stays primary. `RestoreAndStart()` runs in
@@ -198,6 +198,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       PetState : PetStateV6` adds `earn_day`, `earn_today[earn::kSources]`, `earn_total`,
       `step_ms_paid`, `reserved10[3]` (rule 28). Copy, then `InitV7()` (counters 0,
       `step_ms_paid` = today's steps / 500, so an update never pays today's milestones twice).
+    - Save v8 (`kSaveVersion 8`, PR #41): the v7 struct is frozen as `PetStateV7`
+      (`earn_today[earn::kV7Sources]`, 9 sources, byte for byte as PR #40 wrote it); `struct
+      PetState : PetStateV7` adds `earn_explore` (the `earn::kExplore` counter, so the v7
+      array never grows), `outing`, `outing_dest`, `outing_steps`, `outing_min`,
+      `reserved11` (rule 31). `explore_cd` is reused as the trip's minutes left. Copy, then
+      `InitV8()` (no trip; an old cooldown is dropped). NVS and the SD `tama.sav` both go
+      through `Load`; a test loads a v7-sized blob both ways with zero field loss.
     - **WAKE** (PR #31): `Engine::WakeUp()` always adds 1 to the stage's `disturb` (the
       evo_rules counter; no cooldown for an explicit WAKE), sets awake; at night lights on +
       `wake_left = kWokenMinutes` 30 (then it falls asleep again); a cut nap sets `napped`.
@@ -603,8 +610,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       (Vaccine > Virus > Data > Vaccine; Free neutral) adds +32 to the attacker for that
       shot. Hit % = att / (att + def), clamped 15..85: **power never changes damage.**
       Shot meter 1..100 (`ShotOf`): 1-49 SINGLE (1 HP since PR #40, was 2), 50-84 DOUBLE
-      (two separate rolls, 1 HP each), 85-100 CRITICAL (4 HP, `crit` flag for the PR #29
-      flicker); `kHitDamage` 1 / `kCritDamage` 4, player and foe alike (rule 30). The
+      (one roll, 2 HP since PR #41; PR #40 rolled each shot for 1 HP), 85-100 CRITICAL
+      (4 HP, `crit` flag for the PR #29 flicker); `kHitDamage` 1 / `kDoubleDamage` 2 /
+      `kCritDamage` 4, player and foe alike (rule 30). The
       page's gauge index is meter - 1 (`kStrikeFrom` 49, `kCriticalFrom` 84).
       - **1v1** `Battle`: 10 HP each, max 6 rounds, player first, the foe only if alive,
         0 HP ends it; then `Decide` (HP, power, coin). The foe fires at its table
@@ -774,11 +782,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       like a finished one (no re-roll at the wall). PR #38 guards unchanged.
     - **Shot meter bands:** the cutoffs stay 1-49 SINGLE (1 shot), 50-84 DOUBLE (2
       staggered shots), 85-100 CRITICAL (1 big 4 HP flickering shot, the only best attack);
-      since PR #40 SINGLE / DOUBLE shots deal 1 HP each (rule 30).
+      since PR #41 SINGLE 1 HP, DOUBLE one 2 HP roll, CRITICAL 4 HP (rule 30).
       The gauge draws each band from `vs::ZoneAtPx` / `vs::ZoneStartPx` and the marker at
       `vs::MarkerPx` (pure, `tama_vs_flow.h`: the marker is always in its outcome's band,
       host-tested for every meter). Bands: green / cyan / hot pink (dim when locked), a
-      divider with white ticks at each cutoff, HP pips inside (PR #40: 1 / 1 + 1 / 4). Cause of the
+      divider with white ticks at each cutoff, HP pips inside (PR #41: 1 / 2 / 4). Cause of the
       mismatch: the SINGLE band was near-black (`0x2A3048`), so cyan DOUBLE read as the
       first bar. The 4 s timeout locks at 40 = SINGLE.
     - **Christmas room:** the date path was right (`Today()` = `tm_mon + 1`, Dec 25 ->
@@ -822,11 +830,15 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       always restock (5 a day). Tabs (`kActShopCat` / `kActFeedTab` / `kActHomeTab`) and
       selections only set `panel_dirty_` (rule 24); `shop_sel_` resets on a screen change.
       `GridView` / `GridCat()` pick the grid's category from the screen.
-    - **Damage:** `battle::kHitDamage` 1: SINGLE 1 roll x 1 HP, DOUBLE 2 rolls x 1 HP (0-2),
-      CRITICAL 1 roll x 4 HP, for the player and every foe / ally (`Fire`, `Battle`,
-      `TagBattle`, `PlanRound` / `PlanTag` `per_hit`) in SPAR / wild, ADVENTURE and
-      COLOSSEUM 1v1 / 2v2. Accuracy, the 4 s timeout (40 = SINGLE = 1 HP), TRAIN (0 DP, no
-      record) and wild costs are unchanged. Gauge pips: 1 / 1 + 1 / 4.
+    - **Damage (PR #41: 1 / 2 / 4):** every volley is ONE hit roll. SINGLE 1 HP, DOUBLE
+      2 HP (`battle::kDoubleDamage`; two projectiles on screen, both land or both miss, the
+      2 HP apply once with the first), CRITICAL 4 HP; a miss is 0. `battle::HitDamage(zone)`
+      is the table for the player and every foe / ally (`Fire`, `Battle`, `TagBattle`,
+      `PlanRound` / `PlanTag` `PlayVolley::damage`) in SPAR / wild, ADVENTURE and COLOSSEUM
+      1v1 / 2v2. PR #40 rolled each DOUBLE shot separately (1 HP each), so 1 HP was
+      possible: that was the design, not an HP-math bug. Accuracy, the 4 s timeout (40 =
+      SINGLE = 1 HP), TRAIN (0 DP, no record) and wild costs are unchanged. Gauge pips:
+      1 / 2 / 4 in a row (one per HP).
     - **Encounter flow** (classic v-pet): `vs::EncounterBeat` (pure, `tama_vs_flow.h`):
       `Meet(EncounterKey(run_serial_, mode, step, foe))` in `SetupFight`; the beat is live
       only during that fight's intro (`kIntroMs` 800) and only for a newly met opponent
@@ -837,6 +849,38 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       beat, else idle_0 / idle_1 (shot meter, standby, prompts, the other side's volley).
       No habitat angry hold for a waiting `WILD` foe. Facing (`MirrorFor`) and accessory
       anchors unchanged; all transitions are page-timer driven.
+
+31. **EXPLORE outings (PR #41).** Original content only (host-grepped), save v8 (rule 3).
+    - **Gate:** Stage II+ (`kBaby2`, like TRAIN / SPAR / ADVENTURE / COLOSSEUM); Egg /
+      Stage I show `AT STAGE II` + the time to the next stage. Sick / injured, starving or
+      asleep pets are refused with a message (the page's refuse shake; hurt_0/1 stays).
+    - **Trip** (`tama_outing.h`, pure): departure costs 1 hunger heart only (no DP, weight,
+      injury or battle record). Back after `kOutingMinutes` 20 (`explore_cd`, ticked by
+      `TickMinute`, so the RTC catch-up replays it) **or** `kOutingSteps` 300 steps walked
+      since departure (`FeedSteps`), whichever first. Then `kBack` waits for CLAIM (no
+      timer, no sleep / disturbance interaction: claiming never wakes or counts a disturb).
+      CANCEL (away only) refunds the heart, no find. EXPLORE again = progress / claim.
+      A reboot keeps place, minutes and steps (in the save).
+    - **Claim** (`outing::Outcome`): wild foe first (`WildPercent` = 12 + steps_today/200 +
+      trip steps/100, max 35 %, only with no foe waiting) → `pending_foe` + Field Guide,
+      fought from SPAR's `WILD <name>!` slot with every battle rule (DP, -4 g, injury,
+      record, earnings, encounter beat); else NPC heart (35 %), coins (30 %), item (35 %).
+    - **Coins:** `earn::kExplore` (appended, its own `earn_explore` counter), 5-40 CR a
+      find, daily cap 80 (`kExploreDailyCapValue`); a capped find becomes an item. Messages
+      end with `+N CR`; `get_status.earnings` lists `explore`.
+    - **Items:** PR #37 catalogue: meals 1..17 (never the free ration), all 16 snacks, the
+      6 supplements (land in FEED), or an unowned accessory (1/6: everyday ones, or today's
+      festival one; owned never drops again; lands in HOME > ACC).
+    - **UI:** 5 icon place tiles (`ui_icons::kPlace*`, 44 x 34, 44 px columns, select then
+      GO, rebuilt via `panel_dirty_`), GO names the place (`-1 HUN`, stays tappable when
+      blocked so the refusal shows). Away: a card with the place icon, `MM:SS left` (+ a
+      cyan bar, interpolated between minute ticks) and `n / 300 steps` (+ a green bar),
+      updated from `Tick()` without rebuilding; CANCEL. Back: CLAIM. Habitat badge: a map
+      pin + progress strip at (`kHabW - 27`, 67) under the light button, cyan away / blinking
+      green back, never during `fight_shown()`.
+    - **Voice / status:** `self.tama.care action=explore` (item = place, `status`, `claim`,
+      `cancel`) and `action=explore_cancel`; `get_status.outing` (state, place,
+      minutes_left, steps, progress_percent, explore coins today / cap).
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -990,6 +1034,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   CARE, SHOP for items on sale only (owned gear leaves the shelf), shot-meter damage
   1 / 1 + 1 / 4 HP for both sides, `angry.bin` once per new opponent (classic flow: idle,
   attack on a shot, hurt / happy) (§0.2 rule 30). On-device check pending.
+- **EXPLORE outings + 1-2-4 damage (PR #41):** EXPLORE from Stage II as a 20 min / 300-step
+  trip (-1 hunger, CLAIM / CANCEL, live MM:SS + step bars, habitat map pin), finds = NPC
+  hearts, capped `kExplore` coins, current meals / snacks / supplements / unowned
+  accessories or a wild foe for SPAR, save v8; shot-meter DOUBLE is one roll for 2 HP
+  (§0.2 rules 30-31). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -1022,6 +1071,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     network time); without one the pet never goes to bed (babies still nap)
   - a catch-up uses the current time zone offset for the whole replayed span
   - battle balance (hit chances, foe strength, cup difficulty) is only host-simulated so far
+  - EXPLORE finds have no art of their own (the log names them); the trip timer counts
+    minutes of sim time, so a stopped clock (no RTC) still ends a trip after 20 ticks
   - coin payouts and caps are tuned on paper / host tests only; with no clock the daily
     caps follow the pet's age in days
   - shop tiles show no names (the action button and voice do); wearable thumbnails sit on a

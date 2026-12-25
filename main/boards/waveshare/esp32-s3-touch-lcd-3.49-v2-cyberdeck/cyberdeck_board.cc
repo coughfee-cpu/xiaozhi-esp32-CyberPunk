@@ -865,8 +865,11 @@ private:
             "Holo-Mochi, Yuzu-Fizz; unstocked food is bought with credits), pet (a head pat, +1 "
             "happiness at most every 18 s), clean_poop, clean_room (deep clean that cures "
             "sickness, 20 credits), play, daycare_on / daycare_off (Anya auto-cares offline and "
-            "turns the lights off at bedtime), explore (Stage IV+; `item` = Neon Alley, Akiba "
-            "Grid, Chrome Docks, Sky-Spire or Undercity Sewer, else random), mate (Stage IV+ with 5/5 "
+            "turns the lights off at bedtime), explore (an outing, Stage II+, awake and healthy, "
+            "1 hunger heart: `item` = Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire or Undercity "
+            "Sewer, else random; the pet is back after 20 min or 300 steps; explore again then "
+            "claims the find: an NPC heart, coins, an item or a wild foe for VS; while away it "
+            "reports progress; item cancel or action explore_cancel brings it home early), mate (Stage IV+ with 5/5 "
             "hearts; `item` = the partner's name, else the first eligible one; then a new egg "
             "must be chosen with self.tama.select_egg), lights_off / lights_on (at bedtime turn "
             "the lights off, or it costs a care mistake after 30 min; a sleeping pet can't eat or "
@@ -878,7 +881,7 @@ private:
                 const std::string item = properties["item"].value<std::string>();
                 static const char* const kActions[] = {
                     "feed_food", "feed_snack", "feed", "pet",     "clean_poop", "clean_room", "play",
-                    "daycare_on", "daycare_off", "explore", "mate", "lights_off", "lights_on", "wake"};
+                    "daycare_on", "daycare_off", "explore", "explore_cancel", "mate", "lights_off", "lights_on", "wake"};
                 bool known = false;
                 for (const char* a : kActions) {
                     known = known || action == a;
@@ -886,7 +889,7 @@ private:
                 if (!known) {
                     return std::string(
                         "error: action must be feed_food, feed_snack, pet, clean_poop, clean_room, play, "
-                        "daycare_on, daycare_off, explore, mate, lights_off, lights_on or wake");
+                        "daycare_on, daycare_off, explore, explore_cancel, mate, lights_off, lights_on or wake");
                 }
                 tama::Result r = TamaGame::GetInstance().Care(action, item);
                 return std::string(r.ok ? "ok: " : "not done: ") + r.msg;

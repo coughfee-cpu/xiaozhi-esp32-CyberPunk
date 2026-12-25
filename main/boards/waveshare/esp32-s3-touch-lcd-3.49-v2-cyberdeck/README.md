@@ -350,9 +350,18 @@ ES7210 reference channel. The Cyberdeck differences are:
     and LIGHTS ON / OFF. Cleaning plays a flush: water floods the floor, a
     foamy wave washes the piles off-screen, then sparkles.
   - **!:** what's wrong, with a one-tap fix for each.
-  - **EXPL (Stage IV+):** Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire,
-    Undercity Sewer. A trip costs 1 hunger and has a 20 min cooldown: meet one of
-    the place's 2 NPCs (+1 heart), or find credits, food or a wearable.
+  - **EXPLORE (map pin, Stage II+):** an outing. Pick one of 5 place icons
+    (Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire, Undercity Sewer), then GO
+    (-1 hunger heart; no DP, weight or battle record). The pet comes back after
+    20 minutes **or** 300 steps walked, whichever comes first: the card shows
+    `MM:SS left` and `n / 300 steps` with two bars, and a small map pin under the
+    light button on the habitat (blinking green when it's back). CANCEL brings
+    it home early (hunger refunded, no find). CLAIM shows the find: a heart from
+    one of the place's NPCs, 5-40 CR (`explore` coins, 80 CR a day), a meal /
+    snack / supplement for FEED, an accessory you don't own yet for HOME > ACC,
+    or a wild foe that followed it home (fight it from SPAR's `WILD` slot, with
+    the normal battle costs). Sick, starving or sleeping pets can't leave; a
+    trip survives a reboot.
   - **SHOP (ITEM icon):** five pixel-icon tabs, BG (framed picture) / FOOD
     (rice bowl) / SNACK (cupcake) / SUPP (bottle) / ACC (crown); your wallet is
     in the title. Only things for sale are shown: tiles with their own art
@@ -412,7 +421,7 @@ ES7210 reference channel. The Cyberdeck differences are:
     4 s locks it at 40 (a SINGLE), so a fight never waits forever. The bar
     has three coloured bands, each exactly its outcome: green SINGLE (1-49,
     one pip: 1 projectile, 1 HP), cyan DOUBLE (50-84, two pips: 2 staggered
-    projectiles, 1 HP each), hot-pink CRITICAL (85-100, four pips: one big
+    projectiles, one roll for 2 HP), hot-pink CRITICAL (85-100, four pips: one big
     projectile flickering white / hot pink for 4 HP, the only best attack),
     with a divider at each cutoff. Stage I-II pets still blow the bubble. Like
     the classic v-pets, the pet and the first foe show their `angry` pose once,
@@ -421,8 +430,8 @@ ES7210 reference channel. The Cyberdeck differences are:
     shot flies, `hurt` when hit or beaten and `happy` when they win.
   - **Battle (1v1):** pet on the left, foe on the right, 10 HP pips over each,
     at most 6 rounds. The gauge stop is the shot meter (1-100): SINGLE (1-49)
-    fires one shot for 1 HP, DOUBLE (50-84) two separately rolled shots for
-    1 HP each, CRITICAL (85-100) one shot for 4 HP; foes and the 2v2 ally use
+    fires one shot for 1 HP, DOUBLE (50-84) two shots on one roll for 2 HP
+    (both land or both miss, never 1 HP), CRITICAL (85-100) one shot for 4 HP; foes and the 2v2 ally use
     the same table. The pet shoots first, then
     the foe if it still stands; 0 HP ends it at once. After round 6 more HP
     wins, then higher power, then a coin flip.
@@ -488,7 +497,8 @@ ES7210 reference channel. The Cyberdeck differences are:
   | COLOSSEUM | base + 10 + 10 × cup per round; champion purse (150 / 300 / 500 / 1000, Tag 400 / Tag Masters 1200) + Mega Masters 400 / Tag 150 / Tag Masters 300 | DP-limited |
   | WC | 3 per pile flushed, DEEP CLEAN cure 15 | 40 |
   | Evolving | 20 × the new stage number (I 20 ... Super 140), once per stage | - |
-  | Play / explore | tips and finds as before | - |
+  | EXPLORE | 5-40 per coin find on a claimed trip (a capped find becomes an item) | 80 |
+  | Play | tips as before | - |
 
   `self.tama.get_status` has an `earnings` object: today per source, the
   caps, today's total and the lifetime total.
@@ -504,7 +514,8 @@ ES7210 reference channel. The Cyberdeck differences are:
   added the sleep cycle, v4 the Stage I-VI fields, training, battle record,
   cups, trophies and Field Guide, v5 DP, adventure areas and trophy ids,
   v6 the grouped shop, v7 the coin counters (an old save keeps everything
-  and starts with today's counters at 0);
+  and starts with today's counters at 0), v8 the EXPLORE trip and its coin
+  counter (a v7 save loads with every field kept and no trip running);
   v1-v4 saves, in NVS or the microSD mirror, are migrated with everything
   kept: a v4 pet keeps its stage and record, gets full DP, and cups it already
   won count as trophy ids). Actions and events are saved within a
@@ -583,8 +594,9 @@ ES7210 reference channel. The Cyberdeck differences are:
   - `self.tama.care` (`action`, optional `item`): `feed_food`, `feed_snack`
     (`item` names a meal or snack, e.g. `Synth-Noodles`, `Neon-Boba`; else a
     stocked favourite first), `pet`, `clean_poop`, `clean_room`, `play`,
-    `daycare_on`, `daycare_off`, `explore` (`item` = one of the 5 places, else
-    random), `mate` (`item` = partner, else the first with 5/5 hearts),
+    `daycare_on`, `daycare_off`, `explore` (starts a trip: `item` = one of the
+    5 places, else random; while away it reports progress, once back it claims;
+    `item` = `status` / `claim` / `cancel`), `explore_cancel`, `mate` (`item` = partner, else the first with 5/5 hearts),
     `lights_off`, `lights_on`.
   - `self.tama.select_egg` (`egg` = `egg_1`..`egg_7` or a name word such as
     `neon_bio`, `chrome_core`, `plasma`, `tide`, `glitch`, `solar`, `omega`; `restart`):
