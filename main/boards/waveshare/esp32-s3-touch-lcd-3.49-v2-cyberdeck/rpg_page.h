@@ -12,15 +12,16 @@
 // [ RPG ] tab (Phase 4A): side-scrolling lane on the left (kLaneW x 150,
 // composed into a PSRAM RGB565 image on the page timer) and a 210 px control
 // panel on the right: HUD (zone, HP, Lv / EXP, shared wallet, care-buff dot),
-// a MENU drawer button and 4 thumb buttons (ATK, SK1, SK2, DASH; 100 x 44,
+// a MENU drawer button (step-chest badge) and 4 thumb buttons (ATK, SK1, SK2, DASH; 100 x 44,
 // never overlapping, no gesture bubble / scroll chain). The drawer (GEAR /
-// ZONE / JOB) covers the lane and pauses the simulation; it is rebuilt from
+// ZONE / JOB / SKILL / HOME, Phase 4B) covers the lane and pauses the simulation; it is rebuilt from
 // Tick() via dirty_, never inside the tapped row (CLAUDE.md rule 24).
 // Everything runs on the LVGL task; the engine is reached through RpgGame::Run
 // and no flash / SD I/O ever happens here (art comes from RpgCache in PSRAM).
 class RpgPage {
 public:
-    enum class Sfx : uint8_t { kButton, kHit, kCrit, kHurt, kDodge, kCounter, kLoot, kLevel, kDefeat };
+    enum class Sfx : uint8_t { kButton, kHit, kCrit, kHurt, kDodge, kCounter, kLoot, kLevel, kDefeat, kWorld, kChest,
+                               kPromote };
     static constexpr uint32_t kTickMs = 40;  // 25 FPS lane
 
     void Build(lv_obj_t* parent);
@@ -29,10 +30,16 @@ public:
     void SetSfx(std::function<void(Sfx)> sfx) { sfx_ = std::move(sfx); }
     // Shared wallet for the HUD (TamaGame::Credits, polled by the display).
     void SetWallet(uint32_t credits) { wallet_ = credits; }
+    // Safehouse theme colour (0: none) for the ANYA HUD accent (Phase 4B).
+    uint32_t accent() const { return accent_; }
 
 private:
-    enum class Tab : uint8_t { kGear, kZone, kJob };
-    enum Action : uint8_t { kActTab = 1, kActClose, kActSel, kActGo, kActSalvage, kActZone, kActJob };
+    enum class Tab : uint8_t { kGear, kZone, kJob, kSkill, kHome };
+    static constexpr int kTabs = 5;
+    enum Action : uint8_t {
+        kActTab = 1, kActClose, kActSel, kActGo, kActSalvage, kActZone, kActJob,
+        kActCraft, kActPromote, kActClaim, kActTrain, kActCook, kActSpot, kActRest
+    };
 
     static void OnLaneEvent(lv_event_t* e);
     static void OnButton(lv_event_t* e);
@@ -46,6 +53,9 @@ private:
     void BuildGear();
     void BuildZone();
     void BuildJob();
+    void BuildSkill();
+    void BuildHome();
+    void ApplyHeroArt(int job);
     lv_obj_t* DrawerRow(const char* text, uint32_t color, uint8_t action, int arg, bool enabled);
     void UpdateHud();
     void SetDrawer(bool open, Tab tab);
@@ -66,12 +76,14 @@ private:
     lv_obj_t* cd_fill_[3] = {};  // SK1, SK2, DASH cooldown bars
     lv_obj_t* drawer_ = nullptr;
     lv_obj_t* drawer_list_ = nullptr;
+    lv_obj_t* chest_badge_ = nullptr;  // on MENU: step chests ready (not clickable)
+    lv_obj_t* chest_count_ = nullptr;
 
     uint16_t* frame_ = nullptr;     // kLaneW x kLaneH (PSRAM)
     uint16_t* pool_ = nullptr;      // procedural art (PSRAM)
     uint16_t* icons_ = nullptr;     // drawer icons on the panel colour (PSRAM)
     lv_image_dsc_t lane_dsc_{};
-    static constexpr int kIconSlots = 8 + 4 + 3 + 3 + 1;  // weapons, cyberware, plans, snacks, scrap
+    static constexpr int kIconSlots = 8 + 4 + 6 + 3 + 1;  // weapons, cyberware, plans, snacks, scrap
     lv_image_dsc_t icon_dsc_[kIconSlots]{};
     rpg::render::LaneAssets assets_{};
     rpg::render::FxList fx_{};
@@ -88,7 +100,10 @@ private:
     uint32_t hud_wallet_ = UINT32_MAX;
     Tab tab_ = Tab::kGear;
     int sel_ = -1;               // GEAR: selected inventory slot
-    int art_zone_ = -1, art_job_ = -1;
+    int art_zone_ = -1, art_job_ = -1, art_tier_ = -1, art_wpn_ = -2, art_rar_ = -1;
+    int8_t art_safe_[3] = {-2, -2, -2};
+    uint32_t accent_ = 0;
+    int hud_chests_ = -1;
     uint32_t msg_seq_ = 0;
     int64_t msg_until_us_ = 0;
     // HUD cache (labels only change when the value does).

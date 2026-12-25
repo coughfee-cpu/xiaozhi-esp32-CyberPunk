@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "sprite_facing.h"
+#include "tama_art.h"
 
 static_assert(rpg::art::kCell * rpg::art::kCell == 1024, "pool cells are 32 x 32");
 
@@ -116,7 +117,10 @@ constexpr int kSkyOff = 0;
 constexpr int kFarOff = kSkyOff + art::kLaneW * art::kLaneH;
 constexpr int kMidOff = kFarOff + art::kFarW * art::kFarH;
 constexpr int kHeroOff = kMidOff + art::kMidW * art::kMidH;
-constexpr int kRestOff = kHeroOff + 3 * 1024;
+constexpr int kFurnPx = tama::art::kFurnW * tama::art::kFurnH;
+constexpr int kFurnOff = kHeroOff + art::kHeroPoses * 1024;
+constexpr int kRestOff = kFurnOff + 4 * kFurnPx;
+static_assert(tama::art::kFurnW == 32 && tama::art::kFurnH == 26, "pool size uses 32 x 26 furniture");
 
 }  // namespace
 
@@ -129,17 +133,39 @@ void RebuildZone(uint16_t* pool, Zone zone, LaneAssets& out) {
     out.mid = Make(pool + kMidOff, art::kMidW, art::kMidH);
 }
 
-void RebuildHero(uint16_t* pool, Job job, LaneAssets& out) {
-    for (int f = 0; f < 3; f++) {
+void RebuildHero(uint16_t* pool, Job job, int tier, int weapon_kind, int rarity, LaneAssets& out) {
+    for (int f = 0; f < art::kHeroPoses; f++) {
         uint16_t* px = pool + kHeroOff + f * 1024;
-        art::DrawHero(px, job, f == 1 ? 1 : 0, f == 2);
+        art::DrawHeroPose(px, job, tier, static_cast<art::HeroPose>(f), weapon_kind, rarity);
         out.hero[f] = Make(px, art::kCell, art::kCell);
     }
 }
 
+void RebuildSafehouse(uint16_t* pool, const int8_t pieces[3], LaneAssets& out) {
+    uint16_t* glow = pool + kFurnOff + 3 * kFurnPx;
+    for (int s = 0; s < 3; s++) {
+        out.furn[s] = Img{};
+        if (pieces[s] < 0) continue;
+        uint16_t* px = pool + kFurnOff + s * kFurnPx;
+        tama::art::DrawFurniture(px, glow, pieces[s]);
+        out.furn[s] = Make(px, tama::art::kFurnW, tama::art::kFurnH);
+    }
+}
+
+art::HeroPose PickHeroPose(const Engine& e, uint32_t tick) {
+    using art::HeroPose;
+    if (e.hurt_anim_ms() > 0) return HeroPose::kHurt;
+    if (e.dash_ms() > 0) return e.dash_ms() > kDashIframeMs / 2 ? HeroPose::kDash0 : HeroPose::kDash1;
+    if (e.attack_anim_ms() > 0) return e.attack_anim_ms() > 160 ? HeroPose::kAttack0 : HeroPose::kAttack1;
+    if (e.walking()) return static_cast<HeroPose>(static_cast<int>(HeroPose::kWalk0) + (tick / 3) % 4);
+    return (tick / 12) & 1 ? HeroPose::kIdle1 : HeroPose::kIdle0;
+}
+
 void BuildProcedural(uint16_t* pool, Zone zone, Job job, LaneAssets& out) {
     RebuildZone(pool, zone, out);
-    RebuildHero(pool, job, out);
+    RebuildHero(pool, job, 0, -1, 0, out);
+    const int8_t none[3] = {-1, -1, -1};
+    RebuildSafehouse(pool, none, out);
     Pool p{pool, kRestOff};
     for (int n = 0; n < kNpcKinds; n++)
         for (int f = 0; f < 2; f++) {
@@ -163,6 +189,9 @@ void BuildProcedural(uint16_t* pool, Zone zone, Job job, LaneAssets& out) {
         px = p.Take(art::kNodeW * art::kNodeH);
         art::DrawNode(px, i == 1);
         out.node[i] = Make(px, art::kNodeW, art::kNodeH);
+        px = p.Take(art::kNodeW * art::kNodeH);
+        art::DrawHerbNode(px, i == 1);
+        out.herb[i] = Make(px, art::kNodeW, art::kNodeH);
     }
     for (int i = 0; i < 4; i++) {
         px = p.Take(art::kBirdW * art::kBirdH);
@@ -365,6 +394,53 @@ void FxList::Tick(int ms) {
     shake_ms = std::max(0, shake_ms - ms);
 }
 
+// ------------------------------------------------------------------ weather
+
+void WeatherOverlay(uint16_t* frame, Weather w, uint32_t tick) {
+    switch (w) {
+        case Weather::kNeonRain: {
+            static constexpr uint16_t kRain[2] = {art::Rgb(0x5AA8FF), art::Rgb(0xC040FF)};
+            for (int i = 0; i < 48; i++) {
+                const int x0 = static_cast<int>((i * 37u + tick * 5u) % (kLaneW + 40)) - 20;
+                const int y0 = static_cast<int>((i * 53u + tick * 9u) % kLaneH);
+                for (int k = 0; k < 4; k++) {
+                    const int x = x0 - k, y = y0 + 2 * k;
+                    if (x >= 0 && x < kLaneW && y >= 0 && y < kLaneH) frame[y * kLaneW + x] = kRain[i & 1];
+                }
+            }
+            break;
+        }
+        case Weather::kAcidSmog: {
+            // Dithered green haze over the skyline (a checker of 50 % blends).
+            const uint16_t haze = art::Rgb(0x6A8A2A);
+            for (int y = 0; y < art::kStreetY; y++) {
+                uint16_t* row = frame + y * kLaneW;
+                for (int x = (y + static_cast<int>(tick / 6)) & 1; x < kLaneW; x += 2) {
+                    row[x] = static_cast<uint16_t>(((row[x] & 0xF7DE) >> 1) + ((haze & 0xF7DE) >> 1));
+                }
+            }
+            break;
+        }
+        case Weather::kDataStorm: {
+            // Glitch bars (rows shifted + tinted), and a flash every ~5 s.
+            for (int b = 0; b < 3; b++) {
+                const uint32_t h = (tick / 3 + b * 977u) * 2654435761u;
+                const int y = static_cast<int>(h % kLaneH);
+                uint16_t* row = frame + y * kLaneW;
+                memmove(row + 4, row, (kLaneW - 4) * 2);
+                for (int x = 0; x < kLaneW; x += 3) row[x] = kMagenta;
+            }
+            if (tick % 125 < 2) {
+                for (int y = 0; y < art::kFarY + 10; y++)
+                    for (int x = 0; x < kLaneW; x++) frame[y * kLaneW + x] |= 0x8410;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 // ------------------------------------------------------------------ lane
 
 int CameraX(const Engine& e) {
@@ -403,8 +479,8 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
                          false);
                     break;
                 case Thing::kNode:
-                    Blit(frame, kLaneW, kLaneH, a.node[t.state ? 1 : 0], sx - art::kNodeW, kFeetY - 2 * art::kNodeH + 1, 2,
-                         false);
+                    Blit(frame, kLaneW, kLaneH, (t.sub == kNodeHerb ? a.herb : a.node)[t.state ? 1 : 0], sx - art::kNodeW,
+                         kFeetY - 2 * art::kNodeH + 1, 2, false);
                     break;
                 case Thing::kExit:
                     Blit(frame, kLaneW, kLaneH, a.exit, sx - art::kExitW / 2, kFeetY - art::kExitH * 2 + 1, 2, false);
@@ -419,12 +495,29 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
                         bx += t.timer / 10;
                     }
                     if (by > -40) Blit(frame, kLaneW, kLaneH, a.bird[f], bx, by, sc, false);
+                    if (t.sub == kBirdCourier && by > -40) {  // the parcel, blinking until tapped
+                        Fill(frame, bx + 4, by + sc * a.bird[0].h - 4, bx + 9, by + sc * a.bird[0].h + 1,
+                             (tick & 4) ? kYellow : art::Rgb(0xFF9F1C));
+                        if (!(t.flags & kFlagFled) && (tick & 8)) DrawText(frame, kLaneW, kLaneH, bx + 2, by - 9, "!", kYellow, 1);
+                    }
                     break;
                 }
                 case Thing::kNpc: {
                     const Npc n = static_cast<Npc>(t.sub);
                     if (n == Npc::kSafeRoom) {
+                        // Safehouse spots: the back piece behind the door line (dimmed), then left / right.
+                        constexpr int kSpotDx[3] = {-68, 62, 130};
+                        const int fh = 2 * tama::art::kFurnH;
+                        if (a.furn[1].ok()) {
+                            Blit(frame, kLaneW, kLaneH, a.furn[1], sx + kSpotDx[1] - tama::art::kFurnW, kFeetY - fh - 5, 2, false);
+                        }
                         Blit(frame, kLaneW, kLaneH, a.door, sx - art::kDoorW, kFeetY - 2 * art::kDoorH + 1, 2, false);
+                        for (int s : {0, 2}) {
+                            if (a.furn[s].ok()) {
+                                Blit(frame, kLaneW, kLaneH, a.furn[s], sx + kSpotDx[s] - tama::art::kFurnW, kFeetY - fh + 1, 2,
+                                     false);
+                            }
+                        }
                         break;
                     }
                     if (n == Npc::kRamenStall) {
@@ -476,13 +569,18 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
     // Player.
     {
         const int sx = px - cam;
-        const int idx = e.attack_anim_ms() > 0 ? 2 : (e.walking() && step ? 1 : 0);
-        const Img& img = a.hero[idx];
-        int ox = sx - art::kCell;
-        if (e.dash_ms() > 0) ox += e.facing_left() ? 10 : -10;  // dash back-step
-        const uint16_t flash = (e.dash_ms() > 0 && (tick & 1)) ? kCyan : 0;
-        Blit(frame, kLaneW, kLaneH, img, ox, kFeetY - art::kCell * kCharScale + 1, kCharScale,
-             tama::MirrorFor(e.facing_left(), img.faces_left), flash);
+        const art::HeroPose pose = PickHeroPose(e, tick);
+        const Img& img = a.hero[static_cast<int>(pose)];
+        const int ox = sx - art::kCell;
+        const bool mirror = tama::MirrorFor(e.facing_left(), img.faces_left);
+        const int fy = kFeetY - art::kCell * kCharScale + 1;
+        if (e.dash_ms() > 0) {  // after-images trailing the dash
+            const int back = e.facing_left() ? 1 : -1;
+            Blit(frame, kLaneW, kLaneH, img, ox + back * 26, fy, kCharScale, mirror, art::Rgb(0x0A3A4A));
+            Blit(frame, kLaneW, kLaneH, img, ox + back * 13, fy, kCharScale, mirror, art::Rgb(0x0E6A80));
+        }
+        const uint16_t flash = e.hurt_anim_ms() > 200 && (tick & 1) ? kWhite : 0;
+        Blit(frame, kLaneW, kLaneH, img, ox, fy, kCharScale, mirror, flash);
         if (e.turret_ms() > 0) {  // Techie turret hovering behind
             const int tx = sx + (e.facing_left() ? 26 : -34);
             Fill(frame, tx, kFeetY - 58, tx + 7, kFeetY - 53, art::Rgb(0x5A6A80));
@@ -510,6 +608,29 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
             Blit(frame, kLaneW, kLaneH, img, x - img.w / 2, f.y - img.h / 2, 1, f.value < f.x);
         } else if (f.kind == 4 && f.word != nullptr) {
             DrawText(frame, kLaneW, kLaneH, sx - TextWidth(f.word, 1) / 2, f.y - rise / 2, f.word, f.color, 1);
+        }
+    }
+    WeatherOverlay(frame, e.weather(), tick);
+    // World status: weather, a live event, the rest buff (top right, under the log line).
+    {
+        static constexpr const char* kTag[kWeathers] = {"", "RAIN", "SMOG", "STORM"};
+        static constexpr uint32_t kTagColor[kWeathers] = {0, 0x5AA8FF, 0x9AFF3A, 0xFF2E97};
+        const int w = static_cast<int>(e.weather());
+        int y = 16;
+        if (w > 0) {
+            DrawText(frame, kLaneW, kLaneH, kLaneW - 6 - TextWidth(kTag[w], 1), y, kTag[w], art::Rgb(kTagColor[w]), 1);
+            y += 8;
+        }
+        char buf[24];
+        if (e.active_event() == WorldEvent::kMerchantSale || e.active_event() == WorldEvent::kFestival) {
+            snprintf(buf, sizeof(buf), "%s %d", e.active_event() == WorldEvent::kMerchantSale ? "SALE" : "FEST",
+                     e.event_ms_left() / 1000);
+            DrawText(frame, kLaneW, kLaneH, kLaneW - 6 - TextWidth(buf, 1), y, buf, kYellow, 1);
+            y += 8;
+        }
+        if (e.rest_buff_ms() > 0) {
+            snprintf(buf, sizeof(buf), "REST %d", e.rest_buff_ms() / 1000);
+            DrawText(frame, kLaneW, kLaneH, kLaneW - 6 - TextWidth(buf, 1), y, buf, kGreen, 1);
         }
     }
     // Edge hints for walking (faint arrows inside the tap zones).

@@ -155,6 +155,8 @@ private:
     // ANYA page
     lv_obj_t* portrait_panel_ = nullptr;
     lv_obj_t* focus_badge_ = nullptr;
+    lv_obj_t* anya_hud_ = nullptr;       // ANYA HUD frame: border = the RPG Safehouse theme (Phase 4B)
+    uint32_t anya_accent_ = 0xFFFFFFFF;
     lv_obj_t* anya_status_label_ = nullptr;
     lv_obj_t* affection_bar_ = nullptr;
     lv_obj_t* affection_label_ = nullptr;

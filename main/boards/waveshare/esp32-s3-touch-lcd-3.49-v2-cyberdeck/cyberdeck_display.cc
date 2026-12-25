@@ -596,7 +596,12 @@ void CyberdeckDisplay::SetupUI() {
                 break;
             case RpgPage::Sfx::kLoot:
             case RpgPage::Sfx::kLevel:
+            case RpgPage::Sfx::kChest:
+            case RpgPage::Sfx::kPromote:
                 sound = Lang::Sounds::OGG_SUCCESS;
+                break;
+            case RpgPage::Sfx::kWorld:  // a world event chime
+                sound = Lang::Sounds::OGG_EXCLAMATION;
                 break;
             default:
                 break;
@@ -763,6 +768,7 @@ void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
     lv_obj_set_size(hud, 496, CYBERDECK_VIEW_HEIGHT - 4);
     lv_obj_set_pos(hud, 142, 2);
     lv_obj_set_style_border_color(hud, lv_color_hex(kColorCyan), 0);
+    anya_hud_ = hud;
     lv_obj_set_style_border_width(hud, 1, 0);
     lv_obj_set_style_radius(hud, 4, 0);
 
@@ -1509,6 +1515,15 @@ void CyberdeckDisplay::OnUiTick() {
     }
     if (active_tab_ == kTabTama) {
         tama_page_.PollScroll();  // resumes the habitat if a SCROLL_END was missed
+    }
+    // Safehouse theme (RPG HOME): the placed back piece tints the ANYA HUD frame.
+    if (ui_ticks_ % 20 == 0 && active_tab_ == kTabAnya && anya_hud_ != nullptr && !busy) {
+        uint32_t accent = 0;
+        RpgGame::GetInstance().Run([&](rpg::Engine& eng) { accent = eng.safehouse_accent(); });
+        if (accent != anya_accent_) {
+            anya_accent_ = accent;
+            lv_obj_set_style_border_color(anya_hud_, lv_color_hex(accent != 0 ? accent : kColorCyan), 0);
+        }
     }
     // The TAMA tab label blinks red while the pet needs care (seen from any tab).
     if (ui_ticks_ % 5 == 0 && tab_buttons_[kTabTama] != nullptr) {

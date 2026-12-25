@@ -5,7 +5,8 @@
 
 #include "rpg_types.h"
 
-// [ RPG ] Phase 4A data tables (zones, jobs, skills, foes, loot). Pure C++,
+// [ RPG ] data tables (Phase 4A zones, jobs, skills, foes, loot; Phase 4B
+// tiers, life skills, recipes, weather, aging, chests, events, Safehouse). Pure C++,
 // host-tested. Every name is original; consumables are halal (no pork, ham,
 // gelatin or alcohol: scripts/tests/test_cyberdeck_rpg.py greps this file).
 namespace rpg {
@@ -86,7 +87,15 @@ struct JobInfo {
     Skill skill[2];
 };
 constexpr uint8_t kTierLevel[kTiers] = {1, 10, 25};
-constexpr bool kTierActive[kTiers] = {true, false, false};  // Phase 4B turns on 2 / 3
+constexpr bool kTierActive[kTiers] = {true, true, true};  // Phase 4B: promotions at Lv 10 / 25
+// Per-tier growth (cumulative, never reset by a promotion or a job swap).
+constexpr int16_t kTierHp[kTiers] = {0, 14, 32};
+constexpr int8_t kTierAtk[kTiers] = {0, 3, 7};
+constexpr int8_t kTierCrit[kTiers] = {0, 2, 5};
+constexpr uint8_t kTierSkillMultPct[kTiers] = {100, 125, 150};  // SK1 / SK2 damage, heal, DoT, stun
+constexpr uint8_t kTierSkillCdPct[kTiers] = {100, 90, 80};      // ... and cooldown
+inline constexpr const char* kTierSkillSuffix[kTiers] = {"", "+", "++"};
+constexpr int kPrestigeMax = 4;  // COLOSSEUM trophies: +1 ATK each from Tier 2 (a bonus, never a lock)
 
 inline constexpr JobInfo kJobTable[kJobs] = {
     {{"Merc", "Chrome Solo", "Cyber-Reaper"}, 12, 3, 8,
@@ -164,8 +173,12 @@ inline constexpr const char* kWeaponNames[kWeaponKinds] = {"Pistol", "Rifle", "B
                                                           "Grenade", "Wrench", "Scrap Club", "Slingshot"};
 constexpr int kCyberKinds = 4;
 inline constexpr const char* kCyberNames[kCyberKinds] = {"Optic Lens", "Reflex Arm", "Leg Servo", "Neural OS"};
-constexpr int kBlueprintKinds = 3;  // Phase 4B: FURN / Safehouse plans
-inline constexpr const char* kBlueprintNames[kBlueprintKinds] = {"Neon Sign Plan", "Arcade Plan", "Planter Plan"};
+// Blueprints build [ TAMA ] FURN pieces for the Safehouse (tama_data.h
+// kFurnTable ids, the everyday pieces 6..11): no second furniture catalogue.
+constexpr int kBlueprintKinds = 6;
+inline constexpr const char* kBlueprintNames[kBlueprintKinds] = {"Floor Lamp Plan", "Arcade Plan", "Planter Plan",
+                                                                "Beanbag Plan", "Retro TV Plan", "Bookshelf Plan"};
+inline constexpr uint8_t kBlueprintFurn[kBlueprintKinds] = {10, 6, 7, 8, 9, 11};
 constexpr int kSnackKinds = 3;  // halal Anya treats
 inline constexpr const char* kSnackNames[kSnackKinds] = {"Pandan Data-Bun", "Mango Data-Drop", "Teh Tarik Byte"};
 
@@ -187,6 +200,110 @@ inline constexpr NpcInfo kNpcTable[kNpcKinds] = {
     {"Citizen", "npc_citizen", 0x8A7BFF, 0x3A2A20},
     {"Guard", "npc_guard", 0x3A4A6A, 0x101010},
 };
+
+// ================================================================== Phase 4B
+
+// ------------------------------------------------------------ life skills
+enum class LifeSkill : uint8_t { kAthletics = 0, kCooking, kBioBotany, kCrafting, kTechModding, kScavenging, kCount };
+constexpr int kLifeSkills = static_cast<int>(LifeSkill::kCount);
+inline constexpr const char* kLifeSkillNames[kLifeSkills] = {"Athletics", "Cooking", "Bio-Botany", "Crafting",
+                                                            "Tech/Modding", "Scavenging"};
+constexpr int kLifeMaxLevel = 50;
+// Level 1..50: level n needs 25 * (n - 1)^2 XP.
+constexpr int LifeLevel(uint32_t xp) {
+    int lv = 1;
+    while (lv < kLifeMaxLevel && xp >= 25u * static_cast<uint32_t>(lv) * static_cast<uint32_t>(lv)) lv++;
+    return lv;
+}
+constexpr uint32_t LifeXpFor(int level) {
+    return level <= 1 ? 0u : 25u * static_cast<uint32_t>(level - 1) * static_cast<uint32_t>(level - 1);
+}
+constexpr int kTrainXpPer100Steps = 5;   // the training slot (any skill but Athletics)
+constexpr int kDashTrimPerLevelMs = 10;  // Athletics: DASH cooldown -10 ms per level ...
+constexpr int kDashTrimMaxMs = 300;      // ... at most -300 ms
+constexpr int kMaxHerbs = 999, kMaxChips = 999;
+
+// Cooking at the Ramen Stall / Safehouse (Neon Alley): the dishes are
+// [ TAMA ] FEED items (tama_data.h meal / snack ids, delivered to the pet's
+// stock), so the menu stays one halal list.
+struct Recipe {
+    uint8_t snack;     // 0: meal id, 1: snack id (tama::MealInfo / SnackInfo)
+    uint8_t id;
+    uint8_t herbs;
+    uint8_t scrap;
+    uint8_t min_level; // Cooking level
+    uint8_t xp;
+};
+constexpr int kRecipes = 7;
+inline constexpr Recipe kRecipeTable[kRecipes] = {
+    {1, 3, 2, 1, 1, 10},     // Matcha-Agar (agar, plant-based)
+    {0, 15, 3, 2, 1, 14},    // Veggie Pasta
+    {0, 12, 2, 3, 3, 14},    // Fried Noodles
+    {1, 13, 1, 2, 5, 10},    // Popcorn
+    {0, 10, 3, 4, 8, 20},    // Chicken Rice
+    {1, 14, 3, 3, 12, 18},   // Kuih Lapis
+    {0, 17, 4, 5, 18, 26},   // Nasi Lemak
+};
+
+// ------------------------------------------------------------ weather
+enum class Weather : uint8_t { kClear = 0, kNeonRain, kAcidSmog, kDataStorm, kCount };
+constexpr int kWeathers = static_cast<int>(Weather::kCount);
+inline constexpr const char* kWeatherNames[kWeathers] = {"Clear Night", "Neon Rain", "Acid Smog", "Data Storm"};
+// Gameplay: Neon Rain +10 % drop chance; Acid Smog foes march 25 % slower and
+// give +15 % EXP; Data Storm skills recharge 25 % faster, foes hit +10 %.
+constexpr int kRainDropBonusPct = 10;
+constexpr int kSmogExpPct = 15;
+constexpr int kStormFoeAtkPct = 10;
+constexpr int kWeatherBlockMin = 180;  // a weather lasts a 3 h block of the local day
+// Deterministic from the local date + time (UTC+8 from the RTC / network); no
+// clock (date 0) = always Clear.
+constexpr Weather WeatherAt(int32_t yyyymmdd, int minute_of_day) {
+    if (yyyymmdd <= 0) return Weather::kClear;
+    const uint32_t block = static_cast<uint32_t>(minute_of_day < 0 ? 0 : minute_of_day % 1440) / kWeatherBlockMin;
+    uint32_t h = static_cast<uint32_t>(yyyymmdd) * 2654435761u ^ (block + 1) * 0x9E3779B9u;
+    h ^= h >> 15;
+    h *= 0x85EBCA6Bu;
+    h ^= h >> 13;
+    const uint32_t roll = h % 100;
+    return roll < 45 ? Weather::kClear : roll < 70 ? Weather::kNeonRain : roll < 85 ? Weather::kAcidSmog : Weather::kDataStorm;
+}
+
+// ------------------------------------------------------------ aging
+enum class AgeStage : uint8_t { kYouth = 0, kPrime, kVeteran, kLegend, kCount };
+constexpr int kAgeStages = static_cast<int>(AgeStage::kCount);
+inline constexpr const char* kAgeNames[kAgeStages] = {"Youth", "Prime", "Veteran", "Chromed Legend"};
+constexpr uint16_t kAgeDays[kAgeStages] = {0, 7, 30, 90};
+constexpr int kAgeLifeXpPct[kAgeStages] = {25, 0, 0, 0};  // Youth learns life skills faster
+constexpr int kAgeAtk[kAgeStages] = {0, 2, 2, 4};
+constexpr int kAgeCrit[kAgeStages] = {0, 0, 3, 4};
+constexpr int kAgeHp[kAgeStages] = {0, 0, 10, 20};
+constexpr uint32_t kAgeCatchUpMaxS = 7u * 86400u;  // like TAMA CatchUpTo: at most 7 days per jump
+constexpr uint32_t kMinValidEpoch = 1735689600u;   // 2025-01-01: older = clock not set
+constexpr AgeStage AgeStageFor(uint32_t days) {
+    return days >= kAgeDays[3] ? AgeStage::kLegend : days >= kAgeDays[2] ? AgeStage::kVeteran
+                                                     : days >= kAgeDays[1] ? AgeStage::kPrime : AgeStage::kYouth;
+}
+
+// ------------------------------------------------------------ step chests
+constexpr int kChests = 3;
+constexpr uint32_t kChestSteps[kChests] = {1000, 3000, 5000};
+
+// ------------------------------------------------------------ world events
+enum class WorldEvent : uint8_t { kNone = 0, kMerchantSale, kSupplyDrop, kCourier, kBounty, kFestival, kCount };
+inline constexpr const char* kEventNames[static_cast<int>(WorldEvent::kCount)] = {
+    "none", "Roving Merchant sale", "Supply drop", "Courier bird", "Overload Rogue bounty", "Festival crossover"};
+constexpr int kEventFirstMs = 90000;    // lane time (only while the RPG tab runs)
+constexpr int kEventEveryMs = 150000;   // + up to kEventJitterMs
+constexpr int kEventJitterMs = 60000;
+constexpr int kEventLastMs = 60000;     // sale / festival bonus window
+constexpr int kBountyCoins = 25;
+constexpr int kFestivalExpPct = 20;
+
+// ------------------------------------------------------------ safehouse
+constexpr int kSafeSpots = 3;  // left, center-back, right
+inline constexpr const char* kSafeSpotNames[kSafeSpots] = {"LEFT", "BACK", "RIGHT"};
+constexpr int kRestBuffMs = 180000;  // Safehouse Rest: full HP + this long ...
+constexpr int kRestAtkPerPiece = 2;  // ... +2 ATK per placed piece (max 3 pieces)
 
 // Experience to the next level.
 constexpr uint32_t ExpToNext(int level) { return 20u + static_cast<uint32_t>(level) * static_cast<uint32_t>(level) * 6u; }

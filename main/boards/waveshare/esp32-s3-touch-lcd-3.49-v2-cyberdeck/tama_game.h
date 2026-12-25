@@ -51,6 +51,15 @@ public:
     // pet's care quality (tama::Engine::good_care; false until loaded).
     uint32_t Credits() const;
     bool GoodCare() const;
+    // [ RPG ] Phase 4B: one locked read for RpgGame::Service.
+    struct RpgLink {
+        bool loaded = false;
+        bool good_care = false;
+        uint16_t furniture = 0;  // owned FURN bits (HOME > FURN)
+        int trophies = 0;        // COLOSSEUM trophy ids (RPG prestige)
+        int earn_rpg = 0;        // today's earn::kRpg credits
+    };
+    RpgLink GetRpgLink() const;
     // Copy of the engine for read-only queries (alert(), species(), ...).
     tama::Engine EngineCopy() const;
     // Local date as yyyymmdd, 0 while the clock is unknown (festival rooms,

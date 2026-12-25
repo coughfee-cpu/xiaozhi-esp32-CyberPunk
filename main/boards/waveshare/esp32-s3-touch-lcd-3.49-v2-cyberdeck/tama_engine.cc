@@ -1257,6 +1257,20 @@ Result Engine::OutingItem(const char* place) {
     return Ok(true, "%s: found %s (FEED > SNACK)", place, SnackInfo(snack).name);
 }
 
+bool Engine::GiveFood(bool snack, int id) {
+    uint8_t* slot = snack ? SnackSlot(id) : MealSlot(id);
+    if (slot == nullptr) return false;
+    *slot = Add(*slot, 1, 99);
+    return true;
+}
+
+int Engine::trophy_count() const {
+    int n = 0;
+    for (int id = 1; id <= kMaxTrophyId; id++)
+        if (has_trophy(id)) n++;
+    return n;
+}
+
 uint8_t* Engine::MealSlot(int meal) {
     if (meal >= 1 && meal < kFoods) return &s_.food_inv[meal];
     if (meal >= kFoods && meal < kMeals) return &s_.meal_inv2[meal - kFoods];

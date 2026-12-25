@@ -14,6 +14,9 @@ struct cJSON;
 // Thread-safe owner of the [ RPG ] lane game (Phase 4A).
 //   - Run(): the page's LVGL timer advances / drives the engine under the
 //     lock (input, Update, rendering). No I/O ever happens there.
+//   - Phase 4B: Service() also feeds the clock (weather, RTC aging), the
+//     owned TAMA furniture (Safehouse), COLOSSEUM trophies (prestige) and
+//     delivers cooked dishes into TAMA FEED (Engine::GiveFood, no Earn).
 //   - Service(): once a second from AnyaBehaviorManager's task. Pays the
 //     engine's coins into the shared [ TAMA ] wallet (tama::earn::kRpg via
 //     TamaGame::Do), returns Data-Snack affection for Anya, refreshes the
@@ -46,6 +49,13 @@ public:
     // SD art present (RpgCache), for status.
     void SetAssetsLoaded(bool loaded) { assets_loaded_.store(loaded); }
     bool assets_loaded() const { return assets_loaded_.load(); }
+    void SetAssetCounts(int hero, int enemy) {
+        hero_assets_.store(hero);
+        enemy_assets_.store(enemy);
+    }
+    // Phase 4B voice actions (self.rpg.action / claim_chests). Each returns a
+    // short message; ok = false when refused. Never during an LVGL callback.
+    bool Action(const char* action, const char* arg, char* msg, int size);
 
     // self.rpg.get_status (full) and the "rpg" field of self.cyberdeck.get_status.
     cJSON* StatusJson() const;
@@ -54,7 +64,7 @@ public:
 private:
     RpgGame() = default;
     bool SaveBlob(const rpg::SaveData& s);
-    static void AddCommon(cJSON* o, const rpg::Engine& e, bool assets);
+    void AddCommon(cJSON* o, const rpg::Engine& e) const;
 
     mutable std::mutex mutex_;
     rpg::Engine engine_;
@@ -63,6 +73,9 @@ private:
     std::atomic<bool> assets_loaded_{false};
     rpg::SaveData* sd_fallback_ = nullptr;  // freed by Load()
     int unpaid_coins_ = 0;                  // TAMA not loaded yet: retried
+    std::atomic<int> hero_assets_{0};
+    std::atomic<int> enemy_assets_{0};
+    std::atomic<int> credits_today_{0};     // earn::kRpg paid today (TAMA's counter)
 };
 
 #endif  // CYBERDECK_RPG_GAME_H

@@ -21,10 +21,11 @@ struct Img {
 
 struct LaneAssets {
     Img sky, far, mid;              // backdrop (no scroll), 1/4 and 1/2 speed layers
-    Img hero[3];                    // idle, step, attack
+    Img hero[art::kHeroPoses];      // Phase 4B poses (rpg_hero_art.h HeroPose order)
     Img npc[kNpcKinds][2];          // idle / step
     Img foe[kFoeKinds][3];          // frame 0, frame 1, telegraph
-    Img kiosk, crate[2], node[2], bird[4], door, stall, exit;
+    Img kiosk, crate[2], node[2], herb[2], bird[4], door, stall, exit;
+    Img furn[3];                    // Safehouse spots (left / back / right), tama FURN art
     Img fx_blue[art::kFxFrames], fx_org[art::kFxFrames];
     Img proj[4];                    // ranged jobs' shots (Decker, Medtech, Scav)
 };
@@ -33,7 +34,8 @@ struct LaneAssets {
 // pool of kProceduralPixels RGB565 pixels (PSRAM on the device). The zone
 // layers and the hero are redrawn when the zone / job changes.
 constexpr int kProceduralPixels =
-    art::kLaneW * art::kLaneH + art::kFarW * art::kFarH + art::kMidW * art::kMidH + 3 * 1024 +
+    art::kLaneW * art::kLaneH + art::kFarW * art::kFarH + art::kMidW * art::kMidH + art::kHeroPoses * 1024 +
+    4 * 32 * 26 /* Safehouse furniture x 3 + glow scratch */ + 2 * art::kNodeW * art::kNodeH +
     kNpcKinds * 2 * 1024 + kFoeKinds * 3 * 1024 + art::kKioskW * art::kKioskH + 2 * art::kCrateW * art::kCrateH +
     2 * art::kNodeW * art::kNodeH + 4 * art::kBirdW * art::kBirdH + art::kDoorW * art::kDoorH +
     art::kStallW * art::kStallH + art::kExitW * art::kExitH + 2 * art::kFxFrames * 1024 +
@@ -42,7 +44,13 @@ constexpr int kProceduralPixels =
 constexpr bool RangedJob(Job j) { return j == Job::kDecker || j == Job::kMedtech || j == Job::kScav; }
 void BuildProcedural(uint16_t* pool, Zone zone, Job job, LaneAssets& out);
 void RebuildZone(uint16_t* pool, Zone zone, LaneAssets& out);
-void RebuildHero(uint16_t* pool, Job job, LaneAssets& out);
+// Hero poses for a job / tier (0..2) holding a weapon kind (-1: the job's
+// default) tinted by rarity.
+void RebuildHero(uint16_t* pool, Job job, int tier, int weapon_kind, int rarity, LaneAssets& out);
+// The three Safehouse spots (tama FURN piece ids, -1 = empty).
+void RebuildSafehouse(uint16_t* pool, const int8_t pieces[3], LaneAssets& out);
+// Pose shown this frame (pure: tests check the choice).
+art::HeroPose PickHeroPose(const Engine& e, uint32_t tick);
 
 // Render-side effects (damage numbers, explosions, words). Fed with the
 // engine's events; ages on page time. Never changes game state.
@@ -72,6 +80,9 @@ inline int WorldX(const Engine& e, int view_x) { return CameraX(e) + view_x; }
 
 // The whole kLaneW x kLaneH strip. `tick` animates idle frames / signs.
 void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const FxList& fx, uint32_t tick);
+
+// Weather tint over the composed lane (rain streaks, smog haze, storm glitches).
+void WeatherOverlay(uint16_t* frame, Weather w, uint32_t tick);
 
 // 3 x 5 pixel font (digits, A-Z, + ! / : -) drawn at `scale`, for numbers and
 // short words inside the frame.

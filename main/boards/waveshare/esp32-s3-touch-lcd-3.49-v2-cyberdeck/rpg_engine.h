@@ -7,7 +7,8 @@
 #include "rpg_save.h"
 #include "rpg_types.h"
 
-// [ RPG ] Phase 4A: side-scrolling lane RPG simulation. Pure C++ (no ESP-IDF /
+// [ RPG ] side-scrolling lane RPG simulation (Phase 4A lane, Phase 4B
+// progression and living world). Pure C++ (no ESP-IDF /
 // LVGL), deterministic for a seed, host-tested by test_cyberdeck_rpg.py.
 //   - Update(ms) advances in fixed kStepMs steps (inputs are latched between
 //     frames, so a frame with no step loses nothing).
@@ -40,7 +41,11 @@ struct Actor {
 };
 
 enum class FoeState : uint8_t { kIdle = 0, kMarch, kReady, kTelegraph, kRecover, kDead };
-enum : uint8_t { kFlagElite = 1, kFlagBoss = 2, kFlagFled = 4 };
+enum : uint8_t { kFlagElite = 1, kFlagBoss = 2, kFlagFled = 4, kFlagBounty = 8 };
+// Thing::kNode sub: 0 scrap node (Scavenging), 1 herb planter (Bio-Botany).
+// Thing::kBird sub: 0 / 1 ambient, 2 courier (tap: a Data-Snack).
+constexpr uint8_t kNodeHerb = 1;
+constexpr uint8_t kBirdCourier = 2;
 
 struct Event {
     EventType type = EventType::kNone;
@@ -48,7 +53,13 @@ struct Event {
     int16_t b = 0;
 };
 
-enum class UiRequest : uint8_t { kNone = 0, kZone, kJob, kGear };
+enum class UiRequest : uint8_t { kNone = 0, kZone, kJob, kGear, kHome, kSkill };
+
+// A cooked dish waiting for the [ TAMA ] stock (RpgGame delivers it).
+struct FoodGift {
+    uint8_t snack;  // 0 meal, 1 snack
+    uint8_t id;
+};
 
 class Engine {
 public:
@@ -79,6 +90,65 @@ public:
     int SalvageAll();                // grey + green gear -> scrap + coins; returns items salvaged
     bool SetJob(Job job);
     bool SellScrap();                // Merchant: kScrapPerSale scrap -> kScrapSaleCoins
+
+    // ---- Phase 4B: promotions (MENU > JOB, Fixer Mama-V; level, gear and bag kept)
+    int tier() const { return s_.job_tier[s_.job] > 0 ? s_.job_tier[s_.job] - 1 : 0; }  // 0..2
+    int tier_of(Job j) const;
+    const char* job_title() const { return kJobTable[s_.job].tiers[tier()]; }
+    // True when the current job can advance; else `why` says what is missing.
+    bool CanPromote(char* why = nullptr, int size = 0) const;
+    bool Promote();
+    void SetPrestige(int trophies) { prestige_ = trophies < 0 ? 0 : trophies > kPrestigeMax ? kPrestigeMax : trophies; }
+    int prestige_atk() const { return tier() >= 1 ? prestige_ : 0; }
+    Skill SkillOf(int i) const;      // the job's skill, scaled by the tier
+    void SkillName(int i, char* out, int size) const;
+
+    // ---- life skills
+    uint32_t life_xp(LifeSkill k) const;
+    int life_level(LifeSkill k) const { return LifeLevel(life_xp(k)); }
+    LifeSkill train_slot() const { return static_cast<LifeSkill>(s_.train_slot); }
+    bool SetTrainSlot(LifeSkill k);  // any skill but Athletics (it trains from steps anyway)
+    int dash_cooldown_max() const;   // kDashCooldownMs minus the Athletics trim
+    // Cooking (Neon Alley: Ramen Stall / Safehouse): herbs + scrap -> a TAMA FEED dish.
+    bool CanCook(int recipe, char* why = nullptr, int size = 0) const;
+    bool Cook(int recipe);
+    bool TakeFoodGift(FoodGift& out);
+    // Crafting / Tech-Modding on a bag slot: weapon +1 (scrap), cyberware +1
+    // (chips), blueprint -> a Safehouse plan. Cost < 0: not possible.
+    int CraftCost(int slot, bool* uses_chips = nullptr) const;
+    bool Craft(int slot);
+
+    // ---- clock: weather (deterministic) and RTC aging
+    // `date` yyyymmdd (0: unknown), `minute` of the local day, `epoch` the
+    // RTC time (0 or < kMinValidEpoch: not synced, aging waits).
+    void SetClock(int32_t date, int minute, uint32_t epoch);
+    Weather weather() const { return weather_; }
+    AgeStage age_stage() const { return AgeStageFor(age_days()); }
+    uint32_t age_days() const { return s_.age_s / 86400u; }
+    bool clock_synced() const { return clock_synced_; }
+    int32_t date() const { return date_; }
+
+    // ---- world events (timers run only inside Update: RPG tab shown, screen awake)
+    WorldEvent active_event() const { return event_ms_ > 0 ? event_ : WorldEvent::kNone; }
+    int event_ms_left() const { return event_ms_; }
+    int next_event_ms() const { return event_cd_; }
+    void ForceEvent(WorldEvent ev);  // tests / debugging
+
+    // ---- daily step chests (1k / 3k / 5k), from FeedSteps' count
+    uint8_t chests_ready() const;    // bit i: kChestSteps[i] reached, not claimed today
+    int chests_ready_count() const;
+    int ClaimChests();               // rewards (materials, XP, items; never coins); returns how many
+
+    // ---- Safehouse (rpg.sav): 3 FURN spots from TAMA-owned furniture + built plans
+    void SetOwnedFurniture(uint16_t bits) { tama_furn_ = bits; }
+    uint16_t furniture_available() const { return static_cast<uint16_t>(tama_furn_ | s_.plans); }
+    bool PlaceSafehouse(int spot, int piece);  // piece kNoPiece clears the spot
+    int NextSafehousePiece(int spot) const;    // cycle helper for the drawer
+    int safehouse_pieces() const;
+    bool Rest();                     // Neon Alley: full HP + rest buff (kRestBuffMs)
+    int rest_buff_ms() const { return rest_ms_; }
+    int rest_atk() const;
+    uint32_t safehouse_accent() const;  // theme colour (FURN colour of the back piece), 0: none
 
     // ---- outside world
     void SetCareBuff(bool on) { care_buff_ = on; }
@@ -115,6 +185,9 @@ public:
     bool in_combat() const { return in_combat_; }
     int dash_ms() const { return dash_ms_; }       // > 0 during the dash's i-frames
     int dash_cooldown() const { return dash_cd_; }
+    int hurt_anim_ms() const { return hurt_anim_; }
+    int weapon_kind() const { return s_.weapon == kEmpty ? -1 : s_.inv[s_.weapon].kind; }
+    int weapon_rarity() const { return s_.weapon == kEmpty ? 0 : s_.inv[s_.weapon].rarity; }
     int attack_anim_ms() const { return attack_anim_; }
     int skill_cooldown(int i) const { return i >= 0 && i < 2 ? skill_cd_[i] : 0; }
     int skill_cooldown_max(int i) const;
@@ -150,6 +223,12 @@ private:
     void Say(const char* fmt, ...);
     uint32_t Rand();
     int RandRange(int lo, int hi);  // inclusive
+    void AddLifeXp(LifeSkill k, int xp);
+    int ExpBonusPct() const;
+    void StepWorld();
+    void StartEvent(WorldEvent ev);
+    int SpawnAhead(Thing t, uint8_t sub);
+    void AgeTo(uint32_t epoch);
 
     SaveData s_;
     Actor things_[kMaxThings];
@@ -182,6 +261,20 @@ private:
     uint32_t msg_seq_ = 0;
     uint32_t rng_ = 0x2545F491u;
     int kato_tip_ = 0;
+    // Phase 4B (runtime only; persistent state lives in s_).
+    int hurt_anim_ = 0;
+    int prestige_ = 0;
+    uint16_t tama_furn_ = 0;
+    int rest_ms_ = 0;
+    Weather weather_ = Weather::kClear;
+    int32_t date_ = 0;
+    bool clock_synced_ = false;
+    WorldEvent event_ = WorldEvent::kNone;
+    int event_ms_ = 0;
+    int event_cd_ = kEventFirstMs;
+    int32_t festival_day_ = 0;  // festival crossover shown on this date already
+    FoodGift food_[8];
+    int food_count_ = 0;
 };
 
 // Display names (status / drawer).

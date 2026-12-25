@@ -121,7 +121,7 @@ ES7210 reference channel. The Cyberdeck differences are:
   file is refreshed at most once a minute after a save, and on a PWR power-off.
 - `[ TAMA ]`: Cyberpunk virtual pet (see below). The TAMA tab label blinks red
   when the pet needs care.
-- `[ RPG ]`: side-scrolling lane RPG, Phase 4A (see "RPG" below).
+- `[ RPG ]`: side-scrolling lane RPG, Phases 4A + 4B (see "RPG" below).
 
 ### Responsiveness
 
@@ -761,7 +761,7 @@ Each event picks the `_master` or `_coughfee` variant at random. A plain
 - If touch comes out mirrored after the landscape rotation, change
   `DISPLAY_LANDSCAPE_ROTATION` to `LV_DISPLAY_ROTATION_270`.
 
-## RPG (Phase 4A)
+## RPG (Phases 4A + 4B)
 
 A lane RPG on the `[ RPG ]` tab (640 × 150). All names are original.
 
@@ -769,8 +769,8 @@ A lane RPG on the `[ RPG ]` tab (640 × 150). All names are original.
 walking), tap an NPC, kiosk, crate, scrap node or enemy to go there and use it. The right
 panel shows the zone, HP, the shared `¥` wallet (the TAMA credits), level / EXP and a green
 dot while your pet's good care buffs you. Below it: **ATK**, **SK1**, **SK2** (job skills with
-cooldown bars) and **DASH**. MENU opens the drawer (GEAR / ZONE / JOB); the street pauses
-while it is open.
+cooldown bars) and **DASH**. MENU opens the drawer (GEAR / ZONE / JOB / SKILL / HOME); the
+street pauses while it is open. A yellow number on MENU = step chests ready to open.
 
 **Fighting.** Enemies walk up and fight on their own; you auto-attack every 0.9 s. Every enemy
 strike is announced 1.2 s ahead with a red `!` and a filling bar: press **DASH** inside that
@@ -783,7 +783,43 @@ Undercity Sewer (Lv 8 + the Goliath), Chrome Docks (Lv 15; boss: Dead-Grid Warde
 Sky-Spire (Lv 25 + the Warden). Travel at a Metro Kiosk; the end of a street starts a new
 patrol.
 
-**Jobs.** Merc, Decker, Techie, Medtech, Scav, two skills each (Tier 2 / 3 come in Phase 4B).
+**Hero.** Each job has its own pixel-art figure (24 px wide, 1 px dark outline, 3+ tones per
+material) with idle, 4-frame walk, 2-frame attack (swing smear or muzzle flash), dash (with
+after-images) and hurt poses; the equipped weapon is drawn in the hand, tinted by rarity.
+Tier 2 adds glowing trim, Tier 3 a cape and a glowing chest core.
+
+**Jobs (Phase 4B).** Merc, Decker, Techie, Medtech, Scav, two skills each. At Lv 10 a job can be
+promoted to Tier 2, at Lv 25 to Tier 3 (MENU > JOB, or talk to Fixer Mama-V): more HP / ATK /
+crit, stronger skills with shorter cooldowns (`+` / `++` on the buttons). Level, gear and bag are
+kept, and each job keeps its own tier. COLOSSEUM trophies from the TAMA tab add up to +4 ATK from
+Tier 2 on (prestige; nothing is locked behind them).
+
+**Life skills (SKILL tab).** Athletics (real steps: max HP and a shorter DASH cooldown),
+Cooking, Bio-Botany (herb planters on combat streets), Crafting, Tech/Modding (chips from drones,
+specters and the Warden) and Scavenging (scrap nodes, crates), Lv 1-50. Tap a skill to make your
+steps train it too (+5 XP per 100 steps). Cooking (Neon Alley) turns herbs + scrap into halal
+TAMA dishes that go straight to the pet's FEED stock. GEAR > CRAFT upgrades a weapon (scrap) or
+cyberware (chips) by +1 power, or builds a blueprint into a Safehouse piece.
+
+**Daily step chests.** At 1,000 / 3,000 / 5,000 steps a chest opens in SKILL (or by voice):
+materials + EXP; a Mil-Spec+ item (maybe a snack for Anya); a Prototype+ item with Relic odds
+and a blueprint chance. Each opens once a day; chests never give coins (the pet keeps the step
+coins).
+
+**Weather and events.** Each 3-hour block of the local day has a weather (Clear Night, Neon Rain
++10 % drops, Acid Smog +15 % EXP and slower foes, Data Storm faster skills but harder hits), the
+same all day for everyone. Every few minutes of play a world event can start: a roving merchant
+sale (double CR for scrap), a supply drop, a courier bird with a gift, an Overload Rogue bounty, or
+on festival days a crossover (+20 % EXP). Events and their chime only run while the tab is open and
+the screen is awake; the chime uses the TAMA sound rules (no voice chat, music, SD clip or DND).
+
+**Age.** With a set clock your runner ages: Youth (faster life skills), Prime (7 days), Veteran
+(30, more HP / crit), Chromed Legend (90). Time away counts up to 7 days at once; no permadeath.
+
+**Safehouse (HOME tab).** Three spots (left / back / right) by the Neon Alley door hold furniture
+you own in TAMA HOME > FURN or built from blueprints (the same 12-piece catalogue, no head items).
+The back piece's colour tints the ANYA tab's HUD frame. REST there: full HP and +ATK for 3 minutes
+(more pieces, more ATK).
 
 **Loot.** Salvage 65 %, Mil-Spec 22 %, Prototype 9 %, Black-Market 3.2 %, Relic 0.8 %; the
 50th elite / boss kill without a Relic always drops one. GEAR: tap a tile, then EQUIP /
@@ -794,9 +830,11 @@ green gear into scrap and credits.
 care gives +10 % EXP, +5 % crit and better drop odds; every 100 real steps give +10 Athletics XP
 (more max HP).
 
-**Saves.** NVS namespace `rpg`, mirrored to `/sdcard/save/rpg.sav`; restored from the card only
-if NVS has none (e.g. after a full flash). Saved on zone changes, level-ups, bosses, equips,
-salvage, the end of a fight and power-off.
+**Saves.** NVS namespace `rpg`, mirrored to `/sdcard/save/rpg.sav` (save v2, 256 bytes; a v1
+save from Phase 4A loads with everything kept); restored from the card only if NVS has none (e.g.
+after a full flash). Saved on zone changes, level-ups, bosses, equips, salvage, crafting, cooking,
+chests, promotions, Safehouse changes, rests, the end of a fight and power-off. `tama.sav` is not
+touched.
 
 **Optional art** (`scripts/convert_rpg_sprites.py`, run on your PC with your own licensed
 sheets; never commit them or the output):
@@ -806,7 +844,9 @@ python3 scripts/convert_rpg_sprites.py --preset weapons_scifi my_weapons.png --o
 ```
 
 Presets: `weapons_scifi`, `weapons_fantasy`, `weapons_compact`, `weapons_scrap`, `npcs_town`,
-`npcs_civilians`, `npcs_union` (each skips its sheet's credit / header area). Auto slicing
+`npcs_civilians`, `npcs_union`, plus `heroes` (each row of up to 11 poses in the hero pose order ->
+`hero/hero_00.bin`, or `--ids hero_merc,hero_decker,...`) and `enemies` (rows -> `enemy_00`..`05`,
+`boss_00`, `boss_01`, three frames each) (the weapon / NPC presets skip its sheet's credit / header area). Auto slicing
 splits pieces on real pixel gaps only (`--merge-gap N`, default 0), splits figures inside each
 white divider box, and skips anything bigger than one sprite unless `--allow-large`. Tight icon
 sheets can use a uniform grid (`--grid 16x16 --gap 2 --offset X,Y`, or `--cols 8`). Check the
@@ -816,8 +856,16 @@ labelled). Fix a bad crop with `--dump-manifest boxes.json`, edit the boxes, the
 size, and warnings flag merged-looking or too-small crops. Copy `out_sd/rpg_assets/` to the card.
 It writes `index.txt` (`id=path [left|right]`), `weapons/wpn_NN.bin` (24 × 24),
 `weapons/proj_NN.bin` (16 × 16), `weapons/fx_exp_*.bin` and `npcs/<id>.bin` (three 32 × 32
-frames). `/sdcard/maps/zone_1.bin` .. `zone_5.bin` (TMA1, 96 px high) replace the far skyline.
+frames), `hero/<id>.bin` (up to 11 × 32 × 32) and `enemies/<id>.bin` (idle | step |
+telegraph). `/sdcard/maps/zone_1.bin` .. `zone_5.bin` (TMA1, 96 px high) replace the far skyline.
 Anything missing is drawn procedurally.
 
-**MCP.** `self.cyberdeck.get_status` has an `rpg` summary; `self.rpg.get_status` returns the
-full state (zones, inventory, kills, pity, coins earned). Both are read-only.
+**MCP.** `self.cyberdeck.get_status` has an `rpg` summary (zone, job / tier, level, age, weather,
+event, chests ready, life skills, Safehouse slots, pity, care buff, SD art counts, credits today /
+250); `self.rpg.get_status` returns the full state. `self.rpg.claim_chests` opens today's chests and
+`self.rpg.action` does `travel` (zone), `rest`, `salvage`, `promote` or `cook` (dish name).
+
+**Not yet tested on hardware (Phase 4B):** the hero art at 2× on the panel, drawer tabs and
+scrolling, chest / promotion / event chimes, Safehouse rendering and the ANYA accent, SD hero /
+enemy strips, the v1 -> v2 save migration on a real NVS / card, aging across real reboots, and
+voice actions.

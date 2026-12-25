@@ -456,6 +456,12 @@ public:
     bool met(int npc) const { return (s_.npc_met >> npc) & 1u; }
     bool can_mate(int npc) const;
     Favorite favorite() const { return FavoriteOf(s_.egg, s_.local); }
+    // ---- [ RPG ] Phase 4B glue (no Earn: never touches the wallet) ----
+    // A dish cooked in the RPG lands in FEED (+1, max 99). False for the free
+    // ration / unknown ids.
+    bool GiveFood(bool snack, int id);
+    uint16_t furniture_bits() const { return static_cast<uint16_t>(s_.acc_owned & ((1u << kFurniture) - 1)); }
+    int trophy_count() const;  // distinct trophy ids won (1..kMaxTrophyId)
 
 private:
     uint32_t Rand(uint32_t n);
