@@ -129,6 +129,7 @@ void TamaCache::Load() {
         }
     }
     LoadEvoRules();
+    LoadBattleTables();
     ready_.store(true, std::memory_order_release);
     preloaded_.store(true, std::memory_order_release);
     LoadSprites();  // anything the page asked for before the card was mounted
@@ -154,6 +155,50 @@ const uint16_t* TamaCache::background(int index) const {
 
 const uint16_t* TamaCache::food(int icon) const {
     return ready() && icon >= 0 && icon < tama::kFoodIcons ? food_[icon] : nullptr;
+}
+
+// A small optional text file from the sprite folder, in PSRAM (nullptr if
+// missing / empty / too big). The caller frees it with heap_caps_free.
+char* TamaCache::ReadText(const char* name, size_t* len) {
+    constexpr long kMaxBytes = 64 * 1024;
+    *len = 0;
+    char path[96];
+    snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s", name);
+    FILE* f = fopen(path, "rb");
+    if (f == nullptr) {
+        return nullptr;
+    }
+    fseek(f, 0, SEEK_END);
+    const long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size <= 0 || size > kMaxBytes) {
+        ESP_LOGW(TAG, "%s: %ld bytes, ignored (1..%ld)", name, size, kMaxBytes);
+        fclose(f);
+        return nullptr;
+    }
+    char* text = static_cast<char*>(heap_caps_malloc(static_cast<size_t>(size), MALLOC_CAP_SPIRAM));
+    *len = text != nullptr ? fread(text, 1, static_cast<size_t>(size), f) : 0;
+    fclose(f);
+    if (*len == 0) {
+        heap_caps_free(text);
+        return nullptr;
+    }
+    return text;
+}
+
+// Optional battle tables (see tama_tables.h): battle_stats.txt, adventure.txt,
+// colosseum.txt, read once with the preload. Missing files keep the built-ins.
+void TamaCache::LoadBattleTables() {
+    size_t n_stats = 0, n_adv = 0, n_col = 0;
+    char* stats = ReadText("battle_stats.txt", &n_stats);
+    char* adv = ReadText("adventure.txt", &n_adv);
+    char* col = ReadText("colosseum.txt", &n_col);
+    if (stats != nullptr || adv != nullptr || col != nullptr) {
+        TamaGame::GetInstance().LoadBattleTables(stats, n_stats, adv, n_adv, col, n_col);
+    }
+    heap_caps_free(stats);
+    heap_caps_free(adv);
+    heap_caps_free(col);
 }
 
 // Optional evolution rules (see tama_evo_rules.h), read once with the preload.

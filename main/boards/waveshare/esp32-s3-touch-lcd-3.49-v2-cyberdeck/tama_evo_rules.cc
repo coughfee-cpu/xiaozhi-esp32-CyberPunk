@@ -71,13 +71,13 @@ EvoParseReport EvoRules::Parse(const char* text, size_t len) {
         if (*b == 'e' || *b == 'E') {  // a header line ("egg,from_local,...")
             continue;
         }
-        int v[kFields];
+        int v[kMaxFields];
         int n = 0;
         bool ok = true;
         const char* f = b;
         for (const char* c = b; ok; c++) {
             if (c == e || *c == ',') {
-                if (n >= kFields || !ParseInt(f, c, &v[n])) {
+                if (n >= kMaxFields || !ParseInt(f, c, &v[n])) {
                     ok = false;
                     break;
                 }
@@ -86,7 +86,10 @@ EvoParseReport EvoRules::Parse(const char* text, size_t len) {
                 f = c + 1;
             }
         }
-        ok = ok && n == kFields && InRange(v[0], 1, kEggTypes) && InRange(v[1], 0, kLocalSpecies - 1) &&
+        if (ok && n == kFields) {
+            v[kFields] = -1;  // 12 columns: no area requirement
+        }
+        ok = ok && (n == kFields || n == kMaxFields) && InRange(v[kFields], -1, 7) && InRange(v[0], 1, kEggTypes) && InRange(v[1], 0, kLocalSpecies - 1) &&
              InRange(v[2], 0, kLocalSpecies - 1) &&
              static_cast<int>(StageOf(v[2])) > static_cast<int>(StageOf(v[1])) && ValidPair(v[3], v[4]) &&
              ValidPair(v[5], v[6]) && ValidPair(v[7], v[8]) && ValidPair(v[9], v[10]) && InRange(v[11], -1, 9999) &&
@@ -109,6 +112,7 @@ EvoParseReport EvoRules::Parse(const char* text, size_t len) {
         r.min_disturb = static_cast<int16_t>(v[9]);
         r.max_disturb = static_cast<int16_t>(v[10]);
         r.min_battles = static_cast<int16_t>(v[11]);
+        r.min_area = static_cast<int8_t>(v[12]);
         rules_.push_back(r);
     }
     rep.rules = static_cast<int>(rules_.size());
@@ -125,6 +129,7 @@ const EvoRule* EvoRules::Find(int egg, int local, const EvoStats& st, int defaul
         }
         const int need = r.min_battles >= 0 ? r.min_battles : default_battles;
         if (st.battles < need) continue;
+        if (r.min_area >= 0 && st.areas < r.min_area) continue;
         return &r;
     }
     return nullptr;

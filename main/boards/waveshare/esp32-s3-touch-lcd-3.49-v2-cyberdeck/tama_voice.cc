@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 #include "tama_data.h"
+#include "tama_tables.h"
 
 namespace tama_voice {
 
@@ -126,6 +127,10 @@ int MatchCup(const std::string& query) {
     if (q.empty()) {
         return -1;
     }
+    // Tag cups (2v2, PR #35) first: "tag masters" must not match "mega".
+    if (q.find("tag") != std::string::npos) {
+        return q.find("master") != std::string::npos ? tama::kCups + 1 : tama::kCups;
+    }
     static const char* const kWords[tama::kCups] = {"rookie", "champion", "ultimate", "mega"};
     for (int i = 0; i < tama::kCups; i++) {
         if (q.find(kWords[i]) != std::string::npos) {
@@ -133,7 +138,7 @@ int MatchCup(const std::string& query) {
         }
     }
     int n = Number(query);
-    return n >= 1 && n <= tama::kCups ? n - 1 : -1;
+    return n >= 1 && n <= tama::kCupsAll ? n - 1 : -1;
 }
 
 bool MatchWear(const std::string& query, int& kind, int& color) {

@@ -69,7 +69,7 @@ private:
     void BuildEggChoice();
     void BuildBattle();
     // Battles / training (render-side state; results go through TamaGame).
-    void StartBattle(BattleMode mode, int foe, tama::BattleKind kind, int bonus);
+    void StartBattle(BattleMode mode, int foe, tama::BattleKind kind, int foe_meter);
     void TickBattle();
     void RenderBattle();
     void OnBattleTap();
@@ -200,7 +200,6 @@ private:
     tama::battle::Exchange ex_;
     int bfoe_ = -1;           // species index
     int bfoe_loaded_ = -1;    // foe_ frames drawn for
-    int bonus_ = 0;
     int bt_ = 0;              // ticks in the phase
     int gauge_ = 0, gauge_dir_ = 1;
     int shot_ = 0;            // shot being animated in this phase

@@ -51,7 +51,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
      `affection`, `mp3_repeat`, `mp3_viz`, `steps`, `steps_day` (yyyymmdd),
      `lock_voice` (LOCK VOICE WAKE, default off)
    - the `[ TAMA ]` pet is a separate namespace **`tama`**, one versioned blob `pet`
-     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 4)
+     (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 5)
    - **microSD mirror** (PR #31, `save_mirror.*` + pure `save_format.*`): `/sdcard/save/
      settings.txt` (key=value + `crc=`) and `/sdcard/save/tama.sav` ("TMSV" + length +
      CRC-32 + the `PetState` blob). NVS stays primary. `RestoreAndStart()` runs in
@@ -186,6 +186,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       PetStateV3` adds the Stage I-VI / battle fields (rule 22). `Load` copies an older blob's
       bytes, then `InitV4()` sets every v4 field: never set v4 defaults before the copy (the
       compiler may put the first v4 fields in the v3 base's tail padding).
+    - Save v5 (`kSaveVersion 5`, PR #35): the v4 struct is frozen as `PetStateV4`; `struct
+      PetState : PetStateV4` adds `dp`, `areas_cleared`, `adv_area` / `adv_wave`,
+      `trophy_bits`, `reserved7` (rule 25). Same rule: copy, then `InitV5()` (full DP, legacy
+      per-cup trophies become trophy-id bits). The SD mirror goes through the same `Load`.
     - **WAKE** (PR #31): `Engine::WakeUp()` always adds 1 to the stage's `disturb` (the
       evo_rules counter; no cooldown for an explicit WAKE), sets awake; at night lights on +
       `wake_left = kWokenMinutes` 30 (then it falls asleep again); a cut nap sets `napped`.
@@ -466,11 +470,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       stage (VI also a Mega Masters trophy), then `WinChancePercent` on the lifetime record
       (>= 80 % 100, 60-79 50, 40-59 25, else 0); a failed roll sets `evo_wait` 12 h. Babies
       (I and II) use the baby decay rates and the 20:00-07:00 bedtime; only Stage I naps.
-    - **Battle resolver** `tama_battle.*`: gauge 0-99, WAIT < 45 (30 %), STRIKE < 85 (70 %),
-      CRITICAL (90 %, 2 shots); +-20 for power difference, +-10 and +-1 damage for the
-      attribute triangle (Vaccine > Virus > Data > Vaccine; I-II Free); HP 6, 8 rounds max,
-      foe answers at STRIKE-10 (15 % double). Deterministic xorshift (seeded by the caller).
-      `AutoResolve` / `AutoGauge` for voice battles.
+    - **Battle resolver** `tama_battle.*`: replaced by the attribute / accuracy model in
+      PR #35 (rule 25). Deterministic xorshift (seeded by the caller); `AutoResolve` /
+      `AutoGauge` for voice battles.
     - **Engine API:** `Train(hits)` (no cooldown since PR #33, rule 24; >= 2 hits = effort heart, max 4; Stage
       III+ may set `pending_foe`: 15 % + steps_today/200, max 50 %), `WildFoe()`,
       `CanBattle()`, `RecordBattle(foe, won, kind)` (XP, credits, Field Guide bits, cup
@@ -580,6 +582,53 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       (`rebuild_queued_`), and `AddButton` measures its info text with `lv_text_get_size`
       instead of `lv_obj_update_layout` (a whole-screen layout per row). FULL render mode
       still redraws whole frames, so the saving is CPU work in the click, not pixels.
+
+25. **TAMA battle engine (PR #35, "PR A of 2": engine, SD tables, save; the shot-meter,
+    ADVENTURE and COLOSSEUM screens are PR B):**
+    - **Original mechanics only:** no franchise names, rosters or tables in the repo (a
+      host test greps the TAMA sources for banned words). Users bring their own CSVs.
+    - **Model** (`tama_battle.*`, pure): `EffectivePower` = base (4..238) + 4 per strength
+      heart (max +16), base only at weight 99 or 0 hunger hearts. Attribute advantage
+      (Vaccine > Virus > Data > Vaccine; Free neutral) adds +32 to the attacker for that
+      shot. Hit % = att / (att + def), clamped 15..85: **power never changes damage.**
+      Shot meter 1..100 (`ShotOf`): 1-49 SINGLE (2 HP), 50-84 DOUBLE (two separate
+      rolls, 2 HP each), 85-100 CRITICAL (4 HP, `crit` flag for the PR #29 flicker). The
+      page's gauge index is meter - 1 (`kStrikeFrom` 49, `kCriticalFrom` 84).
+      - **1v1** `Battle`: 10 HP each, max 6 rounds, player first, the foe only if alive,
+        0 HP ends it; then `Decide` (HP, power, coin). The foe fires at its table
+        `ai_meter` +-20.
+      - **2v2** `TagBattle`: one 30 HP pool per team; pet (meter 1) -> foe 1, CPU ally
+        (meter 2) -> foe 2, then foe 1 -> pet, foe 2 -> ally; 6 rounds; one match =
+        one `RecordBattle` (one battle).
+      - Voice / auto battles use `kNeutralMeter` 50. Until PR B the page's existing gauge
+        stop is the player's meter.
+    - **Stats:** `Engine::stats_of(egg, local)` = `battle_stats.txt` row, else
+      `StageBasePower` (4 / 8 / 16 / 40 / 80 / 130 / 180 / 238) + Free. Foes and the CPU ally
+      (`tag_ally()`: same slot, next egg line) fight at base + 2 strength hearts.
+    - **Costs:** SPAR, wild fights, cup rounds and adventure waves (`BattleKind::kAdventure`)
+      cost 1 DP (`kMaxDp` 10; refilled on falling asleep / a nap, +1 per snack), -4 g
+      floored at `MinWeight`, and a 15 % injury (`sick = 1`, DEEP CLEAN cures; an injury
+      ends a cup / adventure run). `CanBattle` refuses at 0 DP or injured with a hint.
+      **TRAIN costs no DP, never injures and never touches the battle record.**
+    - **Adventure:** Areas 1-7 x 3 waves (wave 3 a boss), sequential unlock
+      (`AreaUnlocked`), `areas_cleared` bits, `area_7_cleared()`. `HighestArea` feeds
+      `EvoStats::areas` for the optional 13th `evo_rules.txt` column `min_area` (12-column
+      files parse exactly as before).
+    - **Cups:** `kCupsAll` 6 (0-3 the 1v1 `kCupTable` cups, 4-5 the 2v2 Tag Cup / Tag
+      Masters, voice-only in PR A). `colosseum.txt` (or `BuiltinCupRound`) gives each
+      round's foes, meters and trophy id; `trophy_bits` holds ids 1..16, `has_trophy(4)`
+      (Mega Masters) gates Super Ultimate; `trophies[]` per-cup counts stay for old saves.
+    - **SD tables** (`tama_tables.*`, pure): `battle_stats.txt`, `adventure.txt`,
+      `colosseum.txt` in `/sdcard/tama_sprites/`, same parser rules as `evo_rules.txt`
+      (comments, blanks, header, bad lines counted + first line logged), capped at 160 / 64 /
+      64 rows and 64 KB per file. `TamaCache::LoadBattleTables()` reads them after
+      `LoadEvoRules()` in the preload; `TamaGame::LoadBattleTables()` parses off the lock and
+      publishes one immutable `BattleTables` (never freed; `EngineCopy()` keeps the pointer).
+    - **Status / UI:** `get_status` adds `attr`, `base_power`, `effective_power`, `dp`,
+      `max_dp`, `battle_stats`, `areas_cleared`, `areas_cleared_bits`, `area_7_cleared`,
+      `trophy_ids`, `adventure`; STAT shows `<attr> PWR <n>  DP <d>/10` and `AREA n/7`. New
+      voice tool `self.tama.adventure` (`area`); `self.tama.colosseum` takes `tag` /
+      `tag_masters`.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -704,6 +753,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   bypass the ghost filter again (double-tap unlock restored; locked press / release and
   tap-reject logs), Stage I TRAIN refusal / row name Stage II as the unlock (§0.2 rule 24).
   On-device check pending.
+- **TAMA battle engine, PR A of 2 (PR #35):** attribute / accuracy battles (power -> hit
+  odds, fixed 2 / 4 HP damage, SINGLE / DOUBLE / CRITICAL meter buckets), 1v1 (10 HP, 6
+  rounds) and 2v2 tag (30 HP pools), DP / -4 g / 15 % injury per battle, adventure Areas
+  1-7, trophy ids, optional `battle_stats.txt` / `adventure.txt` / `colosseum.txt` and an
+  evo_rules `min_area` column, save v5 (§0.2 rule 25). PR B: shot-meter, ADVENTURE and
+  COLOSSEUM screens. On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -733,9 +788,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     network time); without one the pet never goes to bed (babies still nap)
   - a catch-up uses the current time zone offset for the whole replayed span
   - battle balance (hit chances, foe strength, cup difficulty) is only host-simulated so far
+  - until PR B, adventure areas and the 2v2 tag cups are voice-only, and the page's old gauge
+    stands in for the shot meter
   - only the pet's and the current foe's SD pose sets are in PSRAM at a time; the Field Guide
     has counts but no browsable list yet
-  - voice battles use automatic gauge stops (no timing skill); the new egg lines draw with
+  - voice battles use the neutral shot meter (no timing skill); the new egg lines draw with
     the built-in chibi shapes until SD art is added
 - **microSD save mirror:**
   - restores only into an empty NVS (it never overrides newer NVS data), and the card must be

@@ -5,8 +5,10 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "tama_battle.h"
 #include "tama_data.h"
 #include "tama_evo_rules.h"
+#include "tama_tables.h"
 
 // [ TAMA ] virtual-pet simulation. Pure logic (no ESP-IDF / LVGL / clock), so it
 // can be unit-tested on the host:
@@ -26,7 +28,8 @@
 namespace tama {
 
 constexpr uint32_t kSaveMagic = 0x544D4131;  // "TMA1"
-constexpr uint16_t kSaveVersion = 4;  // v4: Stage I-VI, training, battles, colosseum; v3: sleep cycle;
+constexpr uint16_t kSaveVersion = 5;  // v5: DP, adventure areas, trophy ids, tag cups (PR #35);
+                                      // v4: Stage I-VI, training, battles, colosseum; v3: sleep cycle;
                                       // v2: 10 meals + 10 snacks (v1 had 4 + 3)
 constexpr uint32_t kMaxCatchUpMinutes = 7 * 24 * 60;
 constexpr uint16_t kExploreCooldownMinutes = 20;
@@ -48,6 +51,16 @@ constexpr uint8_t MinWeight(Stage s) {
     constexpr uint8_t kMin[kStages] = {5, 5, 10, 15, 20, 30, 40, 50};
     return kMin[static_cast<uint8_t>(s) < kStages ? static_cast<uint8_t>(s) : kStages - 1];
 }
+// Battles (PR #35): SPAR, wild fights, ADVENTURE and COLOSSEUM each cost
+// kBattleDp of the pet's DP (refilled by sleep / a nap, +1 per snack), burn
+// kBattleWeightLoss grams (floored at MinWeight) and injure the pet (the sick
+// flag, cured by DEEP CLEAN) kInjuryPercent of the time, win or lose. TRAIN
+// costs no DP, never injures and never counts as a battle.
+constexpr uint8_t kMaxDp = 10;
+constexpr uint8_t kBattleDp = 1;
+constexpr uint8_t kSnackDp = 1;
+constexpr uint8_t kBattleWeightLoss = 4;
+constexpr uint8_t kInjuryPercent = 15;
 constexpr uint8_t kDisturbCooldownMinutes = 10;  // waking a sleeper counts at most every 10 min
 constexpr uint16_t kWokenMinutes = 30;  // WAKE: minutes up before it falls asleep again (night)
 constexpr int kGuideBytes = (kSpeciesTotal + 7) / 8;
@@ -122,8 +135,9 @@ struct PetStateV3 : PetStateV2 {
 // v4: Stage I-VI evolution inputs, training, battles, field guide, colosseum.
 // Engine::Load copies an older blob's bytes in, then sets every field below
 // to its default (the compiler may place the first ones in the v3 base's tail
-// padding, so the defaults must come after the copy).
-struct PetState : PetStateV3 {
+// padding, so the defaults must come after the copy). Frozen since v5: new
+// fields go in PetState below.
+struct PetStateV4 : PetStateV3 {
     uint16_t trainings;        // training sessions in the current stage
     uint16_t trainings_total;  // this pet's lifetime
     uint8_t effort;            // effort hearts 0..kMaxEffort (a good training fills one)
@@ -149,11 +163,23 @@ struct PetState : PetStateV3 {
     uint8_t weight;      // grams (PR #33; was reserved5 = 0: Load raises it to MinWeight)
     uint8_t reserved6;   // (weight + reserved6 = the old uint16_t reserved5: same layout)
 };
+
+// v5 (PR #35): DP, adventure progress, trophy ids. Same rule as v4: Load
+// copies an older blob, then InitV5() sets these (never before the copy).
+struct PetState : PetStateV4 {
+    uint8_t dp;             // battle stamina 0..kMaxDp
+    uint8_t areas_cleared;  // bit a-1: adventure Area a cleared (bit 6 = Area 7)
+    uint8_t adv_area;       // adventure in progress: area 1..7, 0 none
+    uint8_t adv_wave;       // waves cleared in that area
+    uint16_t trophy_bits;   // bit id-1: trophy `id` (1..16) won; 4 = Mega Masters
+    uint16_t reserved7;
+};
 static_assert(std::is_trivially_copyable_v<PetState>, "PetState is saved as a raw blob");
-static_assert(sizeof(PetStateV3) > sizeof(PetStateV2) && sizeof(PetState) > sizeof(PetStateV3),
+static_assert(sizeof(PetStateV3) > sizeof(PetStateV2) && sizeof(PetStateV4) > sizeof(PetStateV3) &&
+                  sizeof(PetState) > sizeof(PetStateV4),
               "sizes tell the versions apart");
 
-enum class BattleKind : uint8_t { kWild = 0, kSpar, kCup };
+enum class BattleKind : uint8_t { kWild = 0, kSpar, kCup, kAdventure };
 
 // Local bedtime window [start, end) in minutes after midnight (wraps past
 // midnight). Eggs never sleep (returns false).
@@ -248,15 +274,44 @@ public:
     Result Train(int hits);
     // A sparring / wild foe of about this pet's stage (species index).
     int WildFoe();
-    // Battle needs: a hatched, awake, fed pet of Stage III or later.
+    // Battle needs: a hatched, awake, healthy, fed pet of Stage III or later
+    // with DP left.
     bool CanBattle(Result& r);
     // Record a finished battle against `foe`: win ratio, XP, credits, Field
-    // Guide, cup progress and rewards. Evolution may follow on the next tick.
+    // Guide, cup / adventure progress and rewards, then the battle costs (DP,
+    // -4 g, 15 % injury). Evolution may follow on the next tick. A 2v2 tag
+    // match is one call (one battle; `foe` = its first foe).
     Result RecordBattle(int foe, bool won, BattleKind kind);
-    // Colosseum: enter cup 0..kCups-1 (Result::foe = round 1), or leave it.
+    // Colosseum: enter cup 0..kCupsAll-1 (0-3 1v1, 4-5 2v2 tag; Result::foe =
+    // round 1), or leave it.
     Result StartCup(int cup);
     Result QuitCup();
-    int cup_foe() const;  // foe of the active cup's next round, -1 none
+    int cup_foe() const;   // foe of the active cup's next round, -1 none
+    int cup_foe2() const;  // its second foe (2v2), -1 none / 1v1
+    int cup_meter(int which) const;  // ai meter of foe 1 / 2 this round
+    int cup_mode(int cup) const;     // 1 = 1v1, 2 = 2v2 (cup 0-based)
+    int cup_rounds(int cup) const;
+    int cup_trophy(int cup) const;   // trophy id the cup awards
+    bool has_trophy(int id) const;
+    // Adventure: Area 1..7 in order (Area n opens once n - 1 is cleared),
+    // kAreaWaves waves each, the last one a boss. Clearing Area 7 sets
+    // area_7_cleared().
+    Result StartAdventure(int area);
+    Result QuitAdventure();
+    int adventure_foe() const;    // next wave's foe, -1 none
+    int adventure_meter() const;  // its ai meter
+    int adventure_waves(int area) const;
+    bool area_7_cleared() const { return (s_.areas_cleared >> (kAreas - 1)) & 1u; }
+
+    // ---- battle stats (battle_stats.txt, else stage-scaled power + Free)
+    void SetTables(const BattleTables* tables) { tables_ = tables; }
+    const BattleTables* tables() const { return tables_; }
+    BattleStat stats_of(int egg, int local) const;
+    Attr attr() const { return stats_of(s_.egg, s_.local).attr; }
+    int effective_power() const;
+    battle::Fighter PetFighter() const;
+    battle::Fighter FoeFighter(int species) const;
+    int tag_ally() const;  // the stage-matched CPU partner for 2v2 (species index)
     int win_ratio() const { return WinRatioPercent(s_.wins_total, s_.battles_total); }
     // Minutes until the next evolution check (0: due now, -1: final stage).
     int32_t minutes_to_next_stage() const;
@@ -305,6 +360,10 @@ private:
     int RandomOfStage(Stage st);
     void MarkGuide(int foe, bool beaten);
     static void InitV4(PetState& s);
+    static void InitV5(PetState& s);
+    void BattleCosts(Result& r);
+    CupRound CupRoundOf(int cup, int round) const;  // cup / round 1-based
+    AdventureFoe AdventureFoeOf(int area, int wave) const;
     void Daycare();
     void AddHeart(int npc);
     Result Fail(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -315,6 +374,7 @@ private:
 
     PetState s_ = {};
     const EvoRules* rules_ = nullptr;
+    const BattleTables* tables_ = nullptr;
     Result event_ = {};
     bool has_event_ = false;
 };

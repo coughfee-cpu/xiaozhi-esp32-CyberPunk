@@ -747,12 +747,15 @@ void TamaPage::BuildStatus() {
         AddText(buf, st_.sleep ? kCyan : kDim);
     }
     if (stg != Stage::kEgg) {
-        snprintf(buf, sizeof(buf), "%s  EFF %u/%d  STR %u/%d  %ug", AttrName(AttrOf(st_.egg, st_.local)),
-                 static_cast<unsigned>(st_.effort), kMaxEffort, static_cast<unsigned>(st_.strength), kMaxStrength,
-                 static_cast<unsigned>(st_.weight));
+        const Engine probe = TamaGame::GetInstance().EngineCopy();
+        snprintf(buf, sizeof(buf), "%s PWR %d  DP %u/%d", AttrName(probe.attr()), probe.effective_power(),
+                 static_cast<unsigned>(st_.dp), kMaxDp);
         AddText(buf, kCyan);
-        snprintf(buf, sizeof(buf), "TRN %u  WIN %d%%", static_cast<unsigned>(st_.trainings_total),
-                 WinRatioPercent(st_.wins_total, st_.battles_total));
+        snprintf(buf, sizeof(buf), "EFF %u/%d  STR %u/%d  %ug", static_cast<unsigned>(st_.effort), kMaxEffort,
+                 static_cast<unsigned>(st_.strength), kMaxStrength, static_cast<unsigned>(st_.weight));
+        AddText(buf, kCyan);
+        snprintf(buf, sizeof(buf), "TRN %u  WIN %d%%  AREA %d/7", static_cast<unsigned>(st_.trainings_total),
+                 WinRatioPercent(st_.wins_total, st_.battles_total), HighestArea(st_.areas_cleared));
         AddText(buf, kDim);
         AddButton(st_.play_cd > 0 ? "PLAY\tresting" : "PLAY\t+1 HAP", kCyan, kActPlay, 0,
                   st_.play_cd == 0 && st_.sleep == 0);
@@ -1049,13 +1052,16 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
                 BattleKind kind = action == kActFight ? BattleKind::kWild
                                   : action == kActSpar ? BattleKind::kSpar
                                                        : BattleKind::kCup;
-                self->StartBattle(BattleMode::kFight, foe, kind, kind == BattleKind::kCup ? self->st_.cup_round * 2 : 0);
+                self->StartBattle(BattleMode::kFight, foe, kind,
+                                  kind == BattleKind::kCup ? probe.cup_meter(1) : battle::kNeutralMeter);
                 return;
             }
             case kActCup: {
                 Result r = game.Do([arg](Engine& eng) { return eng.StartCup(arg); });
                 if (r.ok && r.foe >= 0) {
-                    self->StartBattle(BattleMode::kFight, r.foe, BattleKind::kCup, 0);
+                    self->StartBattle(BattleMode::kFight, r.foe, BattleKind::kCup, game.EngineCopy().cup_meter(1));
+                } else if (!r.ok) {
+                    self->ShowLog(r.msg, false);
                 }
                 return;
             }
@@ -1625,9 +1631,9 @@ void DrawGlyph(uint16_t* f, int x, int y, int g, int scale, uint16_t c) {
 
 void DrawHp(uint16_t* f, int x, int hp, bool right) {
     for (int i = 0; i < battle::kMaxHp; i++) {
-        int px = right ? x - (i + 1) * 10 : x + i * 10;
-        FillRect(f, px, 20, 8, 6, C565(0x05060F));
-        FillRect(f, px + 1, 21, 6, 4, i < hp ? C565(right ? 0xFF3B3B : 0x39FF14) : C565(0x2A3048));
+        int px = right ? x - (i + 1) * 8 : x + i * 8;
+        FillRect(f, px, 20, 7, 6, C565(0x05060F));
+        FillRect(f, px + 1, 21, 5, 4, i < hp ? C565(right ? 0xFF3B3B : 0x39FF14) : C565(0x2A3048));
     }
 }
 
@@ -1681,11 +1687,10 @@ void TamaPage::LoadFoe(int foe) {
     }
 }
 
-void TamaPage::StartBattle(BattleMode mode, int foe, BattleKind kind, int bonus) {
+void TamaPage::StartBattle(BattleMode mode, int foe, BattleKind kind, int foe_meter) {
     bmode_ = mode;
     bkind_ = kind;
     bfoe_ = foe;
-    bonus_ = bonus;
     bphase_ = mode == BattleMode::kTrain ? BattlePhase::kGauge : BattlePhase::kIntro;
     bt_ = 0;
     gauge_ = 0;
@@ -1700,15 +1705,19 @@ void TamaPage::StartBattle(BattleMode mode, int foe, BattleKind kind, int bonus)
     ex_ = {};
     if (mode == BattleMode::kFight) {
         LoadFoe(foe);
-        const battle::Fighter me = battle::MakeFighter(st_.egg, st_.local, st_.effort, st_.trainings_total);
+        // Fighters come from the engine (battle_stats.txt or the stage fallback,
+        // strength / weight / hunger). Until the shot-meter screen lands, the
+        // gauge stop is the meter (gauge 0..99 = meter 1..100).
+        const Engine probe = TamaGame::GetInstance().EngineCopy();
         rng_ ^= rng_ << 13;
         rng_ ^= rng_ >> 17;
         rng_ ^= rng_ << 5;
-        battle_.Start(me, battle::MakeFoe(foe, bonus), rng_ ^ st_.rng ^ static_cast<uint32_t>(foe * 7919));
+        battle_.Start(probe.PetFighter(), probe.FoeFighter(foe), rng_ ^ st_.rng ^ static_cast<uint32_t>(foe * 7919),
+                      foe_meter);
         my_hp_view_ = battle_.me.hp;
         foe_hp_view_ = battle_.foe.hp;
         char buf[64];
-        snprintf(buf, sizeof(buf), "VS %s! Tap in STRIKE / CRITICAL", kSpecies[foe].name);
+        snprintf(buf, sizeof(buf), "VS %s! Tap in DOUBLE / CRITICAL", kSpecies[foe].name);
         ShowLog(buf, true);
     } else {
         ShowLog("TRAIN: tap when the gauge is lit (3 tries)", true);
@@ -1737,11 +1746,11 @@ void TamaPage::OnBattleTap() {
     }
     const battle::Zone zone = battle::ZoneOf(gauge_);
     if (bmode_ == BattleMode::kTrain) {
-        // Training is pure timing: STRIKE or CRITICAL hits the dummy.
+        // Training is pure timing: DOUBLE or CRITICAL hits the dummy.
         ex_ = {};
         ex_.zone = zone;
         ex_.my_shots = 1;
-        ex_.my_hits = zone != battle::Zone::kWait ? 1 : 0;
+        ex_.my_hits = zone != battle::Zone::kSingle ? 1 : 0;
         ex_.my_damage = ex_.my_hits;
         train_hits_ += ex_.my_hits;
     } else {
@@ -1833,7 +1842,7 @@ void TamaPage::TickBattle() {
         case BattlePhase::kMyShot:
             if (bt_ == kShotTicks) {
                 const bool crit = ex_.zone == battle::Zone::kCritical;
-                const int per = bmode_ == BattleMode::kTrain ? 1 : battle::Damage(battle_.me, battle_.foe);
+                const int per = bmode_ == BattleMode::kTrain ? 1 : battle::HitDamage(ex_.zone);
                 impact(true, shot_ < ex_.my_hits, per, crit);
             }
             if (bt_ >= kShotTicks + kImpactTicks) {
@@ -1862,7 +1871,7 @@ void TamaPage::TickBattle() {
             break;
         case BattlePhase::kFoeShot:
             if (bt_ == kShotTicks) {
-                impact(false, shot_ < ex_.foe_hits, battle::Damage(battle_.foe, battle_.me), false);
+                impact(false, shot_ < ex_.foe_hits, battle::HitDamage(ex_.foe_zone), ex_.foe_zone == battle::Zone::kCritical);
             }
             if (bt_ >= kShotTicks + kImpactTicks) {
                 bt_ = 0;
@@ -1885,7 +1894,8 @@ void TamaPage::TickBattle() {
                 bmode_ = BattleMode::kNone;
                 panel_dirty_ = true;
                 if (next >= 0) {
-                    StartBattle(BattleMode::kFight, next, BattleKind::kCup, st_.cup_round * 2);  // next cup round
+                    StartBattle(BattleMode::kFight, next, BattleKind::kCup,
+                                TamaGame::GetInstance().EngineCopy().cup_meter(1));  // next cup round
                 }
             }
             break;
@@ -1964,7 +1974,7 @@ void TamaPage::RenderBattle() {
         const int x1 = mine ? (fight ? kFoeX + 24 : kDummyX + 15) : kMeX + 30;
         const int x = x0 + (x1 - x0) * bt_ / kShotTicks;
         const int y = kPetY + 30 - static_cast<int>(10.0f * std::sin(3.14159f * bt_ / kShotTicks));
-        const bool crit = mine && ex_.zone == battle::Zone::kCritical;
+        const bool crit = mine ? ex_.zone == battle::Zone::kCritical : ex_.foe_zone == battle::Zone::kCritical;
         const SpeciesInfo& sp = mine ? Species(st_.egg, st_.local) : kSpecies[std::max(0, bfoe_)];
         const int who = mine ? st_.egg * kLocalSpecies + st_.local : bfoe_;
         const uint16_t* shot = TamaCache::GetInstance().shot(mine ? 0 : 1, who);
@@ -1991,7 +2001,7 @@ void TamaPage::RenderBattle() {
         DrawGlyph(frame_, dmg_x_ + 12, dmg_y_, std::clamp(dmg_, 0, 9), 3, c);
     }
 
-    // Power gauge: WAIT | STRIKE | CRITICAL, with the sweeping marker.
+    // Shot gauge: SINGLE | DOUBLE | CRITICAL, with the sweeping marker.
     const bool live = bphase_ == BattlePhase::kGauge;
     FillRect(frame_, kGaugeX - 2, kGaugeY - 2, kGaugeW + 4, kGaugeH + 4, C565(live ? 0xE8F7FF : 0x5A6A8A));
     const int strike = kGaugeX + kGaugeW * battle::kStrikeFrom / battle::kGaugeMax;
@@ -2020,22 +2030,22 @@ void TamaPage::BuildBattle() {
         return;
     }
     if (bmode_ == BattleMode::kFight) {
-        const Attr mine = AttrOf(st_.egg, st_.local);
-        const Attr theirs = AttrOf(bfoe_ / kLocalSpecies, bfoe_ % kLocalSpecies);
+        const Attr mine = battle_.me.attr;
+        const Attr theirs = battle_.foe.attr;
         const int adv = Advantage(mine, theirs);
         if (bkind_ == BattleKind::kCup && st_.cup_active > 0) {
-            snprintf(buf, sizeof(buf), "%s R%u", kCupTable[st_.cup_active - 1].name,
-                     static_cast<unsigned>(st_.cup_round + 1));
+            snprintf(buf, sizeof(buf), "%s R%u", CupName(st_.cup_active), static_cast<unsigned>(st_.cup_round + 1));
         } else {
             snprintf(buf, sizeof(buf), "%s BATTLE", bkind_ == BattleKind::kSpar ? "SPAR" : "WILD");
         }
         lv_label_set_text(panel_title_, buf);
         snprintf(buf, sizeof(buf), "vs %s [%s]", kSpecies[bfoe_].name, StageRoman(StageOf(bfoe_ % kLocalSpecies)));
         AddText(buf, kText);
-        snprintf(buf, sizeof(buf), "%s vs %s%s", AttrName(mine), AttrName(theirs),
-                 adv > 0 ? "  ADVANTAGE" : adv < 0 ? "  disadvantage" : "");
+        snprintf(buf, sizeof(buf), "%s %u vs %s %u%s", AttrName(mine), static_cast<unsigned>(battle_.me.power),
+                 AttrName(theirs), static_cast<unsigned>(battle_.foe.power),
+                 adv > 0 ? "  ADV" : adv < 0 ? "  disadv" : "");
         AddText(buf, adv > 0 ? kGreen : adv < 0 ? kAmber : kDim);
-        AddText("Tap the habitat: STRIKE hits, CRITICAL fires twice. WAIT rarely lands.", kDim);
+        AddText("Tap the habitat: SINGLE 2 HP, DOUBLE 2 shots, CRITICAL 4 HP. Power sets the hit odds.", kDim);
         if (bphase_ != BattlePhase::kResult) {
             AddButton("FORFEIT\t(a loss)", kRed, kActForfeit, 0);
         }
@@ -2051,7 +2061,7 @@ void TamaPage::BuildBattle() {
         snprintf(buf, sizeof(buf), "TRAIN\tAT STAGE II");
     }
     AddButton(buf, kYellow, kActTrain, 0, AtLeast(stg, Stage::kBaby2) && st_.sleep == 0 && !st_.sick);
-    const bool can_fight = AtLeast(stg, Stage::kTeen) && st_.sleep == 0 && st_.hunger > 0;
+    const bool can_fight = AtLeast(stg, Stage::kTeen) && st_.sleep == 0 && st_.hunger > 0 && !st_.sick && st_.dp > 0;
     if (st_.pending_foe >= 0) {
         snprintf(buf, sizeof(buf), "FIGHT %s\tWILD", kSpecies[st_.pending_foe].name);
         AddButton(buf, kRed, kActFight, 0, can_fight);
@@ -2059,21 +2069,30 @@ void TamaPage::BuildBattle() {
     if (!AtLeast(stg, Stage::kTeen)) {
         AddText("Battles unlock at Stage III. Training already counts.", kDim);
     } else {
+        if (st_.dp == 0) {
+            AddText("No DP: sleep or a snack refills it.", kAmber);
+        } else if (st_.sick) {
+            AddText("Injured: DEEP CLEAN on WC first.", kAmber);
+        }
         AddButton("SPAR\trandom foe", kCyan, kActSpar, 0, can_fight);
-        if (st_.cup_active > 0) {
-            const CupInfo& c = kCupTable[st_.cup_active - 1];
-            const int foe = st_.cup_foes[std::min<int>(st_.cup_round, kMaxCupRounds - 1)];
-            snprintf(buf, sizeof(buf), "%s R%u/%u\t%s", c.name, static_cast<unsigned>(st_.cup_round + 1),
-                     static_cast<unsigned>(c.rounds), foe >= 0 ? kSpecies[foe].name : "?");
+        const Engine probe = TamaGame::GetInstance().EngineCopy();
+        if (st_.cup_active > 0 && probe.cup_mode(st_.cup_active - 1) == 1) {
+            const int foe = probe.cup_foe();
+            snprintf(buf, sizeof(buf), "%s R%u/%d\t%s", CupName(st_.cup_active), static_cast<unsigned>(st_.cup_round + 1),
+                     probe.cup_rounds(st_.cup_active - 1), foe >= 0 ? kSpecies[foe].name : "?");
             AddButton(buf, kMagenta, kActCupNext, 0, can_fight && foe >= 0);
             AddButton("Leave the cup", kDim, kActCupQuit, 0);
         } else {
+            // 1v1 cups only on this screen; tag cups (2v2) are voice-only for now.
             AddText("-- STADIUM --", kDim);
             for (int i = 0; i < kCups; i++) {
-                const CupInfo& c = kCupTable[i];
-                snprintf(buf, sizeof(buf), "%s\t%s+ x%u", c.name, StageRoman(c.min_stage),
-                         static_cast<unsigned>(st_.trophies[i]));
-                AddButton(buf, kMagenta, kActCup, i, can_fight && AtLeast(stg, c.min_stage));
+                if (probe.cup_mode(i) != 1) {
+                    continue;
+                }
+                const Stage need = CupMinStage(i + 1);
+                snprintf(buf, sizeof(buf), "%s\t%s+%s", CupName(i + 1), StageRoman(need),
+                         probe.has_trophy(probe.cup_trophy(i)) ? " *" : "");
+                AddButton(buf, kMagenta, kActCup, i, can_fight && AtLeast(stg, need));
             }
         }
     }

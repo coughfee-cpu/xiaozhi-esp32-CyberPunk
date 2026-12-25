@@ -40,6 +40,7 @@ void Engine::Reset() {
     s_.bg_owned = 1;
     s_.rng = rng;
     InitV4(s_);
+    InitV5(s_);
     s_.weight = MinWeight(Stage::kEgg);
 }
 
@@ -57,6 +58,18 @@ void Engine::InitV4(PetState& s) {
     s.wake_left = 0;
     s.weight = 0;  // Load / Reset raise it to MinWeight
     s.reserved6 = 0;
+}
+
+void Engine::InitV5(PetState& s) {
+    s.dp = kMaxDp;
+    s.areas_cleared = 0;
+    s.adv_area = s.adv_wave = 0;
+    // Cups already won (v4 counts per cup) become trophy ids 1..4.
+    s.trophy_bits = 0;
+    for (int i = 0; i < kCups; i++) {
+        if (s.trophies[i] > 0) s.trophy_bits = static_cast<uint16_t>(s.trophy_bits | (1u << i));
+    }
+    s.reserved7 = 0;
 }
 
 namespace {
@@ -102,12 +115,20 @@ bool Engine::Load(const void* blob, uint32_t size) {
         if (in.version != kSaveVersion) {
             return false;
         }
+    } else if (size == sizeof(PetStateV4)) {
+        // v4 (PR #28-#34): keep every field, add DP / areas / trophy ids.
+        memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV4));
+        if (in.version != 4) {
+            return false;
+        }
+        InitV5(in);
     } else if (size == sizeof(PetStateV3)) {
         memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV3));
         if (in.version != 3) {
             return false;
         }
         InitV4(in);
+        InitV5(in);
     } else if (size == sizeof(PetStateV2)) {
         memcpy(&v2, blob, sizeof(v2));
         if (v2.version != 2) {
@@ -117,6 +138,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         v3.lights_off = v3.sleep = v3.napped = v3.lights_cm_night = 0;
         v3.awake_min = v3.nap_left = v3.lights_late_min = v3.reserved = 0;
         InitV4(in);
+        InitV5(in);
     } else if (size == sizeof(PetStateV1)) {
         if (!MigrateV1(blob, v2)) {
             return false;
@@ -125,6 +147,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         v3.lights_off = v3.sleep = v3.napped = v3.lights_cm_night = 0;
         v3.awake_min = v3.nap_left = v3.lights_late_min = v3.reserved = 0;
         InitV4(in);
+        InitV5(in);
     } else {
         return false;
     }
@@ -154,7 +177,12 @@ bool Engine::Load(const void* blob, uint32_t size) {
     // reserved5: clamp both into range (no save version change).
     in.strength = std::min<uint8_t>(in.strength, kMaxStrength);
     in.weight = std::clamp<uint8_t>(in.weight, MinWeight(StageOf(in.local)), kMaxWeight);
-    if (in.cup_active > kCups || in.cup_round >= kMaxCupRounds) {
+    in.dp = std::min<uint8_t>(in.dp, kMaxDp);
+    in.areas_cleared &= static_cast<uint8_t>((1u << kAreas) - 1);
+    if (in.adv_area > kAreas || in.adv_wave >= kAreaWaves) {
+        in.adv_area = in.adv_wave = 0;
+    }
+    if (in.cup_active > kCupsAll || in.cup_round >= kMaxCupRounds) {
         in.cup_active = 0;
         in.cup_round = 0;
     }
@@ -303,6 +331,7 @@ void Engine::UpdateSleep(int minute_of_day) {
     if (night) {
         if (was != Sleep::kNight) {
             s_.sleep = static_cast<uint8_t>(Sleep::kNight);
+            s_.dp = kMaxDp;  // a night's sleep refills the battle stamina
             s_.nap_left = 0;
             s_.awake_min = 0;
             s_.lights_late_min = 0;
@@ -345,6 +374,7 @@ void Engine::UpdateSleep(int minute_of_day) {
     }
     if (stage() == Stage::kBaby && !s_.napped && s_.awake_min >= kBabyNapAfterMinutes) {
         s_.sleep = static_cast<uint8_t>(Sleep::kNap);
+        s_.dp = kMaxDp;  // so does a nap
         s_.nap_left = kBabyNapMinutes;
         event_ = Ok(false, "%s is taking a nap. Zzz...", species().name);
         has_event_ = true;
@@ -486,7 +516,8 @@ void Engine::Daycare() {
 }
 
 EvoStats Engine::stage_stats() const {
-    return EvoStats{s_.stage_cm, s_.trainings, s_.overfeeds, s_.disturb, s_.stage_battles};
+    return EvoStats{s_.stage_cm, s_.trainings, s_.overfeeds, s_.disturb, s_.stage_battles,
+                    HighestArea(s_.areas_cleared)};
 }
 
 int Engine::DefaultBattles(Stage st) {
@@ -534,8 +565,7 @@ const char* Engine::evolution_gate() const {
     if (matched_rule() != nullptr) {
         // A rule's own min_battles (or the default) is already met; Super
         // Ultimate still needs the trophy.
-        return stage() == Stage::kUltimate && s_.trophies[kCupMegaMasters] == 0 ? "needs a Mega Masters trophy"
-                                                                                  : "";
+        return stage() == Stage::kUltimate && !has_trophy(kTrophyMegaMasters) ? "needs a Mega Masters trophy" : "";
     }
     switch (stage()) {
         case Stage::kAdult:
@@ -544,7 +574,7 @@ const char* Engine::evolution_gate() const {
             return s_.stage_battles < kBattlesForUltimate ? "needs 15 battles in Stage V" : "";
         case Stage::kUltimate:
             if (s_.stage_battles < kBattlesForSuper) return "needs 20 battles in Stage VI";
-            return s_.trophies[kCupMegaMasters] == 0 ? "needs a Mega Masters trophy" : "";
+            return !has_trophy(kTrophyMegaMasters) ? "needs a Mega Masters trophy" : "";
         default: return "";
     }
 }
@@ -750,6 +780,8 @@ Result Engine::ChooseEgg(int egg) {
     s_.pending_foe = -1;
     s_.stage_battles = s_.stage_wins = s_.evo_wait = 0;
     s_.battles_total = s_.wins_total = 0;
+    s_.dp = kMaxDp;  // trophies and cleared areas stay, like the Field Guide
+    s_.adv_area = s_.adv_wave = 0;
     return Ok(true, "%s is incubating (GEN %u)", species().name, static_cast<unsigned>(s_.gen));
 }
 
@@ -808,6 +840,7 @@ Result Engine::Snack(int snack) {
     s_.happy = Add(s_.happy, f.happy + (fav ? 1 : 0), kMaxStat);
     s_.happy_timer = 0;
     s_.weight = Add(s_.weight, kSnackWeightGain, kMaxWeight);
+    s_.dp = Add(s_.dp, kSnackDp, kMaxDp);  // a snack restores a little battle stamina
     Result ok = fav ? Ok(true, "<3 Favorite %s! HAP %u/5", f.name, static_cast<unsigned>(s_.happy))
                     : Ok(true, "Yum, %s! HAP %u/5", f.name, static_cast<unsigned>(s_.happy));
     ok.celebrate = fav;
@@ -1145,6 +1178,14 @@ bool Engine::CanBattle(Result& r) {
         r = Fail("Too hungry to battle");
         return false;
     }
+    if (s_.sick) {
+        r = Fail("Injured: DEEP CLEAN on WC first");
+        return false;
+    }
+    if (s_.dp < kBattleDp) {
+        r = Fail("No DP left: let it sleep or give a snack");
+        return false;
+    }
     return true;
 }
 
@@ -1197,32 +1238,119 @@ Result Engine::Train(int hits) {
               static_cast<unsigned>(s_.weight));
 }
 
+// ============================================================== battle stats
+
+BattleStat Engine::stats_of(int egg, int local) const {
+    if (tables_ != nullptr) {
+        if (const BattleStat* st = tables_->stats.Find(egg, local)) {
+            return *st;
+        }
+    }
+    // No battle_stats.txt row: power by stage, no attribute.
+    return BattleStat{static_cast<uint8_t>(egg + 1), static_cast<uint8_t>(local), Attr::kFree,
+                      static_cast<uint8_t>(battle::StageBasePower(StageOf(local)))};
+}
+
+int Engine::effective_power() const {
+    return battle::EffectivePower(stats_of(s_.egg, s_.local).base_power, s_.strength, s_.weight, s_.hunger);
+}
+
+battle::Fighter Engine::PetFighter() const {
+    const BattleStat st = stats_of(s_.egg, s_.local);
+    return battle::MakeFighter(s_.egg, s_.local, st.base_power, st.attr, s_.strength, s_.weight, s_.hunger);
+}
+
+battle::Fighter Engine::FoeFighter(int species) const {
+    const int egg = species / kLocalSpecies, local = species % kLocalSpecies;
+    const BattleStat st = stats_of(egg, local);
+    // Foes and CPU allies fight at their base power plus two strength hearts.
+    return battle::MakeFighter(egg, local, st.base_power, st.attr, 2, MinWeight(StageOf(local)), kMaxStat);
+}
+
+int Engine::tag_ally() const {
+    // The same slot (so the same stage) of the next egg line.
+    return ((s_.egg + 1) % kEggTypes) * kLocalSpecies + s_.local;
+}
+
+// ============================================================== colosseum
+
+CupRound Engine::CupRoundOf(int cup, int round) const {
+    if (tables_ != nullptr && tables_->colosseum.rounds(cup) > 0) {
+        if (const CupRound* r = tables_->colosseum.Find(cup, round)) {
+            return *r;
+        }
+    }
+    return BuiltinCupRound(cup, round);
+}
+
+int Engine::cup_rounds(int cup) const {
+    const int file = tables_ != nullptr ? tables_->colosseum.rounds(cup + 1) : 0;
+    return file > 0 ? file : BuiltinCupRounds(cup + 1);
+}
+
+int Engine::cup_mode(int cup) const {
+    const CupRound r = CupRoundOf(cup + 1, 1);
+    return r.mode == 2 ? 2 : 1;
+}
+
+int Engine::cup_trophy(int cup) const {
+    const CupRound r = CupRoundOf(cup + 1, cup_rounds(cup));
+    return r.trophy_id >= 1 && r.trophy_id <= kMaxTrophyId ? r.trophy_id : cup + 1;
+}
+
+bool Engine::has_trophy(int id) const {
+    if (id < 1 || id > kMaxTrophyId) return false;
+    if ((s_.trophy_bits >> (id - 1)) & 1u) return true;
+    return id <= kCups && s_.trophies[id - 1] > 0;  // won before trophy ids existed
+}
+
 int Engine::cup_foe() const {
-    if (s_.cup_active == 0 || s_.cup_round >= kMaxCupRounds) {
+    if (s_.cup_active == 0 || s_.cup_round >= cup_rounds(s_.cup_active - 1)) {
         return -1;
     }
-    return s_.cup_foes[s_.cup_round];
+    const CupRound r = CupRoundOf(s_.cup_active, s_.cup_round + 1);
+    return (r.egg1 - 1) * kLocalSpecies + r.local1;
+}
+
+int Engine::cup_foe2() const {
+    if (cup_foe() < 0) {
+        return -1;
+    }
+    const CupRound r = CupRoundOf(s_.cup_active, s_.cup_round + 1);
+    return r.mode == 2 ? (r.egg2 - 1) * kLocalSpecies + r.local2 : -1;
+}
+
+int Engine::cup_meter(int which) const {
+    if (cup_foe() < 0) {
+        return battle::kNeutralMeter;
+    }
+    const CupRound r = CupRoundOf(s_.cup_active, s_.cup_round + 1);
+    return which == 2 ? (r.ai_meter2 > 0 ? r.ai_meter2 : battle::kNeutralMeter) : r.ai_meter1;
 }
 
 Result Engine::StartCup(int cup) {
     Result r;
-    if (cup < 0 || cup >= kCups) {
+    if (cup < 0 || cup >= kCupsAll) {
         return Fail("Unknown cup");
     }
     if (!CanBattle(r)) {
         return r;
     }
-    const CupInfo& c = kCupTable[cup];
-    if (!AtLeast(stage(), c.min_stage)) {
-        return Fail("%s needs Stage %s+", c.name, StageRoman(c.min_stage));
+    const Stage need = CupMinStage(cup + 1);
+    if (!AtLeast(stage(), need)) {
+        return Fail("%s needs Stage %s+", CupName(cup + 1), StageRoman(need));
     }
+    s_.adv_area = s_.adv_wave = 0;  // one run at a time
     s_.cup_active = static_cast<uint8_t>(cup + 1);
     s_.cup_round = 0;
-    for (int i = 0; i < kMaxCupRounds; i++) {
-        s_.cup_foes[i] = static_cast<int16_t>(i < c.rounds ? RandomOfStage(c.foes[i]) : -1);
+    const int foe = cup_foe();
+    if (cup_mode(cup) == 2) {
+        r = Ok(true, "%s round 1/%d: vs %s + %s", CupName(cup + 1), cup_rounds(cup), kSpecies[foe].name,
+               kSpecies[cup_foe2()].name);
+    } else {
+        r = Ok(true, "%s round 1/%d: vs %s", CupName(cup + 1), cup_rounds(cup), kSpecies[foe].name);
     }
-    r = Ok(true, "%s round 1/%u: vs %s", c.name, static_cast<unsigned>(c.rounds), kSpecies[s_.cup_foes[0]].name);
-    r.foe = s_.cup_foes[0];
+    r.foe = static_cast<int16_t>(foe);
     return r;
 }
 
@@ -1230,10 +1358,88 @@ Result Engine::QuitCup() {
     if (s_.cup_active == 0) {
         return Fail("No cup in progress");
     }
-    const char* name = kCupTable[s_.cup_active - 1].name;
+    const char* name = CupName(s_.cup_active);
     s_.cup_active = 0;
     s_.cup_round = 0;
     return Ok(false, "Left the %s", name);
+}
+
+// ============================================================== adventure
+
+AdventureFoe Engine::AdventureFoeOf(int area, int wave) const {
+    if (tables_ != nullptr && tables_->adventure.waves(area) > 0) {
+        if (const AdventureFoe* f = tables_->adventure.Find(area, wave)) {
+            return *f;
+        }
+    }
+    return BuiltinAdventureFoe(area, wave);
+}
+
+int Engine::adventure_waves(int area) const {
+    const int file = tables_ != nullptr ? tables_->adventure.waves(area) : 0;
+    return file > 0 ? file : kAreaWaves;
+}
+
+int Engine::adventure_foe() const {
+    if (s_.adv_area == 0 || s_.adv_wave >= adventure_waves(s_.adv_area)) {
+        return -1;
+    }
+    const AdventureFoe f = AdventureFoeOf(s_.adv_area, s_.adv_wave + 1);
+    return (f.egg - 1) * kLocalSpecies + f.local;
+}
+
+int Engine::adventure_meter() const {
+    if (adventure_foe() < 0) {
+        return battle::kNeutralMeter;
+    }
+    return AdventureFoeOf(s_.adv_area, s_.adv_wave + 1).ai_meter;
+}
+
+Result Engine::StartAdventure(int area) {
+    Result r;
+    if (area < 1 || area > kAreas) {
+        return Fail("Areas are 1-%d", kAreas);
+    }
+    if (!AreaUnlocked(s_.areas_cleared, area)) {
+        return Fail("Clear Area %d first", area - 1);
+    }
+    if (!CanBattle(r)) {
+        return r;
+    }
+    s_.cup_active = s_.cup_round = 0;  // one run at a time
+    s_.adv_area = static_cast<uint8_t>(area);
+    s_.adv_wave = 0;
+    const int foe = adventure_foe();
+    r = Ok(true, "Area %d wave 1/%d: vs %s", area, adventure_waves(area), kSpecies[foe].name);
+    r.foe = static_cast<int16_t>(foe);
+    return r;
+}
+
+Result Engine::QuitAdventure() {
+    if (s_.adv_area == 0) {
+        return Fail("No adventure in progress");
+    }
+    const int area = s_.adv_area;
+    s_.adv_area = s_.adv_wave = 0;
+    return Ok(false, "Left Area %d", area);
+}
+
+// ============================================================== results
+
+// Every battle (not TRAIN): DP, weight and the injury roll, win or lose. An
+// injury ends a cup / adventure run (the pet can't fight on while sick).
+void Engine::BattleCosts(Result& r) {
+    s_.dp = static_cast<uint8_t>(s_.dp > kBattleDp ? s_.dp - kBattleDp : 0);
+    s_.weight = static_cast<uint8_t>(std::max<int>(MinWeight(stage()), s_.weight - kBattleWeightLoss));
+    if (Rand(100) < kInjuryPercent) {
+        s_.sick = 1;
+        const bool run = s_.cup_active != 0 || s_.adv_area != 0;
+        s_.cup_active = s_.cup_round = 0;
+        s_.adv_area = s_.adv_wave = 0;
+        r.foe = -1;
+        const size_t n = strlen(r.msg);
+        snprintf(r.msg + n, sizeof(r.msg) - n, "%s", run ? " Injured: run over" : " Injured!");
+    }
 }
 
 Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
@@ -1247,6 +1453,9 @@ Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
     if (kind == BattleKind::kCup && foe != cup_foe()) {
         return Fail("That isn't this cup's next foe");
     }
+    if (kind == BattleKind::kAdventure && foe != adventure_foe()) {
+        return Fail("That isn't this area's next foe");
+    }
     const int foe_stage = static_cast<int>(StageOf(foe % kLocalSpecies));
     if (s_.stage_battles < UINT16_MAX) s_.stage_battles++;
     s_.battles_total++;
@@ -1258,6 +1467,9 @@ Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
     const uint32_t bits = won ? 5u + 5u * static_cast<uint32_t>(foe_stage) : 1u;
     s_.credits += bits;
     MarkGuide(foe, won);
+    if (kind == BattleKind::kCup && cup_foe2() >= 0) {
+        MarkGuide(cup_foe2(), won);
+    }
     s_.hunger = Add(s_.hunger, -1, kMaxStat);  // battles are hungry work
     s_.happy = Add(s_.happy, won ? 1 : -1, kMaxStat);
     if (won && s_.effort > 0 && kind != BattleKind::kSpar) {
@@ -1267,43 +1479,80 @@ Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
         s_.pending_foe = -1;
     }
     const char* foe_name = kSpecies[foe].name;
+    if (kind == BattleKind::kAdventure) {
+        const int area = s_.adv_area;
+        if (!won) {
+            const unsigned wave = s_.adv_wave + 1u;
+            s_.adv_area = s_.adv_wave = 0;
+            r = Ok(false, "Area %d: out at wave %u", area, wave);
+        } else if (++s_.adv_wave < adventure_waves(area)) {
+            const int next = adventure_foe();
+            r = Ok(true, "Wave %u cleared! Next: %s", static_cast<unsigned>(s_.adv_wave), kSpecies[next].name);
+            r.foe = static_cast<int16_t>(next);
+        } else {
+            s_.areas_cleared = static_cast<uint8_t>(s_.areas_cleared | (1u << (area - 1)));
+            s_.adv_area = s_.adv_wave = 0;
+            const unsigned prize = 50u * static_cast<unsigned>(area);
+            s_.credits += prize;
+            r = Ok(true, area == kAreas ? "Area 7 CLEARED! All areas done +%u CR" : "Area %d cleared! +%u CR",
+                   area == kAreas ? prize : static_cast<unsigned>(area), prize);
+            r.celebrate = true;
+        }
+        BattleCosts(r);
+        return r;
+    }
     if (kind != BattleKind::kCup) {
-        return won ? Ok(true, "Beat %s! +%u CR (wins %d%%)", foe_name, static_cast<unsigned>(bits), win_ratio())
-                   : Ok(false, "Lost to %s (wins %d%%)", foe_name, win_ratio());
+        r = won ? Ok(true, "Beat %s! +%u CR (wins %d%%)", foe_name, static_cast<unsigned>(bits), win_ratio())
+                : Ok(false, "Lost to %s (wins %d%%)", foe_name, win_ratio());
+        BattleCosts(r);
+        return r;
     }
     const int cup = s_.cup_active - 1;
-    const CupInfo& c = kCupTable[cup];
+    const int rounds = cup_rounds(cup);
     if (!won) {
         const unsigned round = s_.cup_round + 1u;
         s_.cup_active = 0;
         s_.cup_round = 0;
-        return Ok(false, "%s: out in round %u", c.name, round);
+        r = Ok(false, "%s: out in round %u", CupName(cup + 1), round);
+        BattleCosts(r);
+        return r;
     }
     s_.cup_round++;
-    if (s_.cup_round < c.rounds) {
-        r = Ok(true, "Round %u won! Next: %s", static_cast<unsigned>(s_.cup_round),
-               kSpecies[s_.cup_foes[s_.cup_round]].name);
-        r.foe = s_.cup_foes[s_.cup_round];
+    if (s_.cup_round < rounds) {
+        const int next = cup_foe();
+        r = Ok(true, "Round %u won! Next: %s", static_cast<unsigned>(s_.cup_round), kSpecies[next].name);
+        r.foe = static_cast<int16_t>(next);
+        BattleCosts(r);
         return r;
     }
     // Champion: trophy, credits and (first time) the cup's unlocks.
-    s_.trophies[cup] = Add(s_.trophies[cup], 1, 255);
-    s_.credits += c.credits;
-    s_.cup_active = 0;
-    s_.cup_round = 0;
+    const int trophy = cup_trophy(cup);
+    s_.trophy_bits = static_cast<uint16_t>(s_.trophy_bits | (1u << (trophy - 1)));
+    unsigned prize = 0;
     bool unlock = false;
-    for (int w : {static_cast<int>(c.wear), static_cast<int>(c.wear2)}) {
-        if (w >= 0 && w < kWearables && !owns_wear(w)) {
-            s_.wear_owned |= 1u << w;
+    if (cup < kCups) {
+        const CupInfo& c = kCupTable[cup];
+        s_.trophies[cup] = Add(s_.trophies[cup], 1, 255);
+        prize = c.credits;
+        for (int w : {static_cast<int>(c.wear), static_cast<int>(c.wear2)}) {
+            if (w >= 0 && w < kWearables && !owns_wear(w)) {
+                s_.wear_owned |= 1u << w;
+                unlock = true;
+            }
+        }
+        if (c.bg >= 0 && c.bg < kBackgrounds && !owns_bg(c.bg)) {
+            s_.bg_owned = static_cast<uint16_t>(s_.bg_owned | (1u << c.bg));
             unlock = true;
         }
+    } else {
+        prize = cup == kCups ? 400u : 1200u;  // Tag Cup / Tag Masters
     }
-    if (c.bg >= 0 && c.bg < kBackgrounds && !owns_bg(c.bg)) {
-        s_.bg_owned = static_cast<uint16_t>(s_.bg_owned | (1u << c.bg));
-        unlock = true;
-    }
-    r = Ok(true, "%s CHAMPION! +%u CR%s", c.name, static_cast<unsigned>(c.credits), unlock ? " + unlock" : "");
+    s_.credits += prize;
+    s_.cup_active = 0;
+    s_.cup_round = 0;
+    r = Ok(true, "%s CHAMPION! +%u CR%s", CupName(cup + 1), prize, unlock ? " + unlock" : "");
     r.celebrate = true;
+    BattleCosts(r);
     return r;
 }
 

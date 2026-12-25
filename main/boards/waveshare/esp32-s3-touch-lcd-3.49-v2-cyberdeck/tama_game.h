@@ -52,6 +52,10 @@ public:
     // evo_rules.txt from the SD card (TamaCache's loader task, once). The table
     // is built off the lock and published once: copies may keep pointing at it.
     tama::EvoParseReport LoadEvoRules(const char* text, size_t len);
+    // battle_stats.txt / adventure.txt / colosseum.txt (any may be nullptr),
+    // parsed off the lock and published once like the evo rules.
+    void LoadBattleTables(const char* stats, size_t stats_len, const char* adventure, size_t adventure_len,
+                          const char* colosseum, size_t colosseum_len);
 
     // Last message shown to the player; `seq` changes whenever it does.
     struct Event {
@@ -93,6 +97,8 @@ public:
     // self.tama.colosseum: run a whole cup (rookie / champion / ultimate /
     // mega_masters) with automatic gauge stops; a loss ends it.
     tama::Result Colosseum(const std::string& cup);
+    // self.tama.adventure: run Area 1..7 (all waves, automatic meters).
+    tama::Result Adventure(int area);
 
     // Tap on the pet in the habitat: +1 happiness at most once per
     // kPetCooldownUs; taps inside the cooldown only show affection.
@@ -110,6 +116,7 @@ private:
     mutable std::mutex mutex_;
     tama::Engine engine_;
     const tama::EvoRules* evo_rules_ = nullptr;  // never freed once published
+    const tama::BattleTables* battle_tables_ = nullptr;  // never freed once published
     bool loaded_ = false;
     std::atomic<bool> loaded_flag_{false};  // loaded_ for other tasks (SaveMirror)
     tama::PetState* sd_fallback_ = nullptr;  // PSRAM copy, freed by Load()
