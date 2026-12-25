@@ -715,10 +715,11 @@ void RpgPage::BuildSkill() {
         snprintf(text, sizeof(text), "CLAIM %d STEP CHEST%s  (%lu steps today)", chests, chests == 1 ? "" : "S",
                  static_cast<unsigned long>(s.last_rpg_steps));
     } else {
-        char marks[3][8];
+        char marks[3][16];
         for (int i = 0; i < kChests; i++) {
             const bool got = (s.chest_bits >> i) & 1;
-            snprintf(marks[i], sizeof(marks[i]), "%dk%s", kChestSteps[i] / 1000, got ? "+" : ((ready >> i) & 1) ? "!" : "-");
+            snprintf(marks[i], sizeof(marks[i]), "%dk%s", static_cast<int>(kChestSteps[i] / 1000),
+                     got ? "+" : ((ready >> i) & 1) ? "!" : "-");
         }
         snprintf(text, sizeof(text), "CHESTS %s %s %s  (%lu steps today)", marks[0], marks[1], marks[2],
                  static_cast<unsigned long>(s.last_rpg_steps));
