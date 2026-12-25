@@ -471,7 +471,7 @@ class TamaEngineTest(unittest.TestCase):
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
                             str(BOARD / "tama_engine.cc"), str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"),
-                            "-o", str(exe)],
+                            str(BOARD / "tama_evo_rules.cc"), "-o", str(exe)],
                 check=True,
             )
             out = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
@@ -880,6 +880,184 @@ class ConvertFxTest(unittest.TestCase):
         img = tool.to_shot(cells2[0], 4)  # 4 cells x 4 = 16
         self.assertEqual(img[0], tool.KEY)
         self.assertEqual(img[4], 0x0000)
+
+
+EVO_RULES_TEST = textwrap.dedent(
+    r"""
+    #include <cassert>
+    #include <cstdio>
+    #include <cstring>
+    #include "tama_engine.h"
+    #include "tama_evo_rules.h"
+    using namespace tama;
+
+    // A pet of `egg` (0-based) at slot `local`, one minute before its stage
+    // ends, with the given per-stage counters and a perfect battle record.
+    static Engine At(int egg, int local, int cm, int train, int overfeed, int disturb, int battles,
+                     const EvoRules* rules) {
+        Engine e;
+        e.ChooseEgg(egg);
+        PetState s = e.state();
+        s.local = static_cast<uint8_t>(local);
+        s.choosing_egg = 0;
+        s.hunger = s.happy = kMaxStat;
+        s.napped = 1;
+        s.stage_cm = static_cast<uint16_t>(cm);
+        s.trainings = static_cast<uint16_t>(train);
+        s.overfeeds = static_cast<uint8_t>(overfeed);
+        s.disturb = static_cast<uint8_t>(disturb);
+        s.stage_battles = static_cast<uint16_t>(battles);
+        s.battles_total = s.wins_total = 100;  // >= 80 %: the roll always passes
+        s.stage_min = StageMinutes(StageOf(local)) - 1;
+        assert(e.Load(&s, sizeof(s)));
+        e.SetEvoRules(rules);
+        return e;
+    }
+    static int Evolved(Engine e) {
+        e.TickMinute();  // no clock: awake, the stage ends now
+        return e.state().local;
+    }
+    static EvoRules Rules(const char* text) {
+        EvoRules r;
+        r.Parse(text, std::strlen(text));
+        return r;
+    }
+
+    int main() {
+        // ---- parsing: comments, blanks, a header, CRLF, inline comments, bad lines
+        const char* text =
+            "# my evolution chart\n"
+            "egg,from_local,to_local,min_cm,max_cm,min_train,max_train,min_overfeed,max_overfeed,"
+            "min_disturb,max_disturb,min_battles\n"
+            "\n"
+            "   \t\n"
+            "3, 13, 4, -1,-1, -1,-1, 3,-1, -1,-1, -1   # overfed child\r\n"
+            "3,13,2,-1,-1,-1,-1,-1,-1,-1,-1,-1\n"
+            "8,13,2,-1,-1,-1,-1,-1,-1,-1,-1,-1\n"       // line 7: egg out of range
+            "3,13,2,-1,-1,-1,-1,-1,-1,-1,-1\n"          // line 8: 11 fields
+            "3,5,2,-1,-1,-1,-1,-1,-1,-1,-1,-1\n"        // line 9: not a later stage
+            "3,13,2,4,1,-1,-1,-1,-1,-1,-1,-1\n"         // line 10: min > max
+            "3,13,x,-1,-1,-1,-1,-1,-1,-1,-1,-1\n"       // line 11: not a number
+            "3,13,2,-2,-1,-1,-1,-1,-1,-1,-1,-1\n"       // line 12: below -1
+            "3,13,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,7\n"     // line 13: 13 fields
+            "7,18,19,-1,-1,-1,-1,-1,-1,-1,-1,25";       // no trailing newline
+        EvoRules r;
+        EvoParseReport rep = r.Parse(text, std::strlen(text));
+        assert(rep.rules == 3 && rep.bad_lines == 7 && rep.first_bad_line == 7);
+        assert(r.at(0).egg == 3 && r.at(0).from_local == 13 && r.at(0).to_local == 4);
+        assert(r.at(0).min_overfeed == 3 && r.at(0).max_overfeed == -1 && r.at(0).min_battles == -1);
+        assert(r.at(2).egg == 7 && r.at(2).to_local == 19 && r.at(2).min_battles == 25);
+        assert(r.HasRulesFor(2, 13) && !r.HasRulesFor(2, 5) && !r.HasRulesFor(0, 13));
+        assert(Rules("").size() == 0 && Rules("# nothing\n\n").size() == 0);
+        // Parse() replaces the table.
+        assert(r.Parse("1,1,13,-1,-1,-1,-1,-1,-1,-1,-1,-1\n", 34).rules == 1 && r.size() == 1);
+
+        // ---- first match wins; -1 is a wildcard
+        EvoRules order = Rules(
+            "3,13,4,-1,-1,-1,-1,-1,-1,-1,-1,-1\n"   // matches everything
+            "3,13,3,-1,-1,-1,-1,-1,-1,-1,-1,-1\n");
+        assert(Evolved(At(2, 13, 9, 9, 9, 9, 0, &order)) == 4);
+        EvoStats any = {0, 0, 0, 0, 0};
+        assert(order.Find(2, 13, any, 0) == &order.at(0));
+        EvoStats big = {999, 999, 99, 99, 999};
+        assert(order.Find(2, 13, big, 0) == &order.at(0));
+        assert(order.Find(1, 13, any, 0) == nullptr);  // another egg line
+
+        // ---- overfeed / disturbance branching (Stage II -> III), separate from care mistakes
+        EvoRules care = Rules(
+            "3,13,4,-1,-1,-1,-1,3,-1,-1,-1,-1\n"    // 3+ overfeeds
+            "3,13,3,-1,-1,-1,-1,-1,-1,2,-1,-1\n"    // 2+ sleep disturbances
+            "3,13,2,-1,1,-1,-1,-1,-1,-1,-1,-1\n");  // otherwise, at most 1 care mistake
+        assert(Evolved(At(2, 13, 0, 0, 3, 5, 0, &care)) == 4);  // both: the first rule wins
+        assert(Evolved(At(2, 13, 0, 0, 2, 2, 0, &care)) == 3);
+        assert(Evolved(At(2, 13, 1, 0, 2, 1, 0, &care)) == 2);
+        // 2 care mistakes, nothing else: no rule matches -> built-in TeenFor(score 2) = slot 3
+        assert(Evolved(At(2, 13, 2, 0, 0, 0, 0, &care)) == TeenFor(CareScore(2, 0, 0)));
+        // The same counters bundled into CareScore would pick differently: 0 cm + 3 overfeeds = score 1.
+        assert(TeenFor(CareScore(0, 3, 0)) != 4);
+
+        // ---- Stage IV -> V training splits and the battle requirement
+        EvoRules split = Rules(
+            "3,5,16,-1,-1,20,-1,-1,-1,-1,-1,-1\n"   // 20+ trainings
+            "3,5,15,-1,-1,10,19,-1,-1,-1,-1,-1\n"   // 10-19
+            "3,5,14,-1,-1,-1,9,-1,-1,-1,-1,-1\n");  // 0-9
+        assert(Evolved(At(2, 5, 0, 25, 0, 0, 10, &split)) == 16);
+        assert(Evolved(At(2, 5, 0, 19, 0, 0, 10, &split)) == 15);
+        assert(Evolved(At(2, 5, 0, 10, 0, 0, 10, &split)) == 15);
+        assert(Evolved(At(2, 5, 0, 3, 0, 0, 10, &split)) == 14);
+        // min_battles -1 keeps the default 10: with 9 battles it waits (gate shown).
+        Engine wait = At(2, 5, 0, 25, 0, 0, 9, &split);
+        assert(wait.matched_rule() == nullptr && wait.evolution_gate()[0] != 0);
+        assert(Evolved(wait) == 5);
+        // min_battles overrides the default both ways.
+        EvoRules quick = Rules("3,5,16,-1,-1,-1,-1,-1,-1,-1,-1,3\n");
+        Engine q = At(2, 5, 0, 0, 0, 0, 3, &quick);
+        assert(q.matched_rule() != nullptr && q.evolution_gate()[0] == 0);
+        assert(Evolved(q) == 16);  // 3 battles were enough
+        EvoRules slow = Rules("3,5,16,-1,-1,-1,-1,-1,-1,-1,-1,30\n");
+        // 10 battles: the rule (30) doesn't match yet -> built-in branch with the default gate.
+        assert(Evolved(At(2, 5, 0, 0, 0, 0, 10, &slow)) == PerfectFor(0, 0));
+        assert(Evolved(At(2, 5, 0, 0, 0, 0, 30, &slow)) == 16);
+        // Super Ultimate still needs the Mega Masters trophy with a rule.
+        EvoRules super = Rules("3,17,19,-1,-1,-1,-1,-1,-1,-1,-1,1\n");
+        Engine u = At(2, 17, 0, 0, 0, 0, 1, &super);
+        assert(u.matched_rule() != nullptr && u.evolution_gate()[0] != 0);
+        assert(Evolved(u) == 17);
+        // The win-ratio roll still applies: 0 % never evolves, rule or not.
+        Engine lose = At(2, 5, 0, 25, 0, 0, 10, &split);
+        PetState ls = lose.state();
+        ls.wins_total = 0;
+        assert(lose.Load(&ls, sizeof(ls)));
+        lose.TickMinute();
+        assert(lose.state().local == 5 && lose.state().evo_wait > 0);
+        assert(Engine::DefaultBattles(Stage::kAdult) == 10 && Engine::DefaultBattles(Stage::kPerfect) == 15 &&
+               Engine::DefaultBattles(Stage::kUltimate) == 20 && Engine::DefaultBattles(Stage::kTeen) == 0);
+
+        // ---- Stage III -> IV and below IV: a rule's min_battles is a filter only
+        EvoRules teen = Rules("3,2,9,-1,-1,-1,-1,-1,-1,-1,-1,2\n");
+        assert(Evolved(At(2, 2, 0, 0, 0, 0, 2, &teen)) == 9);
+        assert(Evolved(At(2, 2, 0, 0, 0, 0, 1, &teen)) != 9);
+
+        // ---- fallback: no file (nullptr), an empty table, rules for other species only
+        EvoRules empty;
+        EvoRules other = Rules("1,13,4,-1,-1,-1,-1,-1,-1,-1,-1,-1\n");
+        const EvoRules* tables[] = {nullptr, &empty, &other};
+        for (const EvoRules* t : tables) {
+            assert(Evolved(At(2, 13, 0, 0, 0, 0, 0, t)) == TeenFor(0));
+            assert(Evolved(At(2, 13, 3, 0, 0, 0, 0, t)) == TeenFor(3));
+            assert(Evolved(At(2, 5, 0, 25, 0, 0, 10, t)) == PerfectFor(0, 25));
+            assert(At(2, 5, 0, 0, 0, 0, 9, t).evolution_gate()[0] != 0);
+        }
+        // Rules survive Load() and engine copies.
+        Engine keep = At(2, 13, 0, 0, 3, 0, 0, &care);
+        PetState ks = keep.state();
+        assert(keep.Load(&ks, sizeof(ks)) && keep.evo_rules() == &care);
+        Engine copy = keep;
+        assert(copy.matched_rule() == &care.at(0));
+        std::puts("tama evo rules ok");
+        return 0;
+    }
+    """
+)
+
+
+class TamaEvoRulesTest(unittest.TestCase):
+    def test_evo_rules(self):
+        compiler = shlex.split(os.environ.get("CXX", "c++"))
+        if not compiler or shutil.which(compiler[0]) is None:
+            raise unittest.SkipTest("requires a host C++17 compiler")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "r.cc"
+            src.write_text(EVO_RULES_TEST)
+            exe = Path(tmp) / "r"
+            subprocess.run(
+                compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_engine.cc"),
+                            str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"), "-o", str(exe)],
+                check=True,
+            )
+            out = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+            self.assertIn("tama evo rules ok", out.stdout)
 
 
 if __name__ == "__main__":

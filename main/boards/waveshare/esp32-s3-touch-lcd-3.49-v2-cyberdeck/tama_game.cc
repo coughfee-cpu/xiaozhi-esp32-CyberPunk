@@ -247,6 +247,24 @@ tama::Engine TamaGame::EngineCopy() const {
     return engine_;
 }
 
+tama::EvoParseReport TamaGame::LoadEvoRules(const char* text, size_t len) {
+    auto* rules = new tama::EvoRules();
+    tama::EvoParseReport rep = rules->Parse(text, len);
+    if (rep.bad_lines > 0) {
+        ESP_LOGW(TAG, "evo_rules.txt: %d bad line(s), first at line %d (skipped)", rep.bad_lines,
+                 rep.first_bad_line);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (rep.rules == 0 || evo_rules_ != nullptr) {
+        delete rules;  // nothing usable, or already loaded (published tables stay put)
+        return rep;
+    }
+    evo_rules_ = rules;
+    engine_.SetEvoRules(evo_rules_);
+    ESP_LOGI(TAG, "evo_rules.txt: %d rule(s) loaded", rep.rules);
+    return rep;
+}
+
 TamaGame::Event TamaGame::LastEvent() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return event_;
@@ -780,6 +798,12 @@ cJSON* TamaGame::StatusJson() const {
         }
         cJSON_AddNumberToObject(evo, "overfeeds", s.overfeeds);
         cJSON_AddNumberToObject(evo, "sleep_disturbances", s.disturb);
+        if (const tama::EvoRules* rules = e.evo_rules(); rules != nullptr) {
+            cJSON_AddNumberToObject(evo, "custom_rules", rules->size());
+            if (const tama::EvoRule* r = e.matched_rule(); r != nullptr) {
+                cJSON_AddStringToObject(evo, "custom_rule_next", tama::Species(s.egg, r->to_local).name);
+            }
+        }
     }
     AddBattleJson(root, e);
     // Inventory (owned items only, to keep the reply short).

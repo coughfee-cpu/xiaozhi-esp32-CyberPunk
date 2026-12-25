@@ -61,6 +61,7 @@ private:
     TamaCache() = default;
     void Load();
     void LoadSprites();     // serves the pending slot requests (loader / sprite task)
+    void LoadEvoRules();    // /sdcard/tama_sprites/evo_rules.txt -> TamaGame
     void KickSpriteTask();  // starts the sprite task unless it is running
 
     static constexpr int kPets = tama::kSpeciesTotal;
