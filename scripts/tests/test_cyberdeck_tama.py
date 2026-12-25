@@ -791,6 +791,9 @@ class ConvertSpritesTest(unittest.TestCase):
             # Facing left: mirrored.
             tool.convert(px, grid, {1: "egg7_19"}, tool.default_columns(13), tmp, face_left=True)
             self.assertTrue((Path(tmp) / "tama_sprites" / "egg7_19" / "attack.bin").exists())
+            # Every folder says its frames face right (sprite_facing.h).
+            self.assertEqual((Path(tmp) / "tama_sprites" / "egg7_19" / "facing.txt").read_text().strip(), "right")
+            self.assertEqual((Path(tmp) / "tama_sprites" / "egg3_01" / "facing.txt").read_text().strip(), "right")
         for bad in ("0 egg8_01", "x egg1_01", "0 egg1_20", "0 dragon"):
             with self.assertRaises(ValueError):
                 tool.parse_map(bad)

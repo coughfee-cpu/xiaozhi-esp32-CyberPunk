@@ -541,11 +541,25 @@ private:
                 TryWifiConnect();
             }
         } else if (network_started_) {
+            // Pause everything Wi-Fi is doing: the reconnect timeout (it would
+            // open the pairing portal), the pairing hotspot itself and the
+            // station. ON again resumes: TryWifiConnect() reconnects, or opens
+            // the portal again when no network is saved.
             if (connect_timer_ != nullptr) {
                 esp_timer_stop(connect_timer_);
             }
-            WifiManager::GetInstance().StopStation();  // stops esp_wifi
-            ESP_LOGI(TAG, "Wi-Fi radio off: offline MultiNet + SD voice mode");
+            auto& wifi = WifiManager::GetInstance();
+            const bool pairing = in_config_mode_ || wifi.IsConfigMode();
+            if (wifi.IsConfigMode()) {
+                wifi.StopConfigAp();
+            }
+            in_config_mode_ = false;
+            wifi.StopStation();  // stops esp_wifi
+            ESP_LOGI(TAG, "Wi-Fi radio off%s: offline MultiNet + SD voice mode",
+                     pairing ? " (pairing paused)" : "");
+            if (display_ != nullptr) {
+                display_->ShowNotification(pairing ? "Wi-Fi OFF - pairing paused" : "Wi-Fi OFF", 3000);
+            }
         }
         if (display_ != nullptr) {
             display_->UpdateStatusBar(true);
@@ -1192,6 +1206,15 @@ public:
                 static_cast<uint8_t>(CyberdeckSettings::GetInstance().Get().brightness));
         }
         RegisterMcpTools();
+    }
+
+    // No Wi-Fi icon at all while the radio is switched off in [ SET ] (the
+    // stock one showed "Wi-Fi" while the pairing portal still ran).
+    const char* GetNetworkStateIcon() override {
+        if (!CyberdeckSettings::GetInstance().Get().wifi_enabled || !network_started_) {
+            return "";
+        }
+        return WifiBoard::GetNetworkStateIcon();
     }
 
     void StartNetwork() override {

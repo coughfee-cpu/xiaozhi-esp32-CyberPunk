@@ -1,5 +1,7 @@
 #include "tama_page.h"
 
+#include "sprite_facing.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -452,6 +454,7 @@ void TamaPage::OnSleepClicked(lv_event_t* e) {
     if (mode < 0 || mode > 2) {
         return;
     }
+    self->PlaySfx(Sfx::kButton);
     TamaGame::GetInstance().Do([mode](Engine& eng) -> Result {
         if (mode == 2) {
             return eng.WakeUp();
@@ -469,6 +472,7 @@ void TamaPage::OnIconClicked(lv_event_t* e) {
     }
     int i = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
     if (i >= 0 && i < static_cast<int>(Screen::kCount)) {
+        self->PlaySfx(Sfx::kButton);
         self->ShowScreen(static_cast<Screen>(i));
     }
 }
@@ -970,6 +974,7 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
     if (self == nullptr || btn == nullptr) {
         return;
     }
+    self->PlaySfx(Sfx::kButton);
     uint32_t packed = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
     uint8_t action = static_cast<uint8_t>(packed >> 16);
     int arg = static_cast<int>(packed & 0xFFFF) - 1;
@@ -1091,9 +1096,7 @@ void TamaPage::OnHabitatPressed(lv_event_t* e) {
     self->hop_ticks_ = 12;
     self->big_hop_ = false;
     self->SpawnHearts(1);
-    if (self->chirp_) {
-        self->chirp_();
-    }
+    self->PlaySfx(Sfx::kPet);
     TamaGame::GetInstance().PetTap();
 }
 
@@ -1328,7 +1331,10 @@ void TamaPage::Render() {
             sprite = scratch_;
         }
     }
-    art::Blit(frame_, kHabW, kHabH, sprite, art::kSprite, art::kSprite, x, y, 2, face_left_);
+    // SD frame sets may face left (sprite_facing.h): mirror so the art faces
+    // face_left_, which is also the side the food is drawn on.
+    art::Blit(frame_, kHabW, kHabH, sprite, art::kSprite, art::kSprite, x, y, 2,
+              MirrorFor(face_left_, pet_art_left_));
     if (st_.wear_equipped >= 0 && stg != Stage::kEgg && sprite != scratch_) {
         // SD wearables are drawn for the default head anchor: shift them onto this species' head.
         int wx = 0, wy = 0;
@@ -1500,6 +1506,10 @@ void TamaPage::Tick() {
 
     Engine eng = game.EngineCopy();
     bool alert = eng.alert();
+    if (alert && !alert_seen_) {
+        PlaySfx(Sfx::kAlert);  // the "!" just appeared
+    }
+    alert_seen_ = alert;
     if (alert_label_ != nullptr) {
         if (alert && (ticks_ & 4)) {
             lv_obj_remove_flag(alert_label_, LV_OBJ_FLAG_HIDDEN);
@@ -1585,6 +1595,7 @@ const uint16_t* TamaPage::PetFrame(int sd_frame, int fallback) const {
     if (!st_.sick && !st_.choosing_egg) {
         auto& cache = TamaCache::GetInstance();
         const int species = st_.egg * kLocalSpecies + st_.local;
+        pet_art_left_ = cache.sprite_faces_left(0, species);
         if (const uint16_t* sd = cache.sprite(0, species, sd_frame); sd != nullptr) {
             return sd;
         }
@@ -1593,11 +1604,13 @@ const uint16_t* TamaPage::PetFrame(int sd_frame, int fallback) const {
             return idle;  // a frame set without this pose: its idle frame
         }
     }
+    pet_art_left_ = false;  // built-in art faces right / front
     return pet_[fallback & 1];
 }
 
 const uint16_t* TamaPage::FoeFrame(int sd_frame, int fallback) const {
     auto& cache = TamaCache::GetInstance();
+    foe_art_left_ = cache.sprite_faces_left(1, bfoe_);
     if (const uint16_t* sd = cache.sprite(1, bfoe_, sd_frame); sd != nullptr) {
         return sd;
     }
@@ -1605,6 +1618,7 @@ const uint16_t* TamaPage::FoeFrame(int sd_frame, int fallback) const {
         idle != nullptr) {
         return idle;
     }
+    foe_art_left_ = false;
     return foe_[fallback & 1];
 }
 
@@ -1710,12 +1724,14 @@ void TamaPage::FinishBattle() {
         if (r.ok && r.foe >= 0) {
             SpawnHearts(1);
         }
+        PlaySfx(hits >= 2 ? Sfx::kWin : Sfx::kLose);
         return;
     }
     const int foe = bfoe_;
     const bool won = battle_.won;
     const BattleKind kind = bkind_;
     Result r = game.Do([foe, won, kind](Engine& e) { return e.RecordBattle(foe, won, kind); });
+    PlaySfx(won ? Sfx::kWin : Sfx::kLose);
     next_foe_ = kind == BattleKind::kCup && r.ok && won ? r.foe : -1;
 }
 
@@ -1736,6 +1752,7 @@ void TamaPage::TickBattle() {
         return;
     }
     auto impact = [this](bool mine, bool hit, int damage, bool crit) {
+        PlaySfx(hit ? Sfx::kHit : Sfx::kButton);  // a hit, or a whiff past a dodge
         if (hit) {
             (mine ? flash_foe_ : flash_me_) = kImpactTicks;
             dmg_ = damage;
@@ -1861,7 +1878,9 @@ void TamaPage::RenderBattle() {
             spr = foe_flash_;
         }
         if (!(fainted && (bt_ & 2) && bt_ > 20)) {  // the loser blinks out
-            art::Blit(frame_, kHabW, kHabH, spr, art::kSprite, art::kSprite, fx, fy + (fainted ? bt_ / 3 : 0), 2, true);
+            // The foe faces left, toward the pet (whichever way its art faces).
+            art::Blit(frame_, kHabW, kHabH, spr, art::kSprite, art::kSprite, fx, fy + (fainted ? bt_ / 3 : 0), 2,
+                      MirrorFor(true, foe_art_left_));
         }
         DrawHp(frame_, kHabW - 8, foe_hp_view_, true);
     } else {
@@ -1889,7 +1908,8 @@ void TamaPage::RenderBattle() {
             spr = scratch_;
         }
         int y = kPetY - (dodge_me_ > 0 ? 14 : 0) - (result && won && (bt_ / 4) % 2 ? 10 : 0);
-        art::Blit(frame_, kHabW, kHabH, spr, art::kSprite, art::kSprite, kMeX, y, 2, false);
+        // The pet faces right, toward the foe / dummy and its own shots.
+        art::Blit(frame_, kHabW, kHabH, spr, art::kSprite, art::kSprite, kMeX, y, 2, MirrorFor(false, pet_art_left_));
         if (fight) {
             DrawHp(frame_, 8, my_hp_view_, false);
         }

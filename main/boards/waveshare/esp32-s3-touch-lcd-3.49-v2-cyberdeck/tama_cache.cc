@@ -9,6 +9,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include "sprite_facing.h"
 #include "tama_game.h"
 
 #ifndef TAMA_SD_ROOT
@@ -214,6 +215,25 @@ const uint16_t* TamaCache::sprite(int slot, int species_index, int frame) const 
     return sprites_[slot] + static_cast<size_t>(frame) * tama::art::kSprite * tama::art::kSprite;
 }
 
+bool TamaCache::sprite_faces_left(int slot, int species_index) const {
+    return slot >= 0 && slot < kSpriteSlots && species_index >= 0 &&
+           sprite_have_[slot].load(std::memory_order_acquire) == species_index && sprite_left_[slot];
+}
+
+namespace {
+// facing.txt -> tama::Facing (missing / unreadable = unknown).
+tama::Facing ReadFacing(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (f == nullptr) {
+        return tama::Facing::kUnknown;
+    }
+    char text[32];
+    const size_t got = fread(text, 1, sizeof(text), f);
+    fclose(f);
+    return tama::ParseFacing(text, got);
+}
+}  // namespace
+
 const uint16_t* TamaCache::shot(int slot, int species_index) const {
     if (species_index < 0 || species_index >= tama::kSpeciesTotal) {
         return nullptr;
@@ -265,6 +285,7 @@ void TamaCache::LoadSprites() {
             sprite_have_[slot].store(-2, std::memory_order_release);  // readers fall back while we write
             uint16_t mask = 0;
             bool shot_ok = false;
+            bool left = false;
             if (want >= 0) {
                 if (sprites_[slot] == nullptr) {
                     sprites_[slot] = Alloc(kSpr * kSpriteFrames);
@@ -285,12 +306,19 @@ void TamaCache::LoadSprites() {
                 snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/shot.bin", id);
                 shot_ok = sprite_shot_[slot] != nullptr &&
                           LoadBin(path, sprite_shot_[slot], nullptr, tama::kShotSize, tama::kShotSize);
+                if (mask != 0) {
+                    // Which way the frames face (sprite_facing.h): folder, root, else left.
+                    snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/facing.txt", id);
+                    left = tama::FacesLeft(ReadFacing(path), ReadFacing(TAMA_SPRITE_ROOT "/facing.txt"));
+                }
                 if (mask != 0 || shot_ok) {
-                    ESP_LOGI(TAG, "Sprites %s: %d frames%s", id, __builtin_popcount(mask), shot_ok ? " + shot" : "");
+                    ESP_LOGI(TAG, "Sprites %s: %d frames%s%s", id, __builtin_popcount(mask),
+                             mask != 0 ? (left ? ", facing left" : ", facing right") : "", shot_ok ? " + shot" : "");
                 }
             }
             sprite_mask_[slot] = mask;
             sprite_shot_ok_[slot] = shot_ok;
+            sprite_left_[slot] = left;
             sprite_have_[slot].store(want, std::memory_order_release);
             want = sprite_want_[slot].load();
         }

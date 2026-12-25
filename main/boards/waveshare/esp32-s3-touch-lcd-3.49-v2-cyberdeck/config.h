@@ -97,6 +97,19 @@
 // a full frame takes ~11 ms at this rate.
 #define LCD_QSPI_PCLK_HZ     (40 * 1000 * 1000)
 
+// ANYA mood badge (PR #32): a name that doesn't fit scrolls back and forth at
+// this speed, and the badge keeps each mood at least this long.
+#define MOOD_SCROLL_PX_PER_S 14
+#define MOOD_BADGE_DWELL_MS 1500
+// Long subtitles wait this long, then glide up at this many ms per pixel.
+#define SUBTITLE_SCROLL_DELAY_MS 2500
+#define SUBTITLE_SCROLL_MS_PER_PX 80
+#define SUBTITLE_SCROLL_MAX_MS 30000
+
+// TAMA sound effects (PR #32): pet taps, buttons and battle hits at most this
+// often; alerts and battle results always play.
+#define TAMA_SFX_MIN_GAP_MS 150
+
 // UI cadence (see CLAUDE.md "UI performance rules"). The LVGL tick must be
 // fine-grained: at the old 50 ms tick every timer (touch read, refresh) was
 // quantized to 50 ms, which was most of the input lag.

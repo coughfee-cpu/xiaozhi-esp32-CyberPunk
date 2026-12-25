@@ -48,6 +48,9 @@ public:
     // Any task. The newest request per slot wins; -1 clears the slot.
     void RequestSprites(int slot, int species_index);
     const uint16_t* sprite(int slot, int species_index, int frame) const;
+    // True when the frames sprite() returns for this slot face left
+    // (sprite_facing.h); the page mirrors them to face where it wants.
+    bool sprite_faces_left(int slot, int species_index) const;
     // 16 x 16 battle projectile of `species_index` firing from `slot`: the
     // species folder's shot.bin when that slot holds it, else
     // /sdcard/tama_sprites/fx/shot_<ShotFor>.bin, else nullptr (built-in shot).
@@ -81,6 +84,7 @@ private:
     uint16_t sprite_mask_[kSpriteSlots] = {};                 // frames present
     uint16_t* sprite_shot_[kSpriteSlots] = {};                // <species>/shot.bin, 16 x 16
     bool sprite_shot_ok_[kSpriteSlots] = {};
+    bool sprite_left_[kSpriteSlots] = {};                     // frames face left
 };
 
 #endif  // CYBERDECK_TAMA_CACHE_H

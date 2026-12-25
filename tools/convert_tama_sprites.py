@@ -24,7 +24,11 @@ connected to the cell's border; enclosed whites such as eyes stay) becomes
 transparent; every frame of a row is cropped to the row's common bounding box,
 scaled by the largest integer factor that fits 32 x 32 (nearest neighbour;
 shrunk to fit if larger), centred horizontally and stood on the bottom edge.
-The firmware sprites face right: pass `--face left` for sheets that face left.
+The firmware sprites face right. Hand-made vpet-style sheets usually face left,
+so `--face left` is the default (frames are mirrored to face right); pass
+`--face right` for a sheet that already faces right. Every folder also gets a
+facing.txt ("right"): the firmware mirrors frame sets without one as facing
+left (sets converted before facing.txt existed kept the sheet's direction).
 
 Output (copy to the card root):
     <out>/tama_sprites/<species_id>/<pose>.bin
@@ -294,7 +298,15 @@ def convert(px, grid, row_map, columns, out_root, face_left=False):
                 continue
             write_bin(os.path.join(out_root, "tama_sprites", sid, name + ".bin"), img)
             written.setdefault(sid, []).append(name)
+        if sid in written:
+            write_facing(os.path.join(out_root, "tama_sprites", sid))
     return written
+
+
+def write_facing(folder):
+    """Frames written by fit() always face right; tell the firmware so."""
+    with open(os.path.join(folder, "facing.txt"), "w", encoding="ascii") as f:
+        f.write("right\n")
 
 
 def default_columns(ncols):
@@ -327,7 +339,8 @@ def main():
     ap.add_argument("--first-row", type=int, default=0, help="with --rows: start at this detected row")
     ap.add_argument("--columns", help="comma list of pose names per column ('skip' to ignore one)")
     ap.add_argument("--grid", help="X,Y,CELL_W,CELL_H,PITCH_X,PITCH_Y,COLS,ROWS (skip auto-detection)")
-    ap.add_argument("--face", choices=["left", "right"], default="right", help="direction the sheet faces")
+    ap.add_argument("--face", choices=["left", "right"], default="left",
+                    help="direction the sheet faces (default left: frames are mirrored to face right)")
     ap.add_argument("--show-grid", action="store_true", help="print the detected grid and exit")
     ap.add_argument("--preview", help="also write a PNG of the converted frames")
     args = ap.parse_args()

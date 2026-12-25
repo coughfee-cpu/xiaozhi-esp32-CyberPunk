@@ -514,6 +514,34 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `attribute`, `cm`, `trainings`, `effort`, `battles`, `wins`, `win_ratio`, `xp`,
       `encounters`, `trophies`, `field_guide` (built in the noinline `AddBattleJson`).
 
+23. **Device fixes (PR #32)**, from the PR #31 device test:
+    - **ANYA mood badge:** `LV_LABEL_LONG_SCROLL` (back and forth with end pauses) at
+      `MOOD_SCROLL_PX_PER_S` 14, height `LV_SIZE_CONTENT` (`badge_h` is its laid-out height,
+      never shorter than the text, so no vertical scroll), and each mood is held at least
+      `MOOD_BADGE_DWELL_MS` 1.5 s (`mood_changed_us_`). Subtitle glide: 2.5 s delay, 80 ms/px
+      (`SUBTITLE_SCROLL_*`, ease in-out); it was 1.8 s / 40 ms/px.
+    - **Wi-Fi OFF** (`ApplyWifi(false)`): stop `connect_timer_` (its timeout opened the portal),
+      `StopConfigAp()` if pairing, `in_config_mode_ = false`, `StopStation()`, notification.
+      ON: `TryWifiConnect()` (reconnect, or the portal again with no saved SSID).
+      `CyberdeckBoard::GetNetworkStateIcon()` returns `""` (no icon) while Wi-Fi is off in
+      [ SET ] or the network never started.
+    - **SD frame-set facing** (`sprite_facing.h`, pure, host-tested): each
+      `/sdcard/tama_sprites/<id>/facing.txt` (`left` / `right`), else the root
+      `facing.txt`, else **left** (pre-PR #32 conversions kept the sheet's direction, and
+      vpet sheets face left). `TamaCache::sprite_faces_left(slot, species)`; `PetFrame` /
+      `FoeFrame` set `pet_art_left_` / `foe_art_left_` (built-in art = right / front). Blits
+      use `MirrorFor(want_left, art_left)`: habitat `face_left_` (the food side), battle pet
+      right, foe left. Sleep frames and wearables are unchanged. The converter's `--face`
+      default is now `left` and it writes `facing.txt` = `right` into every folder.
+    - **TAMA sounds:** `TamaPage::SetSfx(std::function<void(Sfx)>)` (`kPet`, `kButton`,
+      `kAlert` on the `!` rising edge, `kHit`, `kWin`, `kLose`) replaced the tap-only chirp.
+      `CyberdeckDisplay` plays them when `cyberdeck::StateAllowsSfx()` (`screen_policy.h`:
+      idle, **starting, Wi-Fi configuring**; not voice sessions, activating, notifying,
+      upgrading, errors), no music / SD clip, DND off; pop / exclamation / vibration /
+      success OGGs via `Application::Schedule(PlaySound)`; taps / buttons / hits at most every
+      `TAMA_SFX_MIN_GAP_MS` 150 ms. The old gate was `state == idle`, so nothing played before
+      Wi-Fi was set up.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -624,6 +652,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   TAMA WAKE (+1 disturbance) with a habitat light / WAKE button, pixel-icon TAMA bar,
   ANYA mood badge no longer over the subtitles, RADIO / SD CARD icon buttons with an
   active-source highlight. On-device check pending.
+- **Device fixes (PR #32), from the PR #31 device test:** calmer ANYA mood badge and
+  subtitle glide, Wi-Fi OFF stops pairing / reconnects and hides the icon (ON resumes),
+  SD frame sets mirrored to face the food / foe (`facing.txt`), TAMA sounds for taps,
+  buttons, alerts and battles that also play while starting / pairing (§0.2 rule 23).
+  On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
