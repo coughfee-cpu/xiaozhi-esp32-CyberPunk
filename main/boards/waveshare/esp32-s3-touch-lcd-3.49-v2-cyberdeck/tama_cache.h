@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "sprite_pose.h"
 #include "tama_art.h"
 #include "tama_data.h"
 
@@ -37,9 +38,12 @@ public:
     // (0: the pet, 1: the current foe) are loaded on demand by a background
     // task, never on the LVGL thread. sprite() returns nullptr until the
     // requested species is loaded or when that frame file is missing.
+    // Numbered as tama::pose::Frame (sprite_pose.h). A sick / injured pet
+    // shows hurt_0 / hurt_1, else the optional sick_0 / sick_1 (PR #37), else
+    // its idle frame with a distress cue.
     enum SpriteFrame : uint8_t {
         kIdle0 = 0, kIdle1, kEat0, kEat1, kSleep0, kSleep1, kRefuse, kHappy, kAngry,
-        kHurt0, kHurt1, kAttack, kSad, kCutin, kSpriteFrames
+        kHurt0, kHurt1, kAttack, kSad, kCutin, kSick0, kSick1, kSpriteFrames
     };
     static constexpr int kSpriteSlots = 2;
     static const char* SpriteFrameName(int frame);
@@ -51,6 +55,8 @@ public:
     // True when the frames sprite() returns for this slot face left
     // (sprite_facing.h); the page mirrors them to face where it wants.
     bool sprite_faces_left(int slot, int species_index) const;
+    // Bit per frame present for that slot's species (0 until it is loaded).
+    uint32_t sprite_frames(int slot, int species_index) const;
     // 16 x 16 battle projectile of `species_index` firing from `slot`: the
     // species folder's shot.bin when that slot holds it, else
     // /sdcard/tama_sprites/fx/shot_<ShotFor>.bin, else nullptr (built-in shot).
@@ -83,10 +89,17 @@ private:
     std::atomic<int> sprite_want_[kSpriteSlots] = {-1, -1};
     std::atomic<int> sprite_have_[kSpriteSlots] = {-1, -1};  // -2 while loading
     uint16_t* sprites_[kSpriteSlots] = {};                    // kSpriteFrames x 32 x 32 each
-    uint16_t sprite_mask_[kSpriteSlots] = {};                 // frames present
+    uint32_t sprite_mask_[kSpriteSlots] = {};                 // frames present
     uint16_t* sprite_shot_[kSpriteSlots] = {};                // <species>/shot.bin, 16 x 16
     bool sprite_shot_ok_[kSpriteSlots] = {};
     bool sprite_left_[kSpriteSlots] = {};                     // frames face left
 };
+
+static_assert(static_cast<int>(TamaCache::kSick1) == static_cast<int>(tama::pose::kSick1) &&
+                  static_cast<int>(TamaCache::kHurt0) == static_cast<int>(tama::pose::kHurt0) &&
+                  static_cast<int>(TamaCache::kSpriteFrames) == static_cast<int>(tama::pose::kFrames) &&
+                  static_cast<int>(TamaCache::kIdle1) == static_cast<int>(tama::pose::kIdle1) &&
+                  static_cast<int>(TamaCache::kSleep0) == static_cast<int>(tama::pose::kSleep0),
+              "TamaCache frames must match sprite_pose.h");
 
 #endif  // CYBERDECK_TAMA_CACHE_H

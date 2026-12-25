@@ -68,15 +68,43 @@ int MatchName(const std::string& query, const char* const* names, int count) {
 }
 
 int MatchFood(const std::string& query) {
-    return MatchBy(query, tama::kFoods, [](int i) { return tama::kFoodTable[i].name; });
+    return MatchBy(query, tama::kMeals, [](int i) { return tama::MealInfo(i).name; });
 }
 
 int MatchSnack(const std::string& query) {
-    return MatchBy(query, tama::kSnacks, [](int i) { return tama::kSnackTable[i].name; });
+    return MatchBy(query, tama::kAllSnacks, [](int i) { return tama::SnackInfo(i).name; });
 }
 
 int MatchBackground(const std::string& query) {
-    return MatchName(query, tama::kBackgroundNames, tama::kBackgrounds);
+    return MatchBy(query, tama::kRooms, [](int i) { return tama::RoomName(i); });
+}
+
+int MatchSupp(const std::string& query) {
+    return MatchBy(query, tama::kSupps, [](int i) { return tama::kSuppTable[i].name; });
+}
+
+int MatchAccessory(const std::string& query) {
+    const std::string q = Key(query);
+    if (q.size() < 3) {
+        return -1;
+    }
+    for (int k = 0; k < tama::kAccessories; k++) {
+        const std::string kk = Key(tama::kAccTable[k].name);
+        if (kk == q || kk.find(q) != std::string::npos || q.find(kk) != std::string::npos) {
+            return tama::kWearables + k;
+        }
+    }
+    static const struct {
+        const char* word;
+        int acc;
+    } kAliases[] = {{"santa", 0}, {"christmas", 0}, {"party", 1}, {"lantern", 2}, {"witch", 4},
+                    {"marigold", 5}, {"garland", 5}, {"shades", 6}, {"glasses", 6}, {"ribbon", 8}};
+    for (const auto& a : kAliases) {
+        if (q.find(a.word) != std::string::npos) {
+            return tama::kWearables + a.acc;
+        }
+    }
+    return -1;
 }
 
 int MatchDestination(const std::string& query) {

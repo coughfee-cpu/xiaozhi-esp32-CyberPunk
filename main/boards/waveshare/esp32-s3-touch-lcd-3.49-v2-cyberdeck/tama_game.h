@@ -49,6 +49,9 @@ public:
     tama::PetState Snapshot() const;
     // Copy of the engine for read-only queries (alert(), species(), ...).
     tama::Engine EngineCopy() const;
+    // Local date as yyyymmdd, 0 while the clock is unknown (festival rooms,
+    // the daily shop shelf; PR #37).
+    static int32_t Today();
     // evo_rules.txt from the SD card (TamaCache's loader task, once). The table
     // is built off the lock and published once: copies may keep pointing at it.
     tama::EvoParseReport LoadEvoRules(const char* text, size_t len);
@@ -64,6 +67,7 @@ public:
         bool ok = false;
         bool celebrate = false;  // favourite food
         int8_t food_icon = -1;   // what was just eaten (see tama::Result)
+        int8_t flush = 0;        // poop piles just flushed (WC animation, PR #37)
         char msg[64] = {};
     };
     Event LastEvent() const;

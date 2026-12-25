@@ -913,14 +913,14 @@ private:
 
         mcp.AddTool(
             "self.tama.shop_equip",
-            "The [ TAMA ] shop and bag. action: list (prices, stock and what is owned), buy, equip "
-            "(wear an accessory or move to a room; buys it first if needed and affordable) or "
-            "unequip (take the accessory off). category: food, snack, wear (30 wearables: Neon / "
-            "Chrome / Gold x Visor, Cyber-Ears, Halo, Scarf, Wings, Holo-Badge, Crown, Headphones, "
-            "Mask, Antenna) or room (Neon Loft, Rain Alley, Synth Grid, Akiba Night, Chrome Lab, "
-            "Sky-Spire, Sewer Glow, Arcade, Server Garden, Blackwall); may be empty when the item "
-            "name says it. item: the name (e.g. \"gold crown\", \"Server Garden\", "
-            "\"Volt-Candy\") or a 1-based number within the category, e.g. \"3\".",
+            "The [ TAMA ] shop (5 groups, at most 5 items each per day, rotating daily; a festival "
+            "item is featured in season) and bag. action: list (today's shelves, prices, what is "
+            "owned), buy (from today's shelf only), equip (wear an owned accessory, move to an owned "
+            "room, eat a food, use a supplement) or unequip (take the accessory off). category: room "
+            "(item \"auto\" = seasonal festival room), food, snack, supp (supplements: Vitamin Drop, "
+            "Stamina Tea, Electrolyte Drink, Strength Tonic, Protein Bite, Herbal Balm) or acc "
+            "(wearables such as \"gold crown\" and accessories such as Santa Hat, Party Hat, Witch "
+            "Hat, Sunglasses, Bow); may be empty when the item name says it. item: the name.",
             PropertyList({Property("action", kPropertyTypeString), Property("category", kPropertyTypeString, ""),
                           Property("item", kPropertyTypeString, "")}),
             [](const PropertyList& properties) -> ReturnValue {

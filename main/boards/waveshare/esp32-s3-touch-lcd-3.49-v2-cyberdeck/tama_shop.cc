@@ -1,0 +1,106 @@
+#include "tama_shop.h"
+
+#include <cstdio>
+
+namespace tama::shop {
+
+namespace {
+
+constexpr int kMaxCandidates = kAccItems;  // the largest category
+
+uint32_t Mix(uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7FEB352Du;
+    x ^= x >> 15;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16;
+    return x;
+}
+
+}  // namespace
+
+const char* CategoryName(Category c) {
+    switch (c) {
+        case Category::kBg: return "BG";
+        case Category::kFood: return "FOOD";
+        case Category::kSnack: return "SNACK";
+        case Category::kSupp: return "SUPP";
+        case Category::kAcc: return "ACC";
+        default: return "?";
+    }
+}
+
+int32_t SeedDay(int32_t yyyymmdd, uint32_t age_min) {
+    int32_t day = 0;
+    if (season::DayNumber(yyyymmdd, day)) {
+        return day;
+    }
+    return 1000000 + static_cast<int32_t>(age_min / 1440);
+}
+
+bool OwnsRoom(const Owned& o, int room) { return room >= 0 && room < kRooms && ((o.bg >> room) & 1u); }
+
+bool OwnsAcc(const Owned& o, int item) {
+    if (item >= 0 && item < kWearables) return (o.wear >> item) & 1u;
+    if (IsAccessory(item)) return (o.acc >> (item - kWearables)) & 1u;
+    return false;
+}
+
+void AccItemName(int item, char* out, size_t size) {
+    if (IsAccessory(item)) {
+        snprintf(out, size, "%s", kAccTable[item - kWearables].name);
+    } else if (item >= 0 && item < kWearables) {
+        snprintf(out, size, "%s %s", kWearColorNames[item % 3], kWearKindNames[item / 3]);
+    } else {
+        snprintf(out, size, "?");
+    }
+}
+
+Shelf ShelfFor(Category c, int32_t seed_day, season::Festival fest, const Owned& owned) {
+    Shelf shelf;
+    const int f = static_cast<int>(fest);
+    int cand[kMaxCandidates];
+    int n = 0;
+    switch (c) {
+        case Category::kBg:
+            shelf.featured = FestivalRoom(f);
+            for (int r = 1; r < kBackgrounds; r++) {  // room 0 is free; festival rooms only in season
+                if (!OwnsRoom(owned, r)) cand[n++] = r;
+            }
+            break;
+        case Category::kFood:
+            for (int m = 1; m < kMeals; m++) cand[n++] = m;  // Cyber-Ration is free
+            break;
+        case Category::kSnack:
+            for (int s = 0; s < kAllSnacks; s++) cand[n++] = s;
+            break;
+        case Category::kSupp:
+            for (int s = 0; s < kSupps; s++) cand[n++] = s;
+            break;
+        case Category::kAcc:
+            shelf.featured = FestivalAccessory(f);
+            for (int i = 0; i < kAccItems; i++) {
+                if (IsAccessory(i) && kAccTable[i - kWearables].festival != 0) continue;  // seasonal only
+                if (!OwnsAcc(owned, i)) cand[n++] = i;
+            }
+            break;
+        default:
+            return shelf;
+    }
+    if (shelf.featured >= 0) {
+        shelf.item[shelf.count++] = shelf.featured;
+    }
+    // Partial Fisher-Yates, seeded by (day, category): the first picks.
+    uint32_t x = Mix(static_cast<uint32_t>(seed_day) * 2654435761u ^ (static_cast<uint32_t>(c) + 1) * 0x9E3779B9u);
+    for (int i = 0; i < n && shelf.count < kShelfSize; i++) {
+        x = Mix(x + 0x6D2B79F5u);
+        const int j = i + static_cast<int>(x % static_cast<uint32_t>(n - i));
+        const int t = cand[i];
+        cand[i] = cand[j];
+        cand[j] = t;
+        shelf.item[shelf.count++] = cand[i];
+    }
+    return shelf;
+}
+
+}  // namespace tama::shop

@@ -67,6 +67,23 @@ void DrawBed(uint16_t* out);
 // Lights off: dim an RGB565 buffer into a blue night palette, in place.
 void NightTint(uint16_t* px, int n);
 
+// ---- PR #37 (render-side only: no SD files, no tools/tama_assets.py port)
+// Festival room 1..6 (season::Festival order): the static scene, then the
+// animated layer (snow, twinkles, fireworks, flames, bats) drawn each frame
+// over the composed habitat, a few dozen pixels per tick.
+void DrawFestival(uint16_t* out, int w, int h, int festival);
+void FestivalOverlay(uint16_t* frame, int w, int h, int festival, uint32_t tick);
+// 32 x 32 accessory overlay (AccKind index 0..kAccessories-1) around `anchor`,
+// kKey transparent; mirrored together with the pet sprite.
+void DrawAccessory(uint16_t* out, int acc_kind, Anchor anchor);
+// Head of an SD (or any) 32 x 32 sprite, measured from its top rows: hx the
+// middle of the top 6 opaque rows, hr half their width (4..10), hy = top + hr.
+// Returns `fallback` for an empty sprite.
+Anchor HeadAnchorOf(const uint16_t* sprite, Anchor fallback);
+// Sick distress cue: `src` tinted toward a pale sickly green into `dst`
+// (kKey kept). n pixels.
+void SickTint(uint16_t* dst, const uint16_t* src, int n);
+
 constexpr int kFoodSize = 20;
 // 20 x 20 food icon: 0..kFoods-1 meals, kFoods.. snacks (tama::kFoodIcons).
 void DrawFood(uint16_t* out, int icon);

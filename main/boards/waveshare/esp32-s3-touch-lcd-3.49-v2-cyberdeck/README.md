@@ -335,7 +335,7 @@ ES7210 reference channel. The Cyberdeck differences are:
   - **FEED:** 10 meals (hunger): Cyber-Ration (free), Synth-Noodles, Byte-Burger,
     Nano-Bento, Tempura-Chips, Katsu-Don (chicken), Plasma-Curry, Data-Dumplings,
     Grid-Wrap, Wagyu-Skewer. 10 snacks (happiness): Neon-Boba, Plasma-Donut,
-    Volt-Candy, Matcha-Gel, Holo-Mochi, Byte-Pudding, Cyber-Taiyaki, Pixel-Ice,
+    Volt-Candy, Matcha-Agar, Holo-Mochi, Byte-Pudding, Cyber-Taiyaki, Pixel-Ice,
     Spark-Cookie, Yuzu-Fizz. No pork or alcohol. Each row has its pixel icon;
     stocked items are used first, otherwise they're bought on the spot. The
     eaten item appears next to the pet.
@@ -343,13 +343,26 @@ ES7210 reference channel. The Cyberdeck differences are:
     (marked `<3` in yellow). Eating one gives +1 extra happiness, a bigger
     celebration jump and a burst of hearts.
   - **WC:** CLEAN POOP (free), DEEP CLEAN (20 credits, also cures sickness)
-    and LIGHTS ON / OFF.
+    and LIGHTS ON / OFF. Cleaning plays a flush: water floods the floor, a
+    foamy wave washes the piles off-screen, then sparkles.
   - **!:** what's wrong, with a one-tap fix for each.
   - **EXPL (Stage IV+):** Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire,
     Undercity Sewer. A trip costs 1 hunger and has a 20 min cooldown: meet one of
     the place's 2 NPCs (+1 heart), or find credits, food or a wearable.
-  - **ITEM:** SHOP (food, snacks, 30 wearables, 10 rooms) and BAG (eat, equip /
-    take off, move rooms).
+  - **ITEM:** five tabs, BG / FOOD / SNACK / SUPP / ACC. SHOP shows at most 5
+    items per tab, a new pick every day (seeded by the date, or the pet's age
+    without a clock). During a festival its room and accessory are featured
+    with a SEASON badge (the Santa Hat is always there Dec 15-31). OWNED lists
+    what you have: BG has AUTO (the festival room in season, else your room)
+    plus your rooms, ACC has NONE plus your wearables and accessories, FOOD /
+    SNACK eat stocked items, SUPP uses supplements (Vitamin Drop, Stamina Tea
+    +2 DP, Electrolyte Drink, Strength Tonic, Protein Bite, Herbal Balm cures).
+    Owned things can always be equipped, even after they leave the shelf. No
+    pork, gelatin or alcohol on the menu.
+  - **Festivals:** Christmas (Dec 15-31), New Year (Jan 1-7), Lunar New Year,
+    Hari Raya, Halloween (Oct 20-31) and Deepavali get their own animated room
+    with AUTO (snow, fireworks, lanterns, pelita lamps, bats, diyas). Without a
+    valid clock the normal room shows.
   - **LOVE:** hearts (0-5) for the 10 explore NPCs plus 2 hidden visitors:
     Glitch-Phantom (lift or shake the deck between 22:00 and 04:00, once a night)
     and Solar-Kitsune (3,000+ steps in a day). At 5/5 a Stage IV+ pet can **MATE**: the
@@ -460,7 +473,11 @@ ES7210 reference channel. The Cyberdeck differences are:
   u16 height, then RGB565 little-endian, with 0xF81F as the transparent colour.
 - **Pose frame sets (optional):** `/sdcard/tama_sprites/<species_id>/<pose>.bin`,
   32 × 32 each, poses `idle_0 idle_1 eat_0 eat_1 sleep_0 sleep_1 refuse happy
-  angry hurt_0 hurt_1 attack` plus optional `sad` and `cutin`. The pet's and
+  angry hurt_0 hurt_1 attack` plus optional `sad`, `cutin`, `sick_0` and
+  `sick_1`. A sick or injured pet shows `hurt_0` / `hurt_1` (alternating), else
+  `sick_0` / `sick_1`, else its idle frame with a green tint and a shiver; the
+  skull floats beside it. Only a species with no frames at all uses the
+  built-in sick art. The pet's and
   the current foe's sets are loaded into PSRAM by a background task when
   needed (never on the UI thread); a missing pose uses the idle frame, and a
   missing set the built-in art. They are used for eating, happy hops,

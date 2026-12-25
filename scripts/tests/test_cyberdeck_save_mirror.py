@@ -107,7 +107,7 @@ class CyberdeckSaveMirrorTest(unittest.TestCase):
             subprocess.run(
                 shlex.split(cxx) + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
                                     str(BOARD / "save_format.cc"), str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_vs_flow.cc"),
-                                    str(BOARD / "tama_engine.cc"), str(BOARD / "tama_battle.cc"),
+                                    str(BOARD / "tama_engine.cc"), str(BOARD / "tama_season.cc"), str(BOARD / "tama_shop.cc"), str(BOARD / "tama_battle.cc"),
                                     str(BOARD / "tama_art.cc"), "-o", str(exe)],
                 check=True,
             )

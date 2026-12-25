@@ -1,5 +1,7 @@
 #include "tama_engine.h"
 
+#include "tama_shop.h"
+
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
@@ -41,6 +43,8 @@ void Engine::Reset() {
     s_.rng = rng;
     InitV4(s_);
     InitV5(s_);
+    InitV6(s_);
+    s_.bg_auto = 1;  // a new save follows the festivals
     s_.weight = MinWeight(Stage::kEgg);
 }
 
@@ -70,6 +74,18 @@ void Engine::InitV5(PetState& s) {
         if (s.trophies[i] > 0) s.trophy_bits = static_cast<uint16_t>(s.trophy_bits | (1u << i));
     }
     s.reserved7 = 0;
+}
+
+void Engine::InitV6(PetState& s) {
+    // A save still in the default room follows the festivals; a room the
+    // player picked stays (manual overrides AUTO).
+    s.bg_auto = s.bg_equipped == 0 ? 1 : 0;
+    s.reserved8 = 0;
+    s.acc_owned = 0;
+    memset(s.meal_inv2, 0, sizeof(s.meal_inv2));
+    memset(s.snack_inv2, 0, sizeof(s.snack_inv2));
+    memset(s.supp_inv, 0, sizeof(s.supp_inv));
+    memset(s.reserved9, 0, sizeof(s.reserved9));
 }
 
 namespace {
@@ -115,6 +131,13 @@ bool Engine::Load(const void* blob, uint32_t size) {
         if (in.version != kSaveVersion) {
             return false;
         }
+    } else if (size == sizeof(PetStateV5)) {
+        // v5 (PR #35 / #36): keep every field (DP, trophies, areas), add the shop fields.
+        memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV5));
+        if (in.version != 5) {
+            return false;
+        }
+        InitV6(in);
     } else if (size == sizeof(PetStateV4)) {
         // v4 (PR #28-#34): keep every field, add DP / areas / trophy ids.
         memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV4));
@@ -122,6 +145,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
             return false;
         }
         InitV5(in);
+        InitV6(in);
     } else if (size == sizeof(PetStateV3)) {
         memcpy(static_cast<void*>(&in), blob, sizeof(PetStateV3));
         if (in.version != 3) {
@@ -129,6 +153,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         }
         InitV4(in);
         InitV5(in);
+        InitV6(in);
     } else if (size == sizeof(PetStateV2)) {
         memcpy(&v2, blob, sizeof(v2));
         if (v2.version != 2) {
@@ -139,6 +164,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         v3.awake_min = v3.nap_left = v3.lights_late_min = v3.reserved = 0;
         InitV4(in);
         InitV5(in);
+        InitV6(in);
     } else if (size == sizeof(PetStateV1)) {
         if (!MigrateV1(blob, v2)) {
             return false;
@@ -148,6 +174,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         v3.awake_min = v3.nap_left = v3.lights_late_min = v3.reserved = 0;
         InitV4(in);
         InitV5(in);
+        InitV6(in);
     } else {
         return false;
     }
@@ -159,12 +186,15 @@ bool Engine::Load(const void* blob, uint32_t size) {
     in.happy = std::min<uint8_t>(in.happy, kMaxStat);
     in.poop = std::min<uint8_t>(in.poop, kMaxPoop);
     in.bg_owned |= 1;
-    if (in.wear_equipped >= kWearables) {
+    in.acc_owned &= static_cast<uint16_t>((1u << kAccessories) - 1);
+    if (in.wear_equipped >= kAccItems || in.wear_equipped < -1 ||
+        (in.wear_equipped >= kWearables && !((in.acc_owned >> (in.wear_equipped - kWearables)) & 1u))) {
         in.wear_equipped = -1;
     }
-    if (in.bg_equipped >= kBackgrounds) {
+    if (in.bg_equipped >= kRooms || !((in.bg_owned >> in.bg_equipped) & 1u)) {
         in.bg_equipped = 0;
     }
+    in.bg_auto = in.bg_auto ? 1 : 0;
     if (in.rng == 0) {
         in.rng = 0x9E3779B9u;
     }
@@ -790,16 +820,16 @@ Result Engine::Feed(int food) {
     if (!Awake(r)) {
         return r;
     }
-    if (food < 0 || food >= kFoods) {
+    if (food < 0 || food >= kMeals) {
         return Fail("Unknown food");
     }
-    const FoodInfo& f = kFoodTable[food];
+    const FoodInfo& f = MealInfo(food);
     if (s_.hunger >= kMaxStat) {
         s_.overfeeds = Add(s_.overfeeds, 1, 255);  // an overfeed shapes the next evolution
         return Fail("%s is full (overfed x%u)", species().name, static_cast<unsigned>(s_.overfeeds));
     }
-    if (s_.food_inv[food] > 0) {
-        s_.food_inv[food]--;
+    if (uint8_t* slot = MealSlot(food); slot != nullptr && *slot > 0) {
+        (*slot)--;
     } else if (f.price > s_.credits) {
         return Fail("%s costs %u CR", f.name, static_cast<unsigned>(f.price));
     } else {
@@ -813,7 +843,7 @@ Result Engine::Feed(int food) {
     Result ok = fav ? Ok(true, "<3 Favorite %s! HAP +1", f.name)
                     : Ok(true, "Ate %s! HUN %u/5", f.name, static_cast<unsigned>(s_.hunger));
     ok.celebrate = fav;
-    ok.food_icon = static_cast<int8_t>(food);
+    ok.food_icon = static_cast<int8_t>(MealIcon(food));
     return ok;
 }
 
@@ -822,15 +852,15 @@ Result Engine::Snack(int snack) {
     if (!Awake(r)) {
         return r;
     }
-    if (snack < 0 || snack >= kSnacks) {
+    if (snack < 0 || snack >= kAllSnacks) {
         return Fail("Unknown snack");
     }
-    const FoodInfo& f = kSnackTable[snack];
+    const FoodInfo& f = SnackInfo(snack);
     if (s_.happy >= kMaxStat) {
         return Fail("%s is already happy", species().name);
     }
-    if (s_.snack_inv[snack] > 0) {
-        s_.snack_inv[snack]--;
+    if (uint8_t* slot = SnackSlot(snack); slot != nullptr && *slot > 0) {
+        (*slot)--;
     } else if (f.price > s_.credits) {
         return Fail("%s costs %u CR", f.name, static_cast<unsigned>(f.price));
     } else {
@@ -844,7 +874,7 @@ Result Engine::Snack(int snack) {
     Result ok = fav ? Ok(true, "<3 Favorite %s! HAP %u/5", f.name, static_cast<unsigned>(s_.happy))
                     : Ok(true, "Yum, %s! HAP %u/5", f.name, static_cast<unsigned>(s_.happy));
     ok.celebrate = fav;
-    ok.food_icon = static_cast<int8_t>(kFoods + snack);
+    ok.food_icon = static_cast<int8_t>(SnackIcon(snack));
     return ok;
 }
 
@@ -856,9 +886,12 @@ Result Engine::CleanPoop() {
     if (s_.poop == 0) {
         return Fail("Nothing to clean");
     }
+    const int piles = s_.poop;
     s_.poop = 0;
     s_.dirty_min = 0;
-    return Ok(true, "Flushed! Squeaky clean");
+    Result ok = Ok(true, "Flushed! Squeaky clean");
+    ok.flush = static_cast<int8_t>(piles);
+    return ok;
 }
 
 Result Engine::CleanRoom() {
@@ -874,11 +907,14 @@ Result Engine::CleanRoom() {
     }
     s_.credits -= kCleanRoomPrice;
     bool was_sick = s_.sick;
+    const int piles = s_.poop;
     s_.poop = 0;
     s_.dirty_min = 0;
     s_.sick = 0;
     s_.happy = Add(s_.happy, 1, kMaxStat);
-    return Ok(true, was_sick ? "Deep clean + nano-meds: cured!" : "Room sanitized! HAP +1");
+    Result ok = Ok(true, was_sick ? "Deep clean + nano-meds: cured!" : "Room sanitized! HAP +1");
+    ok.flush = static_cast<int8_t>(piles);
+    return ok;
 }
 
 Result Engine::Play() {
@@ -951,70 +987,162 @@ Result Engine::Explore(int destination) {
     return Ok(true, "%s: found %s", place, kSnackTable[sn].name);
 }
 
+uint8_t* Engine::MealSlot(int meal) {
+    if (meal >= 1 && meal < kFoods) return &s_.food_inv[meal];
+    if (meal >= kFoods && meal < kMeals) return &s_.meal_inv2[meal - kFoods];
+    return nullptr;  // Cyber-Ration is free
+}
+
+uint8_t* Engine::SnackSlot(int snack) {
+    if (snack >= 0 && snack < kSnacks) return &s_.snack_inv[snack];
+    if (snack >= kSnacks && snack < kAllSnacks) return &s_.snack_inv2[snack - kSnacks];
+    return nullptr;
+}
+
+int Engine::meal_count(int meal) const {
+    const uint8_t* slot = const_cast<Engine*>(this)->MealSlot(meal);
+    return slot != nullptr ? *slot : 0;
+}
+
+int Engine::snack_count(int snack) const {
+    const uint8_t* slot = const_cast<Engine*>(this)->SnackSlot(snack);
+    return slot != nullptr ? *slot : 0;
+}
+
 Result Engine::BuyFood(int food) {
-    if (food < 1 || food >= kFoods) {
-        return Fail("Cyber-Ration is free, no need to stock it");
+    if (food < 1 || food >= kMeals) {
+        return Fail(food == 0 ? "Cyber-Ration is free, no need to stock it" : "Unknown food");
     }
-    const FoodInfo& f = kFoodTable[food];
+    const FoodInfo& f = MealInfo(food);
+    uint8_t* slot = MealSlot(food);
     if (s_.credits < f.price) {
         return Fail("Need %u CR", static_cast<unsigned>(f.price));
     }
-    if (s_.food_inv[food] >= 99) {
+    if (*slot >= 99) {
         return Fail("Bag full");
     }
     s_.credits -= f.price;
-    s_.food_inv[food]++;
-    return Ok(false, "Bought %s (x%u)", f.name, static_cast<unsigned>(s_.food_inv[food]));
+    (*slot)++;
+    return Ok(false, "Bought %s (x%u)", f.name, static_cast<unsigned>(*slot));
 }
 
 Result Engine::BuySnack(int snack) {
-    if (snack < 0 || snack >= kSnacks) {
+    if (snack < 0 || snack >= kAllSnacks) {
         return Fail("Unknown snack");
     }
-    const FoodInfo& f = kSnackTable[snack];
+    const FoodInfo& f = SnackInfo(snack);
+    uint8_t* slot = SnackSlot(snack);
     if (s_.credits < f.price) {
         return Fail("Need %u CR", static_cast<unsigned>(f.price));
     }
-    if (s_.snack_inv[snack] >= 99) {
+    if (*slot >= 99) {
         return Fail("Bag full");
     }
     s_.credits -= f.price;
-    s_.snack_inv[snack]++;
-    return Ok(false, "Bought %s (x%u)", f.name, static_cast<unsigned>(s_.snack_inv[snack]));
+    (*slot)++;
+    return Ok(false, "Bought %s (x%u)", f.name, static_cast<unsigned>(*slot));
+}
+
+Result Engine::BuySupp(int supp) {
+    if (supp < 0 || supp >= kSupps) {
+        return Fail("Unknown supplement");
+    }
+    const SuppInfo& si = kSuppTable[supp];
+    if (s_.credits < si.price) {
+        return Fail("Need %u CR", static_cast<unsigned>(si.price));
+    }
+    if (s_.supp_inv[supp] >= 99) {
+        return Fail("Bag full");
+    }
+    s_.credits -= si.price;
+    s_.supp_inv[supp]++;
+    return Ok(false, "Bought %s (x%u)", si.name, static_cast<unsigned>(s_.supp_inv[supp]));
+}
+
+Result Engine::UseSupp(int supp) {
+    Result r;
+    if (!Awake(r)) {
+        return r;
+    }
+    if (supp < 0 || supp >= kSupps) {
+        return Fail("Unknown supplement");
+    }
+    const SuppInfo& si = kSuppTable[supp];
+    if (s_.supp_inv[supp] == 0) {
+        return Fail("No %s in the bag", si.name);
+    }
+    switch (si.effect) {
+        case SuppEffect::kVitamin:
+            if (s_.hunger >= kMaxStat && s_.happy >= kMaxStat) return Fail("%s is already full and happy", species().name);
+            s_.hunger = Add(s_.hunger, 1, kMaxStat);
+            s_.happy = Add(s_.happy, 1, kMaxStat);
+            break;
+        case SuppEffect::kStamina:
+            if (s_.dp >= kMaxDp) return Fail("DP already full");
+            s_.dp = Add(s_.dp, 2, kMaxDp);
+            break;
+        case SuppEffect::kElectrolyte:
+            if (s_.dp >= kMaxDp && s_.happy >= kMaxStat) return Fail("DP and HAP already full");
+            s_.dp = Add(s_.dp, 1, kMaxDp);
+            s_.happy = Add(s_.happy, 1, kMaxStat);
+            break;
+        case SuppEffect::kStrength:
+            if (s_.strength >= kMaxStrength) return Fail("Strength already full");
+            s_.strength = Add(s_.strength, 1, kMaxStrength);
+            break;
+        case SuppEffect::kProtein:
+            if (s_.effort >= kMaxEffort) return Fail("Effort already full");
+            s_.effort = Add(s_.effort, 1, kMaxEffort);
+            s_.weight = Add(s_.weight, 1, kMaxWeight);
+            break;
+        case SuppEffect::kBalm:
+            if (!s_.sick) return Fail("%s isn't sick", species().name);
+            s_.sick = 0;
+            break;
+    }
+    s_.supp_inv[supp]--;
+    return Ok(true, "Used %s: %s", si.name, si.hint);
 }
 
 Result Engine::BuyWear(int index) {
-    if (index < 0 || index >= kWearables) {
+    if (index < 0 || index >= kAccItems) {
         return Fail("Unknown wearable");
     }
     if (owns_wear(index)) {
         return EquipWear(index);
     }
-    uint16_t price = WearPrice(index);
+    const uint16_t price = AccItemPrice(index);
     if (s_.credits < price) {
         return Fail("Need %u CR", static_cast<unsigned>(price));
     }
     s_.credits -= price;
-    s_.wear_owned |= 1u << index;
+    if (IsAccessory(index)) {
+        s_.acc_owned = static_cast<uint16_t>(s_.acc_owned | (1u << (index - kWearables)));
+    } else {
+        s_.wear_owned |= 1u << index;
+    }
     s_.wear_equipped = static_cast<int8_t>(index);
-    return Ok(true, "Bought + equipped %s %s", kWearColorNames[index % 3], kWearKindNames[index / 3]);
+    char name[32];
+    shop::AccItemName(index, name, sizeof(name));
+    return Ok(true, "Bought + equipped %s", name);
 }
 
 Result Engine::BuyBackground(int index) {
-    if (index < 0 || index >= kBackgrounds) {
+    if (index < 0 || index >= kRooms) {
         return Fail("Unknown room");
     }
     if (owns_bg(index)) {
         return EquipBackground(index);
     }
-    uint16_t price = BackgroundPrice(index);
+    const uint16_t price = RoomPrice(index);
     if (s_.credits < price) {
         return Fail("Need %u CR", static_cast<unsigned>(price));
     }
     s_.credits -= price;
-    s_.bg_owned |= static_cast<uint16_t>(1u << index);
+    s_.bg_owned = static_cast<uint16_t>(s_.bg_owned | (1u << index));
     s_.bg_equipped = static_cast<uint8_t>(index);
-    return Ok(false, "Moved into %s", kBackgroundNames[index]);
+    s_.bg_auto = 0;
+    return Ok(false, "Moved into %s", RoomName(index));
 }
 
 Result Engine::EquipWear(int index) {
@@ -1022,23 +1150,40 @@ Result Engine::EquipWear(int index) {
         s_.wear_equipped = -1;
         return Ok(false, "Took it off");
     }
-    if (index >= kWearables || !owns_wear(index)) {
+    if (index >= kAccItems || !owns_wear(index)) {
         return Fail("Not in your bag");
     }
+    char name[32];
+    shop::AccItemName(index, name, sizeof(name));
     if (s_.wear_equipped == index) {
         s_.wear_equipped = -1;
-        return Ok(false, "Took off %s", kWearKindNames[index / 3]);
+        return Ok(false, "Took off %s", name);
     }
     s_.wear_equipped = static_cast<int8_t>(index);
-    return Ok(true, "Wearing %s %s", kWearColorNames[index % 3], kWearKindNames[index / 3]);
+    return Ok(true, "Wearing %s", name);
 }
 
 Result Engine::EquipBackground(int index) {
-    if (index < 0 || index >= kBackgrounds || !owns_bg(index)) {
+    if (!owns_bg(index)) {
         return Fail("Room not owned");
     }
     s_.bg_equipped = static_cast<uint8_t>(index);
-    return Ok(false, "Room: %s", kBackgroundNames[index]);
+    s_.bg_auto = 0;
+    return Ok(false, "Room: %s", RoomName(index));
+}
+
+Result Engine::SetRoomAuto(bool on) {
+    s_.bg_auto = on ? 1 : 0;
+    return on ? Ok(false, "Room: AUTO (festivals)") : Ok(false, "Room: %s", RoomName(s_.bg_equipped));
+}
+
+int Engine::ShownRoom(int32_t yyyymmdd) const {
+    if (s_.bg_auto) {
+        if (int r = FestivalRoom(static_cast<int>(season::FestivalOn(yyyymmdd))); r >= 0) {
+            return r;
+        }
+    }
+    return s_.bg_equipped < kRooms ? s_.bg_equipped : 0;
 }
 
 Result Engine::Mate(int npc) {
