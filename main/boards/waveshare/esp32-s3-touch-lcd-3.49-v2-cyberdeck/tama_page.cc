@@ -77,13 +77,17 @@ enum Action : uint8_t {
     kActItemMode,
     kActLights,
     kActTrain,
-    kActFight,
     kActSpar,
     kActCup,
-    kActCupNext,
     kActCupQuit,
     kActForfeit,
     kActWake,
+    kActVsView,     // arg: TamaPage::VsView
+    kActAdventure,  // arg: area 1..7
+    kActAdvQuit,
+    kActVsFight,    // the prompt's FIGHT (next wave / round)
+    kActVsExit,     // the prompt's EXIT (leave the run)
+    kActVsResume,   // CONTINUE a run kept in the engine
 };
 
 void NoScroll(lv_obj_t* obj) {
@@ -162,7 +166,7 @@ void TamaPage::Build(lv_obj_t* page) {
     frame_ = static_cast<uint16_t*>(heap_caps_calloc(hab, 2, MALLOC_CAP_SPIRAM));
     room_ = static_cast<uint16_t*>(heap_caps_calloc(hab, 2, MALLOC_CAP_SPIRAM));
     uint16_t* small = static_cast<uint16_t*>(heap_caps_calloc(
-        spr * (8 + 2 * kEggTypes) + art::kPoopSize * art::kPoopSize * 2 + art::kIconSize * art::kIconSize * 3 +
+        spr * (12 + 2 * kEggTypes) + art::kPoopSize * art::kPoopSize * 2 + art::kIconSize * art::kIconSize * 3 +
             art::kBedW * art::kBedH,
         2,
         MALLOC_CAP_SPIRAM));
@@ -188,6 +192,10 @@ void TamaPage::Build(lv_obj_t* page) {
     foe_[0] = eggs_ + spr * 2 * kEggTypes;
     foe_[1] = foe_[0] + spr;
     foe_flash_ = foe_[1] + spr;
+    foe2_[0] = foe_flash_ + spr;
+    foe2_[1] = foe2_[0] + spr;
+    ally_[0] = foe2_[1] + spr;
+    ally_[1] = ally_[0] + spr;
     for (int e = 0; e < kEggTypes; e++) {
         for (int f = 0; f < 2; f++) {
             art::DrawPet(eggs_ + spr * (e * 2 + f), e, 0, f, false, false, 0);
@@ -442,7 +450,7 @@ void TamaPage::UpdateSleepButton() {
         return;
     }
     int mode = 3;
-    if (!st_.choosing_egg && StageOf(st_.local) != Stage::kEgg && bmode_ == BattleMode::kNone) {
+    if (!st_.choosing_egg && StageOf(st_.local) != Stage::kEgg && !flow_.active()) {
         mode = st_.sleep != 0 ? 2 : (st_.lights_off ? 1 : 0);
     }
     if (mode == sleep_mode_) {
@@ -499,6 +507,12 @@ void TamaPage::OnIconClicked(lv_event_t* e) {
 }
 
 void TamaPage::ShowScreen(Screen screen) {
+    if (screen == Screen::kBattle && screen_ != Screen::kBattle && !flow_.active()) {
+        vs_view_ = VsView::kMenu;  // the VS icon opens its menu
+    }
+    if (screen != Screen::kBattle && flow_.phase == vs::Phase::kPrompt) {
+        flow_.Stop();  // between waves: the run waits in the engine (CONTINUE)
+    }
     screen_ = screen;
     for (int i = 0; i < static_cast<int>(Screen::kCount); i++) {
         if (icons_[i] == nullptr) {
@@ -653,14 +667,18 @@ uint32_t TamaPage::PanelSignature() const {
     for (int i = 0; i < kFoods; i++) mix(st_.food_inv[i]);
     for (int i = 0; i < kSnacks; i++) mix(st_.snack_inv[i]);
     for (int i = 0; i < kNpcs; i++) mix(st_.hearts[i]);
-    mix(static_cast<uint32_t>(screen_) | (item_shop_ ? 0x100u : 0u) | (static_cast<uint32_t>(bmode_) << 12));
+    mix(static_cast<uint32_t>(screen_) | (item_shop_ ? 0x100u : 0u) | (static_cast<uint32_t>(flow_.phase) << 12) |
+        (static_cast<uint32_t>(vs_view_) << 16) | (static_cast<uint32_t>(flow_.mode) << 20));
     mix(st_.trainings_total | (static_cast<uint32_t>(st_.effort) << 16) | (static_cast<uint32_t>(st_.strength) << 24));
     mix(st_.weight | (static_cast<uint32_t>(st_.sick) << 8));
     mix(st_.battles_total ^ (st_.wins_total << 16));
     mix(static_cast<uint16_t>(st_.pending_foe) | (static_cast<uint32_t>(st_.cup_active) << 16) |
         (static_cast<uint32_t>(st_.cup_round) << 24));
     mix(st_.trophies[0] | (st_.trophies[1] << 8) | (st_.trophies[2] << 16) | (static_cast<uint32_t>(st_.trophies[3]) << 24));
-    mix(static_cast<uint32_t>(bfoe_ + 1) | (static_cast<uint32_t>(train_round_) << 16));
+    mix(static_cast<uint32_t>(bfoe_ + 1) | (static_cast<uint32_t>(flow_.train_round) << 16));
+    mix(st_.dp | (static_cast<uint32_t>(st_.areas_cleared) << 8) | (static_cast<uint32_t>(st_.adv_area) << 16) |
+        (static_cast<uint32_t>(st_.adv_wave) << 24));
+    mix(st_.trophy_bits | (static_cast<uint32_t>(st_.hunger) << 16));
     return h;
 }
 
@@ -676,7 +694,7 @@ void TamaPage::RebuildPanel() {
     panel_dirty_ = false;
     int32_t scroll = lv_obj_get_scroll_y(panel_list_);
     lv_obj_clean(panel_list_);
-    if (bmode_ != BattleMode::kNone) {
+    if (fight_shown()) {
         BuildBattle();  // the fight owns the panel until it ends
     } else if (st_.choosing_egg && screen_ != Screen::kLove && screen_ != Screen::kItem) {
         BuildEggChoice();
@@ -1023,60 +1041,8 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
     uint32_t packed = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
     uint8_t action = static_cast<uint8_t>(packed >> 16);
     int arg = static_cast<int>(packed & 0xFFFF) - 1;
-    if (action >= kActTrain && action <= kActForfeit && action != kActCupQuit) {
-        auto& game = TamaGame::GetInstance();
-        Engine probe = game.EngineCopy();  // a throwaway copy: checks without changing the pet
-        Result chk;
-        switch (action) {
-            case kActTrain:
-                chk = probe.Train(0);
-                if (!chk.ok) {
-                    self->ShowLog(chk.msg, false);
-                } else {
-                    self->StartBattle(BattleMode::kTrain, -1, BattleKind::kWild, 0);
-                }
-                return;
-            case kActFight:
-            case kActSpar:
-            case kActCupNext: {
-                if (!probe.CanBattle(chk)) {
-                    self->ShowLog(chk.msg, false);
-                    return;
-                }
-                int foe = action == kActFight     ? self->st_.pending_foe
-                          : action == kActCupNext ? probe.cup_foe()
-                                                  : probe.WildFoe();
-                if (foe < 0) {
-                    return;
-                }
-                BattleKind kind = action == kActFight ? BattleKind::kWild
-                                  : action == kActSpar ? BattleKind::kSpar
-                                                       : BattleKind::kCup;
-                self->StartBattle(BattleMode::kFight, foe, kind,
-                                  kind == BattleKind::kCup ? probe.cup_meter(1) : battle::kNeutralMeter);
-                return;
-            }
-            case kActCup: {
-                Result r = game.Do([arg](Engine& eng) { return eng.StartCup(arg); });
-                if (r.ok && r.foe >= 0) {
-                    self->StartBattle(BattleMode::kFight, r.foe, BattleKind::kCup, game.EngineCopy().cup_meter(1));
-                } else if (!r.ok) {
-                    self->ShowLog(r.msg, false);
-                }
-                return;
-            }
-            case kActForfeit:
-                if (self->bmode_ == BattleMode::kFight && !self->recorded_) {
-                    self->battle_.over = true;
-                    self->battle_.won = false;
-                    self->FinishBattle();  // a forfeit counts as a loss
-                }
-                self->bmode_ = BattleMode::kNone;
-                self->next_foe_ = -1;
-                self->panel_dirty_ = true;
-                return;
-            default: return;
-        }
+    if (self->HandleVsAction(action, arg)) {
+        return;  // VS rows (TRAIN / SPAR / ADVENTURE / COLOSSEUM and the runs)
     }
     if (action == kActItemMode) {
         self->item_shop_ = !self->item_shop_;
@@ -1105,7 +1071,6 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
             case kActEgg: return eng.ChooseEgg(arg);
             case kActLights: return eng.SetLights(arg == 0);
             case kActWake: return eng.WakeUp();
-            case kActCupQuit: return eng.QuitCup();
             default: return Result{};
         }
     });
@@ -1118,8 +1083,8 @@ void TamaPage::OnHabitatPressed(lv_event_t* e) {
     if (self == nullptr || indev == nullptr || self->habitat_img_ == nullptr) {
         return;
     }
-    if (self->bmode_ != BattleMode::kNone) {
-        self->OnBattleTap();  // anywhere on the habitat stops the gauge
+    if (self->fight_shown()) {
+        self->OnBattleTap();  // anywhere on the habitat locks the meter / starts the wave
         return;
     }
     if (self->st_.choosing_egg) {
@@ -1539,10 +1504,10 @@ void TamaPage::Tick() {
         }
     }
     LoadAssets();
-    if (bmode_ != BattleMode::kNone) {
+    if (fight_shown()) {
         TickBattle();
     }
-    if (bmode_ != BattleMode::kNone) {
+    if (fight_shown()) {
         RenderBattle();
     } else {
         UpdateRoaming();
@@ -1588,12 +1553,14 @@ namespace {
 constexpr int kMeX = 40;                          // pet stands here in a fight
 constexpr int kFoeX = kHabW - 40 - kPetPx;        // foe (mirrored)
 constexpr int kGaugeX = 100, kGaugeY = 6, kGaugeW = 200, kGaugeH = 8;
-constexpr int kIntroTicks = 20;
 constexpr int kShotTicks = 12;                    // projectile flight
 constexpr int kImpactTicks = 8;                   // flash / dodge after it lands
-constexpr int kResultTicks = 45;
-constexpr int kTrainRounds = 3;
 constexpr int kDummyX = kHabW - 90;
+// 2v2: the pet in front of its ally, foe 1 in front of foe 2.
+constexpr int kTagAllyX = 14;
+constexpr int kTagPetX = 84;
+constexpr int kTagFoe1X = kHabW - 84 - kPetPx;
+constexpr int kTagFoe2X = kHabW - 14 - kPetPx;
 
 uint16_t C565(uint32_t c) { return art::Rgb(c); }
 
@@ -1637,6 +1604,29 @@ void DrawHp(uint16_t* f, int x, int hp, bool right) {
     }
 }
 
+// One team's 30 HP pool (2v2): 4 px per HP, green / red, from the edge in.
+void DrawPool(uint16_t* f, int x, int hp, bool right) {
+    constexpr int kW = battle::kTagHp * 4;
+    const int x0 = right ? x - kW : x;
+    FillRect(f, x0 - 1, 19, kW + 2, 8, C565(0x05060F));
+    FillRect(f, x0, 20, kW, 6, C565(0x2A3048));
+    const int w = std::clamp(hp, 0, static_cast<int>(battle::kTagHp)) * 4;
+    FillRect(f, right ? x0 + kW - w : x0, 20, w, 6, C565(right ? 0xFF3B3B : 0x39FF14));
+    for (int i = 1; i < 3; i++) {
+        FillRect(f, x0 + i * kW / 3, 20, 1, 6, C565(0x05060F));  // 10 HP ticks
+    }
+}
+
+// 1..3 digits, 2x glyphs.
+void DrawNumber(uint16_t* f, int x, int y, int n, uint16_t c) {
+    n = std::clamp(n, 0, 999);
+    char d[4];
+    const int len = snprintf(d, sizeof(d), "%d", n);
+    for (int i = 0; i < len; i++) {
+        DrawGlyph(f, x + i * 8, y, d[i] - '0', 2, c);
+    }
+}
+
 }  // namespace
 
 const uint16_t* TamaPage::PetFrame(int sd_frame, int fallback) const {
@@ -1670,57 +1660,40 @@ const uint16_t* TamaPage::FoeFrame(int sd_frame, int fallback) const {
     return foe_[fallback & 1];
 }
 
-void TamaPage::LoadFoe(int foe) {
-    if (foe < 0 || foe == bfoe_loaded_) {
+void TamaPage::LoadFoe(int foe, uint16_t* const dst[2], int& loaded) {
+    if (foe < 0 || foe == loaded || dst[0] == nullptr) {
         return;
     }
-    bfoe_loaded_ = foe;
-    TamaCache::GetInstance().RequestSprites(1, foe);
+    loaded = foe;
     const int egg = foe / kLocalSpecies, local = foe % kLocalSpecies;
     auto& cache = TamaCache::GetInstance();
     for (int f = 0; f < 2; f++) {
         if (const uint16_t* sd = cache.pet(egg, local, f); sd != nullptr) {
-            memcpy(foe_[f], sd, static_cast<size_t>(art::kSprite) * art::kSprite * 2);
+            memcpy(dst[f], sd, static_cast<size_t>(art::kSprite) * art::kSprite * 2);
         } else {
-            art::DrawPet(foe_[f], egg, local, f, false, false, 0);
+            art::DrawPet(dst[f], egg, local, f, false, false, 0);
         }
     }
 }
 
-void TamaPage::StartBattle(BattleMode mode, int foe, BattleKind kind, int foe_meter) {
-    bmode_ = mode;
+void TamaPage::StartVs(vs::Mode mode, BattleKind kind, int foe, int foe2, bool prompt_first) {
     bkind_ = kind;
     bfoe_ = foe;
-    bphase_ = mode == BattleMode::kTrain ? BattlePhase::kGauge : BattlePhase::kIntro;
-    bt_ = 0;
-    gauge_ = 0;
-    gauge_dir_ = 1;
-    shot_ = 0;
-    train_round_ = 0;
-    train_hits_ = 0;
-    flash_me_ = flash_foe_ = dodge_me_ = dodge_foe_ = 0;
-    dmg_ttl_ = 0;
+    bfoe2_ = foe2;
+    bally_ = -1;
     recorded_ = false;
-    next_foe_ = -1;
-    ex_ = {};
-    if (mode == BattleMode::kFight) {
-        LoadFoe(foe);
-        // Fighters come from the engine (battle_stats.txt or the stage fallback,
-        // strength / weight / hunger). Until the shot-meter screen lands, the
-        // gauge stop is the meter (gauge 0..99 = meter 1..100).
-        const Engine probe = TamaGame::GetInstance().EngineCopy();
-        rng_ ^= rng_ << 13;
-        rng_ ^= rng_ >> 17;
-        rng_ ^= rng_ << 5;
-        battle_.Start(probe.PetFighter(), probe.FoeFighter(foe), rng_ ^ st_.rng ^ static_cast<uint32_t>(foe * 7919),
-                      foe_meter);
-        my_hp_view_ = battle_.me.hp;
-        foe_hp_view_ = battle_.foe.hp;
-        char buf[64];
-        snprintf(buf, sizeof(buf), "VS %s! Tap in DOUBLE / CRITICAL", kSpecies[foe].name);
-        ShowLog(buf, true);
+    train_hits_ = 0;
+    for (int i = 0; i < 4; i++) {
+        flash_[i] = dodge_[i] = 0;
+    }
+    dmg_ttl_ = 0;
+    plan_ = {};
+    vol_ = vt_ = 0;
+    flow_.Begin(mode, foe2 >= 0, prompt_first);
+    if (prompt_first) {
+        PreparePrompt();
     } else {
-        ShowLog("TRAIN: tap when the gauge is lit (3 tries)", true);
+        SetupFight();
     }
     panel_dirty_ = true;  // rebuilt on the next Tick (this may run inside a row's click)
     if (screen_ != Screen::kBattle) {
@@ -1737,169 +1710,408 @@ void TamaPage::StartBattle(BattleMode mode, int foe, BattleKind kind, int foe_me
     }
 }
 
-void TamaPage::OnBattleTap() {
-    if (bphase_ != BattlePhase::kGauge) {
-        if (bphase_ == BattlePhase::kResult && bt_ > 10) {
-            bt_ = kResultTicks;  // tap to skip the result
-        }
+// The next adventure wave / cup round, from the engine (the run lives there).
+void TamaPage::PreparePrompt() {
+    const Engine probe = TamaGame::GetInstance().EngineCopy();
+    const PetState& s = probe.state();
+    char buf[64];
+    if (flow_.mode == vs::Mode::kAdventure) {
+        bfoe_ = probe.adventure_foe();
+        bfoe2_ = -1;
+        run_area_ = s.adv_area;
+        snprintf(buf, sizeof(buf), "Area %u wave %u/%d: tap to fight", static_cast<unsigned>(s.adv_area),
+                 static_cast<unsigned>(s.adv_wave + 1), probe.adventure_waves(s.adv_area));
+    } else {
+        bfoe_ = probe.cup_foe();
+        bfoe2_ = probe.cup_foe2();
+        snprintf(buf, sizeof(buf), "%s round %u: tap to fight", CupName(s.cup_active),
+                 static_cast<unsigned>(s.cup_round + 1));
+    }
+    if (bfoe_ < 0) {
+        flow_.Stop();  // the run ended (injury, quit by voice)
+        panel_dirty_ = true;
         return;
     }
-    const battle::Zone zone = battle::ZoneOf(gauge_);
-    if (bmode_ == BattleMode::kTrain) {
-        // Training is pure timing: DOUBLE or CRITICAL hits the dummy.
-        ex_ = {};
-        ex_.zone = zone;
-        ex_.my_shots = 1;
-        ex_.my_hits = zone != battle::Zone::kSingle ? 1 : 0;
-        ex_.my_damage = ex_.my_hits;
-        train_hits_ += ex_.my_hits;
-    } else {
-        my_hp_view_ = battle_.me.hp;
-        foe_hp_view_ = battle_.foe.hp;
-        ex_ = battle_.Strike(gauge_);
-    }
-    bphase_ = BattlePhase::kMyShot;
-    bt_ = 0;
-    shot_ = 0;
+    flow_.tag = bfoe2_ >= 0;
+    bally_ = flow_.tag ? probe.tag_ally() : -1;
+    LoadFoe(bfoe_, foe_, bfoe_loaded_);
+    TamaCache::GetInstance().RequestSprites(1, bfoe_);
+    LoadFoe(bfoe2_, foe2_, bfoe2_loaded_);
+    LoadFoe(bally_, ally_, bally_loaded_);
+    ShowLog(buf, true);
+    panel_dirty_ = true;
 }
 
-void TamaPage::FinishBattle() {
+void TamaPage::SetupFight() {
+    recorded_ = false;
+    train_hits_ = 0;
+    plan_ = {};
+    vol_ = vt_ = 0;
+    if (flow_.mode == vs::Mode::kTrain) {
+        ShowLog("TRAIN: tap to lock the meter (3 tries)", true);
+        return;
+    }
+    const Engine probe = TamaGame::GetInstance().EngineCopy();
+    LoadFoe(bfoe_, foe_, bfoe_loaded_);
+    TamaCache::GetInstance().RequestSprites(1, bfoe_);
+    rng_ ^= rng_ << 13;
+    rng_ ^= rng_ >> 17;
+    rng_ ^= rng_ << 5;
+    const uint32_t seed = rng_ ^ st_.rng ^ static_cast<uint32_t>(bfoe_ * 7919);
+    run_area_ = probe.state().adv_area;
+    char buf[64];
+    if (bfoe2_ >= 0) {
+        // 2v2 tag: the pet + its stage-matched CPU ally share one 30 HP pool.
+        bally_ = probe.tag_ally();
+        LoadFoe(bfoe2_, foe2_, bfoe2_loaded_);
+        LoadFoe(bally_, ally_, bally_loaded_);
+        tag_.Start(probe.PetFighter(), probe.FoeFighter(bally_), probe.FoeFighter(bfoe_), probe.FoeFighter(bfoe2_),
+                   seed, probe.cup_meter(1), probe.cup_meter(2));
+        my_hp_view_ = tag_.team_hp;
+        foe_hp_view_ = tag_.foe_hp;
+        snprintf(buf, sizeof(buf), "TAG vs %s + %s!", kSpecies[bfoe_].name, kSpecies[bfoe2_].name);
+    } else {
+        const int foe_meter = bkind_ == BattleKind::kCup         ? probe.cup_meter(1)
+                              : bkind_ == BattleKind::kAdventure ? probe.adventure_meter()
+                                                                 : battle::kNeutralMeter;
+        battle_.Start(probe.PetFighter(), probe.FoeFighter(bfoe_), seed, foe_meter);
+        my_hp_view_ = battle_.me.hp;
+        foe_hp_view_ = battle_.foe.hp;
+        snprintf(buf, sizeof(buf), "VS %s! Tap to lock the meter", kSpecies[bfoe_].name);
+    }
+    ShowLog(buf, true);
+}
+
+// VS rows. Returns false for actions that aren't VS actions.
+bool TamaPage::HandleVsAction(uint8_t action, int arg) {
+    switch (action) {
+        case kActTrain: case kActSpar: case kActVsView: case kActAdventure: case kActCup: case kActVsResume:
+        case kActVsFight: case kActVsExit: case kActAdvQuit: case kActCupQuit: case kActForfeit: break;
+        default: return false;  // not a VS row: no engine copy
+    }
+    auto& game = TamaGame::GetInstance();
+    Engine probe = game.EngineCopy();  // a throwaway copy: checks without changing the pet
+    Result chk;
+    const PetState& s = probe.state();
+    switch (action) {
+        case kActTrain:
+            chk = probe.Train(0);
+            if (!chk.ok) {
+                ShowLog(chk.msg, false);
+            } else {
+                StartVs(vs::Mode::kTrain, BattleKind::kWild, -1, -1, false);
+            }
+            return true;
+        case kActSpar: {
+            if (!probe.CanBattle(chk, vs::Entry::kSpar)) {
+                ShowLog(chk.msg, false);
+                return true;
+            }
+            // A wild foe met while training takes the SPAR slot (no extra row).
+            const bool wild = s.pending_foe >= 0;
+            const int foe = wild ? s.pending_foe : probe.WildFoe();
+            StartVs(wild ? vs::Mode::kWild : vs::Mode::kSpar, wild ? BattleKind::kWild : BattleKind::kSpar, foe, -1,
+                    false);
+            return true;
+        }
+        case kActVsView: {
+            const VsView view = static_cast<VsView>(arg);
+            const vs::Entry entry = view == VsView::kAdventure ? vs::Entry::kAdventure : vs::Entry::kColosseum;
+            if (view != VsView::kMenu && !AtLeast(probe.stage(), Stage::kBaby2)) {
+                ShowLog(vs::GateMessage(entry, probe.stage(), s.hunger, s.sick != 0, s.dp), false);
+                return true;  // Egg / Stage I: say what unlocks it, stay on the menu
+            }
+            vs_view_ = view;
+            panel_dirty_ = true;
+            lv_obj_scroll_to_y(panel_list_, 0, LV_ANIM_OFF);
+            return true;
+        }
+        case kActAdventure: {
+            Result r = game.Do([arg](Engine& e) { return e.StartAdventure(arg); });
+            if (r.ok && r.foe >= 0) {
+                StartVs(vs::Mode::kAdventure, BattleKind::kAdventure, r.foe, -1, false);
+            } else {
+                ShowLog(r.msg, false);
+            }
+            return true;
+        }
+        case kActCup: {
+            Result r = game.Do([arg](Engine& e) { return e.StartCup(arg); });
+            if (r.ok && r.foe >= 0) {
+                StartVs(vs::Mode::kCup, BattleKind::kCup, r.foe, game.EngineCopy().cup_foe2(), false);
+            } else {
+                ShowLog(r.msg, false);
+            }
+            return true;
+        }
+        case kActVsResume:
+            // A run kept in the engine (the screen was left, the pet slept):
+            // back to its FIGHT / EXIT prompt.
+            if (s.adv_area != 0) {
+                StartVs(vs::Mode::kAdventure, BattleKind::kAdventure, -1, -1, true);
+            } else if (s.cup_active != 0) {
+                StartVs(vs::Mode::kCup, BattleKind::kCup, -1, -1, true);
+            }
+            return true;
+        case kActVsFight: {
+            if (flow_.phase != vs::Phase::kPrompt) {
+                return true;
+            }
+            const vs::Entry entry = flow_.mode == vs::Mode::kAdventure ? vs::Entry::kAdventure : vs::Entry::kColosseum;
+            if (!probe.CanBattle(chk, entry)) {
+                ShowLog(chk.msg, false);  // e.g. no DP left: rest or a snack, then CONTINUE
+                return true;
+            }
+            PreparePrompt();
+            if (flow_.phase != vs::Phase::kPrompt) {
+                return true;
+            }
+            flow_.Fight(bfoe2_ >= 0);
+            SetupFight();
+            panel_dirty_ = true;
+            return true;
+        }
+        case kActVsExit:
+        case kActAdvQuit:
+        case kActCupQuit: {
+            Result r = game.Do([](Engine& e) {
+                if (e.state().adv_area != 0) return e.QuitAdventure();
+                return e.QuitCup();
+            });
+            if (r.msg[0] != 0) {
+                ShowLog(r.msg, r.ok);
+            }
+            if (flow_.phase == vs::Phase::kPrompt) {
+                flow_.Stop();
+            }
+            panel_dirty_ = true;
+            return true;
+        }
+        case kActForfeit:
+            if (flow_.fighting() && !recorded_ && flow_.mode != vs::Mode::kTrain) {
+                FinishBattle(true);  // a forfeit counts as a loss
+            }
+            flow_.Stop();
+            panel_dirty_ = true;
+            return true;
+        default: return false;
+    }
+}
+
+void TamaPage::OnBattleTap() {
+    if (flow_.phase == vs::Phase::kPrompt) {
+        PlaySfx(Sfx::kButton);
+        HandleVsAction(kActVsFight, 0);  // tap the habitat to start the wave / round
+        return;
+    }
+    const bool meter = flow_.phase == vs::Phase::kMeter && !flow_.volley_ready;
+    const int index = flow_.meter_index;
+    flow_.Tap();
+    if (meter) {
+        PlaySfx(Sfx::kButton);
+        if (flow_.tag && index == 0 && flow_.meter_index == 1) {
+            ShowLog("METER 2: your ally's shot", true);
+        }
+    }
+}
+
+void TamaPage::FinishBattle(bool forfeit) {
     if (recorded_) {
         return;
     }
     recorded_ = true;
     auto& game = TamaGame::GetInstance();
-    if (bmode_ == BattleMode::kTrain) {
+    if (flow_.mode == vs::Mode::kTrain) {
         const int hits = train_hits_;
         Result r = game.Do([hits](Engine& e) { return e.Train(hits); });
         if (r.ok && r.foe >= 0) {
             SpawnHearts(1);
         }
         PlaySfx(hits >= 2 ? Sfx::kWin : Sfx::kLose);
+        flow_.EndBattle(hits >= 2, false, false);
         return;
     }
     const int foe = bfoe_;
-    const bool won = battle_.won;
+    const bool won = !forfeit && (bfoe2_ >= 0 ? tag_.won : battle_.won);
     const BattleKind kind = bkind_;
+    const Engine before = game.EngineCopy();
+    const int cup = before.state().cup_active - 1;
+    const int trophy = cup >= 0 ? before.cup_trophy(cup) : 0;
+    const int area = before.state().adv_area;
     Result r = game.Do([foe, won, kind](Engine& e) { return e.RecordBattle(foe, won, kind); });
-    PlaySfx(won ? Sfx::kWin : Sfx::kLose);
-    next_foe_ = kind == BattleKind::kCup && r.ok && won ? r.foe : -1;
+    const Engine after = game.EngineCopy();
+    const bool run = kind == BattleKind::kAdventure || kind == BattleKind::kCup;
+    const bool next = r.ok && won && run &&
+                      (kind == BattleKind::kAdventure ? after.state().adv_area != 0 : after.state().cup_active != 0);
+    const bool banner = r.ok && won && run && r.celebrate;
+    banner_trophy_ = kind == BattleKind::kCup ? trophy : 0;
+    banner_area_ = area;
+    flow_.EndBattle(r.ok && won, next, banner);
+    if (r.msg[0] != 0) {
+        ShowLog(r.msg, r.ok && won);
+    }
+    PlaySfx(r.ok && won ? Sfx::kWin : Sfx::kLose);
+}
+
+void TamaPage::PlayImpact(int volley, int shot) {
+    const vs::PlayVolley& v = plan_.v[volley];
+    const bool hit = shot < v.hits;
+    const int to = v.to;
+    PlaySfx(hit ? Sfx::kHit : Sfx::kButton);  // a hit, or a whiff past a dodge
+    if (!hit) {
+        dodge_[to] = kImpactTicks;
+        return;
+    }
+    flash_[to] = kImpactTicks;
+    dmg_ = v.per_hit;
+    dmg_crit_ = v.crit;
+    dmg_ttl_ = 16;
+    dmg_x_ = flow_.mode == vs::Mode::kTrain && to == vs::kFoe1 ? kDummyX + 4 : ActorX(to) + 20;
+    dmg_y_ = kPetY - 4;
+    if (flow_.mode == vs::Mode::kTrain) {
+        return;
+    }
+    if (to == vs::kPet || to == vs::kAlly) {
+        my_hp_view_ = std::max(0, my_hp_view_ - v.per_hit);
+    } else {
+        foe_hp_view_ = std::max(0, foe_hp_view_ - v.per_hit);
+    }
 }
 
 void TamaPage::TickBattle() {
-    bt_++;
-    if (flash_me_ > 0) flash_me_--;
-    if (flash_foe_ > 0) flash_foe_--;
-    if (dodge_me_ > 0) dodge_me_--;
-    if (dodge_foe_ > 0) dodge_foe_--;
+    for (int i = 0; i < 4; i++) {
+        if (flash_[i] > 0) flash_[i]--;
+        if (dodge_[i] > 0) dodge_[i]--;
+    }
     if (dmg_ttl_ > 0) {
         dmg_ttl_--;
         dmg_y_--;
     }
-    // A pet that fell asleep / evolved mid-fight (catch-up) ends it quietly.
+    // A pet that fell asleep / evolved mid-fight (catch-up) ends it quietly;
+    // a run stays in the engine (CONTINUE on the VS screen).
     if (st_.choosing_egg || st_.sleep != 0) {
-        bmode_ = BattleMode::kNone;
+        flow_.Stop();
         panel_dirty_ = true;
         return;
     }
-    auto impact = [this](bool mine, bool hit, int damage, bool crit) {
-        PlaySfx(hit ? Sfx::kHit : Sfx::kButton);  // a hit, or a whiff past a dodge
-        if (hit) {
-            (mine ? flash_foe_ : flash_me_) = kImpactTicks;
-            dmg_ = damage;
-            dmg_crit_ = crit;
-            dmg_ttl_ = 16;
-            dmg_x_ = mine ? (bmode_ == BattleMode::kTrain ? kDummyX + 4 : kFoeX + 20) : kMeX + 20;
-            dmg_y_ = kPetY - 4;
-            if (bmode_ == BattleMode::kFight) {
-                if (mine) {
-                    foe_hp_view_ = std::max(0, foe_hp_view_ - damage);
-                } else {
-                    my_hp_view_ = std::max(0, my_hp_view_ - damage);
-                }
-            }
+    const vs::Phase before = flow_.phase;
+    flow_.Update(static_cast<int>(kBattleTickMs));
+    if (flow_.phase == vs::Phase::kMeter && flow_.volley_ready) {
+        // Both meters locked (or timed out at vs::kTimeoutMeter): resolve the round.
+        if (flow_.mode == vs::Mode::kTrain) {
+            const battle::Zone zone = battle::ShotOf(flow_.meters[0]);
+            plan_ = vs::PlanTrain(zone);
+            train_hits_ += plan_.v[0].hits;
+            round_over_ = false;
+        } else if (bfoe2_ >= 0) {
+            const battle::TagExchange ex = tag_.Round(flow_.meters[0], flow_.meters[1]);
+            plan_ = vs::PlanTag(ex);
+            round_over_ = ex.over;
         } else {
-            (mine ? dodge_foe_ : dodge_me_) = kImpactTicks;
+            const battle::Exchange ex = battle_.Round(flow_.meters[0]);
+            plan_ = vs::PlanRound(ex);
+            round_over_ = ex.over;
         }
-    };
-    switch (bphase_) {
-        case BattlePhase::kIntro:
-            if (bt_ >= kIntroTicks) {
-                bphase_ = BattlePhase::kGauge;
-                bt_ = 0;
-            }
-            break;
-        case BattlePhase::kGauge:
-            gauge_ += gauge_dir_ * 3;
-            if (gauge_ >= battle::kGaugeMax - 1) {
-                gauge_ = battle::kGaugeMax - 1;
-                gauge_dir_ = -1;
-            } else if (gauge_ <= 0) {
-                gauge_ = 0;
-                gauge_dir_ = 1;
-            }
-            break;
-        case BattlePhase::kMyShot:
-            if (bt_ == kShotTicks) {
-                const bool crit = ex_.zone == battle::Zone::kCritical;
-                const int per = bmode_ == BattleMode::kTrain ? 1 : battle::HitDamage(ex_.zone);
-                impact(true, shot_ < ex_.my_hits, per, crit);
-            }
-            if (bt_ >= kShotTicks + kImpactTicks) {
-                bt_ = 0;
-                if (++shot_ < ex_.my_shots) {
-                    break;
-                }
-                shot_ = 0;
-                if (bmode_ == BattleMode::kTrain) {
-                    if (++train_round_ >= kTrainRounds) {
-                        bphase_ = BattlePhase::kResult;
-                        FinishBattle();
-                    } else {
-                        bphase_ = BattlePhase::kGauge;
-                    }
-                    panel_dirty_ = true;
-                } else {
-                    bphase_ = ex_.foe_shots > 0 ? BattlePhase::kFoeShot
-                              : ex_.over        ? BattlePhase::kResult
-                                                : BattlePhase::kGauge;
-                    if (bphase_ == BattlePhase::kResult) {
-                        FinishBattle();
-                    }
+        if (flow_.meter.timed_out) {
+            ShowLog("Too slow: the meter locked low", false);
+        }
+        flow_.TakeVolley();
+        vol_ = vt_ = 0;
+    } else if (flow_.phase == vs::Phase::kPlayback) {
+        if (vol_ < plan_.count) {
+            const vs::PlayVolley& v = plan_.v[vol_];
+            for (int k = 0; k < v.shots; k++) {
+                if (vt_ == kShotTicks + k * vs::kStaggerTicks) {
+                    PlayImpact(vol_, k);
                 }
             }
-            break;
-        case BattlePhase::kFoeShot:
-            if (bt_ == kShotTicks) {
-                impact(false, shot_ < ex_.foe_hits, battle::HitDamage(ex_.foe_zone), ex_.foe_zone == battle::Zone::kCritical);
+            if (++vt_ >= vs::VolleyTicks(v, kShotTicks, kImpactTicks)) {
+                vol_++;
+                vt_ = 0;
             }
-            if (bt_ >= kShotTicks + kImpactTicks) {
-                bt_ = 0;
-                if (++shot_ < ex_.foe_shots) {
-                    break;
-                }
-                shot_ = 0;
-                my_hp_view_ = battle_.me.hp;
-                foe_hp_view_ = battle_.foe.hp;
-                bphase_ = ex_.over ? BattlePhase::kResult : BattlePhase::kGauge;
-                if (ex_.over) {
-                    FinishBattle();
-                }
-                panel_dirty_ = true;
+        }
+        if (vol_ >= plan_.count) {
+            // The engine's HP is the truth once the volleys have played.
+            if (flow_.mode != vs::Mode::kTrain) {
+                my_hp_view_ = bfoe2_ >= 0 ? tag_.team_hp : battle_.me.hp;
+                foe_hp_view_ = bfoe2_ >= 0 ? tag_.foe_hp : battle_.foe.hp;
             }
-            break;
-        case BattlePhase::kResult:
-            if (bt_ >= kResultTicks) {
-                const int next = next_foe_;
-                bmode_ = BattleMode::kNone;
-                panel_dirty_ = true;
-                if (next >= 0) {
-                    StartBattle(BattleMode::kFight, next, BattleKind::kCup,
-                                TamaGame::GetInstance().EngineCopy().cup_meter(1));  // next cup round
-                }
+            flow_.RoundPlayed(round_over_);
+            if (flow_.phase == vs::Phase::kResult) {
+                FinishBattle(false);
             }
-            break;
+        }
     }
+    if (flow_.phase != before) {
+        panel_dirty_ = true;
+        if (flow_.phase == vs::Phase::kPrompt) {
+            PreparePrompt();  // the next wave / round
+        } else if (flow_.phase == vs::Phase::kBanner) {
+            PlaySfx(Sfx::kWin);
+        }
+    }
+}
+
+int TamaPage::ActorX(int actor) const {
+    if (flow_.tag) {
+        switch (actor) {
+            case vs::kPet: return kTagPetX;
+            case vs::kAlly: return kTagAllyX;
+            case vs::kFoe1: return kTagFoe1X;
+            default: return kTagFoe2X;
+        }
+    }
+    return actor == vs::kPet ? kMeX : kFoeX;
+}
+
+void TamaPage::DrawActor(int actor, int x, int y, int anim) {
+    const vs::Phase ph = flow_.phase;
+    const bool result = ph == vs::Phase::kResult;
+    const bool won = flow_.won;
+    const bool attacking = ph == vs::Phase::kPlayback && vol_ < plan_.count && plan_.v[vol_].from == actor &&
+                           vt_ < kShotTicks + (plan_.v[vol_].shots - 1) * vs::kStaggerTicks;
+    const bool mine = actor == vs::kPet || actor == vs::kAlly;
+    const uint16_t* spr = nullptr;
+    bool art_left = false;
+    if (actor == vs::kPet || actor == vs::kFoe1) {
+        const int pose = flash_[actor] > 0 ? (anim ? TamaCache::kHurt1 : TamaCache::kHurt0)
+                         : attacking       ? TamaCache::kAttack
+                         : result          ? ((won == mine) ? TamaCache::kHappy : (mine ? TamaCache::kAngry : TamaCache::kSad))
+                                           : (anim ? TamaCache::kIdle1 : TamaCache::kIdle0);
+        const int fallback = attacking ? 1 : anim;
+        if (actor == vs::kPet) {
+            spr = PetFrame(pose, fallback);
+            art_left = pet_art_left_;
+        } else {
+            spr = FoeFrame(pose, fallback);
+            art_left = foe_art_left_;
+        }
+    } else {
+        // The 2v2 extras use the built-in art (it faces right / front).
+        uint16_t* const* frames = actor == vs::kAlly ? ally_ : foe2_;
+        spr = frames[(attacking ? 1 : anim) & 1];
+    }
+    if (spr == nullptr) {
+        return;
+    }
+    if (flash_[actor] & 2) {
+        uint16_t* buf = mine ? scratch_ : foe_flash_;
+        Whiten(buf, spr, art::kSprite * art::kSprite);
+        spr = buf;
+    }
+    if (dodge_[actor] > 0) {
+        y -= 14;
+    }
+    const bool fainted = result && won && !mine;  // a beaten foe blinks out
+    if (fainted && (flow_.phase_ms & 80) && flow_.phase_ms > 800) {
+        return;
+    }
+    if (result && won == mine && mine && (ticks_ / 4) % 2) {
+        y -= 10;  // victory hop
+    }
+    // Pet side faces right (toward the foes and its own shots), foes face left.
+    art::Blit(frame_, kHabW, kHabH, spr, art::kSprite, art::kSprite, x, y + (fainted ? flow_.phase_ms / 120 : 0), 2,
+              MirrorFor(!mine, art_left));
 }
 
 void TamaPage::RenderBattle() {
@@ -1907,90 +2119,123 @@ void TamaPage::RenderBattle() {
         return;
     }
     memcpy(frame_, room_, static_cast<size_t>(kHabW) * kHabH * 2);
-    const bool fight = bmode_ == BattleMode::kFight;
-    const bool result = bphase_ == BattlePhase::kResult;
-    const bool won = fight ? battle_.won : train_hits_ >= 2;
+    if (flow_.phase == vs::Phase::kBanner) {
+        RenderBanner();
+        return;
+    }
+    const bool train = flow_.mode == vs::Mode::kTrain;
     const int anim = (ticks_ / 4) & 1;
+    const vs::Phase ph = flow_.phase;
 
-    // Opponent: a foe sliding in (mirrored), or the training dummy.
-    if (fight) {
-        int fx = kFoeX;
-        if (bphase_ == BattlePhase::kIntro) {
-            fx = kHabW - (kHabW - kFoeX) * std::min(bt_, kIntroTicks) / kIntroTicks;
-        }
-        int fy = kPetY - (dodge_foe_ > 0 ? 14 : 0);
-        const bool fainted = result && won;
-        int pose = flash_foe_ > 0 ? (anim ? TamaCache::kHurt1 : TamaCache::kHurt0)
-                   : bphase_ == BattlePhase::kFoeShot && bt_ < kShotTicks ? TamaCache::kAttack
-                   : result        ? (won ? TamaCache::kSad : TamaCache::kHappy)
-                                   : (anim ? TamaCache::kIdle1 : TamaCache::kIdle0);
-        const uint16_t* spr = FoeFrame(pose, anim);
-        if (flash_foe_ & 2) {
-            Whiten(foe_flash_, spr, art::kSprite * art::kSprite);
-            spr = foe_flash_;
-        }
-        if (!(fainted && (bt_ & 2) && bt_ > 20)) {  // the loser blinks out
-            // The foe faces left, toward the pet (whichever way its art faces).
-            art::Blit(frame_, kHabW, kHabH, spr, art::kSprite, art::kSprite, fx, fy + (fainted ? bt_ / 3 : 0), 2,
-                      MirrorFor(true, foe_art_left_));
-        }
-        DrawHp(frame_, kHabW - 8, foe_hp_view_, true);
-    } else {
-        const int shake = flash_foe_ > 0 ? ((flash_foe_ & 1) ? 2 : -2) : 0;
+    // Opponents slide in during the intro.
+    const int slide = ph == vs::Phase::kIntro ? (kHabW / 2) * (vs::kIntroMs - std::min(flow_.phase_ms, vs::kIntroMs)) /
+                                                    vs::kIntroMs
+                                              : 0;
+    if (train) {
+        const int shake = flash_[vs::kFoe1] > 0 ? ((flash_[vs::kFoe1] & 1) ? 2 : -2) : 0;
         FillRect(frame_, kDummyX + 12 + shake, art::kFloorY - 52, 6, 52, C565(0x7A5030));
         FillCircle(frame_, kDummyX + 15 + shake, art::kFloorY - 56, 12, C565(0xE8F7FF));
         FillCircle(frame_, kDummyX + 15 + shake, art::kFloorY - 56, 8, C565(0xFF3B3B));
         FillCircle(frame_, kDummyX + 15 + shake, art::kFloorY - 56, 4, C565(0xE8F7FF));
-        for (int i = 0; i < kTrainRounds; i++) {  // tries: lit = hit
-            FillRect(frame_, kHabW - 70 + i * 20, 20, 14, 6,
-                     i < train_round_ ? C565(i < train_hits_ ? 0x39FF14 : 0x5A6A8A) : C565(0x2A3048));
+        for (int i = 0; i < vs::kTrainRounds; i++) {  // tries: lit = hit
+            FillRect(frame_, kHabW - 70 + i * 20, 22, 14, 6,
+                     i < flow_.train_round ? C565(i < train_hits_ ? 0x39FF14 : 0x5A6A8A) : C565(0x2A3048));
         }
+    } else {
+        if (bfoe2_ >= 0) {
+            DrawActor(vs::kFoe2, ActorX(vs::kFoe2) + slide, kPetY, anim);
+        }
+        DrawActor(vs::kFoe1, ActorX(vs::kFoe1) + slide, kPetY, anim);
     }
-
-    // The pet.
-    {
-        int pose = flash_me_ > 0 ? (anim ? TamaCache::kHurt1 : TamaCache::kHurt0)
-                   : bphase_ == BattlePhase::kMyShot && bt_ < kShotTicks ? TamaCache::kAttack
-                   : result ? (won ? TamaCache::kHappy : TamaCache::kAngry)
-                            : (anim ? TamaCache::kIdle1 : TamaCache::kIdle0);
-        int fallback = bphase_ == BattlePhase::kMyShot && bt_ < kShotTicks ? 1 : anim;
-        const uint16_t* spr = PetFrame(pose, fallback);
-        if (flash_me_ & 2) {
-            Whiten(scratch_, spr, art::kSprite * art::kSprite);
-            spr = scratch_;
-        }
-        int y = kPetY - (dodge_me_ > 0 ? 14 : 0) - (result && won && (bt_ / 4) % 2 ? 10 : 0);
-        // The pet faces right, toward the foe / dummy and its own shots.
-        art::Blit(frame_, kHabW, kHabH, spr, art::kSprite, art::kSprite, kMeX, y, 2, MirrorFor(false, pet_art_left_));
-        if (fight) {
-            DrawHp(frame_, 8, my_hp_view_, false);
-        }
+    if (bally_ >= 0 && flow_.tag) {
+        DrawActor(vs::kAlly, ActorX(vs::kAlly), kPetY, anim);
     }
+    DrawActor(vs::kPet, ActorX(vs::kPet), kPetY, anim);
 
-    // Projectile in flight.
-    const bool mine = bphase_ == BattlePhase::kMyShot;
-    if ((mine || bphase_ == BattlePhase::kFoeShot) && bt_ < kShotTicks) {
-        const int x0 = mine ? kMeX + kPetPx - 6 : kFoeX + 6;
-        const int x1 = mine ? (fight ? kFoeX + 24 : kDummyX + 15) : kMeX + 30;
-        const int x = x0 + (x1 - x0) * bt_ / kShotTicks;
-        const int y = kPetY + 30 - static_cast<int>(10.0f * std::sin(3.14159f * bt_ / kShotTicks));
-        const bool crit = mine ? ex_.zone == battle::Zone::kCritical : ex_.foe_zone == battle::Zone::kCritical;
-        const SpeciesInfo& sp = mine ? Species(st_.egg, st_.local) : kSpecies[std::max(0, bfoe_)];
-        const int who = mine ? st_.egg * kLocalSpecies + st_.local : bfoe_;
-        const uint16_t* shot = TamaCache::GetInstance().shot(mine ? 0 : 1, who);
-        if (shot != nullptr) {
-            // SD projectile (16 x 16, drawn 2x, 3x on a CRITICAL): dark ink takes
-            // the attacker's accent so monochrome icons show on the dark arena;
-            // a CRITICAL flickers white / hot pink. Mirrored when the foe fires.
-            const uint16_t ink = crit ? ((bt_ & 1) ? 0xFFFF : C565(0xFF2E97)) : C565(sp.accent);
-            TintShot(shot_buf_, shot, ink, crit && (bt_ & 1));
-            const int scale = crit ? 3 : 2;
-            const int half = tama::kShotSize * scale / 2;
-            art::Blit(frame_, kHabW, kHabH, shot_buf_, tama::kShotSize, tama::kShotSize, x - half, y - half, scale,
-                      !mine);
+    // HP: 10 pips each in 1v1, one 30 HP pool bar per team in 2v2.
+    if (!train) {
+        if (flow_.tag) {
+            DrawPool(frame_, 8, my_hp_view_, false);
+            DrawPool(frame_, kHabW - 8, foe_hp_view_, true);
         } else {
-            FillCircle(frame_, x, y, crit ? 6 : 4, C565(crit ? 0xFF2E97 : sp.accent));
-            FillCircle(frame_, x, y, crit ? 3 : 2, 0xFFFF);
+            DrawHp(frame_, 8, my_hp_view_, false);
+            DrawHp(frame_, kHabW - 8, foe_hp_view_, true);
+        }
+    }
+
+    // Prompt: wave / round pips (the boss / final one red) and a blinking cue.
+    if (ph == vs::Phase::kPrompt) {
+        const Engine probe = TamaGame::GetInstance().EngineCopy();
+        const PetState& s = probe.state();
+        int total = 0, done = 0, boss = -1;
+        if (flow_.mode == vs::Mode::kAdventure && s.adv_area != 0) {
+            total = probe.adventure_waves(s.adv_area);
+            done = s.adv_wave;
+            for (int w = 1; w <= total; w++) {
+                if (probe.AdventureFoeOf(s.adv_area, w).is_boss) {
+                    boss = w - 1;
+                }
+            }
+        } else if (s.cup_active != 0) {
+            total = probe.cup_rounds(s.cup_active - 1);
+            done = s.cup_round;
+            boss = total - 1;
+        }
+        const int x0 = kHabW / 2 - total * 9;
+        for (int i = 0; i < total; i++) {
+            const uint16_t c = i < done ? C565(0x39FF14) : i == done ? ((ticks_ & 4) ? 0xFFFF : C565(0x00F0FF))
+                               : i == boss ? C565(0xFF3B3B)
+                                           : C565(0x2A3048);
+            FillRect(frame_, x0 + i * 18, 6, 14, 8, c);
+        }
+        if (ticks_ & 4) {  // "tap" cue: a down arrow over the foe
+            const int ax = ActorX(vs::kFoe1) + kPetPx / 2;
+            for (int r = 0; r < 5; r++) {
+                FillRect(frame_, ax - 5 + r, kPetY - 18 + r, 11 - 2 * r, 1, C565(0xFFD23F));
+            }
+        }
+    }
+
+    // Projectiles of the volley in flight: 1 (SINGLE), 2 staggered (DOUBLE),
+    // 1 big flickering one (CRITICAL).
+    if (ph == vs::Phase::kPlayback && vol_ < plan_.count) {
+        const vs::PlayVolley& v = plan_.v[vol_];
+        const bool mine = v.from == vs::kPet || v.from == vs::kAlly;
+        const int fx = ActorX(v.from);
+        const int x0 = mine ? fx + kPetPx - 6 : fx + 6;
+        const int tx = train ? kDummyX + 15 : ActorX(v.to) + (mine ? 24 : 30);
+        const int who = v.from == vs::kPet    ? st_.egg * kLocalSpecies + st_.local
+                        : v.from == vs::kFoe1 ? bfoe_
+                        : v.from == vs::kAlly ? bally_
+                                              : bfoe2_;
+        const SpeciesInfo& sp = kSpecies[std::clamp(who, 0, kSpeciesTotal - 1)];
+        // SD shots exist for the pet (slot 0) and foe 1 (slot 1); the 2v2
+        // extras use the procedural orb in their accent.
+        const uint16_t* shot = v.from == vs::kPet    ? TamaCache::GetInstance().shot(0, who)
+                               : v.from == vs::kFoe1 ? TamaCache::GetInstance().shot(1, who)
+                                                     : nullptr;
+        for (int k = 0; k < v.shots; k++) {
+            const int t = vt_ - k * vs::kStaggerTicks;
+            if (t < 0 || t >= kShotTicks) {
+                continue;
+            }
+            const int x = x0 + (tx - x0) * t / kShotTicks;
+            const int y = kPetY + 30 - (k ? 6 : 0) - static_cast<int>(10.0f * std::sin(3.14159f * t / kShotTicks));
+            if (shot != nullptr) {
+                // SD projectile (16 x 16, drawn 2x, 3x on a CRITICAL): dark ink takes
+                // the attacker's accent; a CRITICAL flickers white / hot pink.
+                // Mirrored when a foe fires.
+                const uint16_t ink = v.crit ? ((vt_ & 1) ? 0xFFFF : C565(0xFF2E97)) : C565(sp.accent);
+                TintShot(shot_buf_, shot, ink, v.crit && (vt_ & 1));
+                const int scale = v.crit ? 3 : 2;
+                const int half = tama::kShotSize * scale / 2;
+                art::Blit(frame_, kHabW, kHabH, shot_buf_, tama::kShotSize, tama::kShotSize, x - half, y - half, scale,
+                          !mine);
+            } else {
+                const uint16_t c = v.crit ? ((vt_ & 1) ? 0xFFFF : C565(0xFF2E97)) : C565(sp.accent);
+                FillCircle(frame_, x, y, v.crit ? 6 : 4, c);
+                FillCircle(frame_, x, y, v.crit ? 3 : 2, 0xFFFF);
+            }
         }
     }
 
@@ -2001,113 +2246,301 @@ void TamaPage::RenderBattle() {
         DrawGlyph(frame_, dmg_x_ + 12, dmg_y_, std::clamp(dmg_, 0, 9), 3, c);
     }
 
-    // Shot gauge: SINGLE | DOUBLE | CRITICAL, with the sweeping marker.
-    const bool live = bphase_ == BattlePhase::kGauge;
-    FillRect(frame_, kGaugeX - 2, kGaugeY - 2, kGaugeW + 4, kGaugeH + 4, C565(live ? 0xE8F7FF : 0x5A6A8A));
-    const int strike = kGaugeX + kGaugeW * battle::kStrikeFrom / battle::kGaugeMax;
-    const int crit = kGaugeX + kGaugeW * battle::kCriticalFrom / battle::kGaugeMax;
-    FillRect(frame_, kGaugeX, kGaugeY, strike - kGaugeX, kGaugeH, C565(0x2A3048));
-    FillRect(frame_, strike, kGaugeY, crit - strike, kGaugeH, C565(live ? 0x00F0FF : 0x00606A));
-    FillRect(frame_, crit, kGaugeY, kGaugeX + kGaugeW - crit, kGaugeH, C565(live ? 0xFF2E97 : 0x6A1040));
-    const int mx = kGaugeX + kGaugeW * gauge_ / battle::kGaugeMax;
-    FillRect(frame_, mx - 1, kGaugeY - 4, 3, kGaugeH + 8, live || (ticks_ & 2) ? 0xFFFF : C565(0x5A6A8A));
+    // Shot meter 1..100: SINGLE | DOUBLE | CRITICAL, the sweeping marker, its
+    // value, which meter (1 = pet, 2 = ally in a tag round) and the time left.
+    if (ph != vs::Phase::kPrompt) {
+        const bool live = ph == vs::Phase::kMeter && !flow_.volley_ready;
+        FillRect(frame_, kGaugeX - 2, kGaugeY - 2, kGaugeW + 4, kGaugeH + 4, C565(live ? 0xE8F7FF : 0x5A6A8A));
+        const int strike = kGaugeX + kGaugeW * battle::kStrikeFrom / battle::kGaugeMax;
+        const int crit = kGaugeX + kGaugeW * battle::kCriticalFrom / battle::kGaugeMax;
+        FillRect(frame_, kGaugeX, kGaugeY, strike - kGaugeX, kGaugeH, C565(0x2A3048));
+        FillRect(frame_, strike, kGaugeY, crit - strike, kGaugeH, C565(live ? 0x00F0FF : 0x00606A));
+        FillRect(frame_, crit, kGaugeY, kGaugeX + kGaugeW - crit, kGaugeH, C565(live ? 0xFF2E97 : 0x6A1040));
+        const int value = live || ph == vs::Phase::kMeter ? flow_.meter.value : flow_.meters[flow_.tag ? 1 : 0];
+        const int mx = kGaugeX + kGaugeW * (value - 1) / battle::kGaugeMax;
+        FillRect(frame_, mx - 1, kGaugeY - 4, 3, kGaugeH + 8, live || (ticks_ & 2) ? 0xFFFF : C565(0x5A6A8A));
+        DrawNumber(frame_, kGaugeX + kGaugeW + 8, kGaugeY - 1, value, live ? 0xFFFF : C565(0x5A6A8A));
+        if (flow_.tag) {
+            DrawGlyph(frame_, kGaugeX - 12, kGaugeY - 1, flow_.meter_index + 1, 2,
+                      C565(flow_.meter_index == 0 ? 0x39FF14 : 0x00F0FF));
+        }
+        if (live) {
+            const int left = kGaugeW * flow_.meter.left_ms() / vs::kMeterTimeoutMs;
+            FillRect(frame_, kGaugeX, kGaugeY + kGaugeH + 3, left, 2, C565(left < kGaugeW / 4 ? 0xFF3B3B : 0xFFD23F));
+        }
+    }
 
     if (st_.lights_off) {
         art::NightTint(frame_, kHabW * kHabH);
     }
 }
 
+// Area cleared / cup trophy: a band across the habitat with a pixel flag or
+// trophy; the Mega Masters trophy (id 4, unlocks Super Ultimate) is gold +
+// hot pink. The text is in the log line.
+void TamaPage::RenderBanner() {
+    const bool mega = banner_trophy_ == kTrophyMegaMasters;
+    const uint16_t band = C565(mega ? 0x3A0A28 : 0x0B0F1E);
+    FillRect(frame_, 0, 26, kHabW, 64, band);
+    FillRect(frame_, 0, 26, kHabW, 2, C565(mega ? 0xFF2E97 : 0x00F0FF));
+    FillRect(frame_, 0, 88, kHabW, 2, C565(mega ? 0xFF2E97 : 0x00F0FF));
+    const int cx = kHabW / 2;
+    if (banner_trophy_ > 0) {
+        const uint16_t gold = C565(0xFFD23F);
+        FillRect(frame_, cx - 16, 34, 32, 22, gold);           // cup
+        FillRect(frame_, cx - 22, 36, 6, 12, gold);            // handles
+        FillRect(frame_, cx + 16, 36, 6, 12, gold);
+        FillRect(frame_, cx - 4, 56, 8, 12, gold);             // stem
+        FillRect(frame_, cx - 14, 68, 28, 6, gold);            // base
+        DrawNumber(frame_, cx - 6, 40, banner_trophy_, C565(mega ? 0xFF2E97 : 0x05060F));
+    } else {
+        FillRect(frame_, cx - 2, 32, 3, 50, C565(0xE8F7FF));   // flag pole
+        FillRect(frame_, cx + 1, 34, 26, 16, C565(0x39FF14));  // flag
+        DrawGlyph(frame_, cx + 8, 37, std::clamp(banner_area_, 0, 9), 2, C565(0x05060F));
+    }
+    for (int i = 0; i < 8; i++) {  // sparkles
+        const int sx = (i * 53 + static_cast<int>(ticks_) * 7) % kHabW;
+        const int sy = 30 + (i * 29 + static_cast<int>(ticks_) * 3) % 56;
+        FillRect(frame_, sx, sy, 2, 2, (ticks_ + i) & 2 ? 0xFFFF : C565(0xFF2E97));
+    }
+    DrawActor(vs::kPet, 40, kPetY, (ticks_ / 4) & 1);
+}
+
+// ------------------------------------------------------------ VS panel
+
 void TamaPage::BuildBattle() {
+    if (fight_shown()) {
+        BuildFight();
+        return;
+    }
+    switch (vs_view_) {
+        case VsView::kAdventure: BuildAdventure(); break;
+        case VsView::kColosseum: BuildColosseum(); break;
+        default: BuildVsMenu(); break;
+    }
+}
+
+void TamaPage::BuildFight() {
     char buf[96];
-    const Stage stg = StageOf(st_.local);
-    if (bmode_ == BattleMode::kTrain) {
-        snprintf(buf, sizeof(buf), "TRAINING %d/%d", std::min(train_round_ + 1, kTrainRounds), kTrainRounds);
+    const vs::Phase ph = flow_.phase;
+    const Engine probe = TamaGame::GetInstance().EngineCopy();
+    const PetState& s = probe.state();
+    if (flow_.mode == vs::Mode::kTrain) {
+        snprintf(buf, sizeof(buf), "TRAINING %d/%d", std::min(flow_.train_round + 1, vs::kTrainRounds), vs::kTrainRounds);
         lv_label_set_text(panel_title_, buf);
-        AddText("Tap the habitat when the marker is in the lit zone. 2+ hits fill an effort heart.", kText);
+        AddText("Tap the habitat to lock the meter: DOUBLE or CRITICAL hits. 2+ hits fill an effort heart.", kText);
         snprintf(buf, sizeof(buf), "Hits %d   Effort %u/%d", train_hits_, static_cast<unsigned>(st_.effort), kMaxEffort);
         AddText(buf, kCyan);
-        AddButton("STOP TRAINING", kDim, kActForfeit, 0);
+        if (ph != vs::Phase::kResult) {
+            AddButton("STOP TRAINING", kDim, kActForfeit, 0);
+        }
         return;
     }
-    if (bmode_ == BattleMode::kFight) {
-        const Attr mine = battle_.me.attr;
-        const Attr theirs = battle_.foe.attr;
-        const int adv = Advantage(mine, theirs);
-        if (bkind_ == BattleKind::kCup && st_.cup_active > 0) {
-            snprintf(buf, sizeof(buf), "%s R%u", CupName(st_.cup_active), static_cast<unsigned>(st_.cup_round + 1));
-        } else {
-            snprintf(buf, sizeof(buf), "%s BATTLE", bkind_ == BattleKind::kSpar ? "SPAR" : "WILD");
-        }
-        lv_label_set_text(panel_title_, buf);
+    // Title: the run and its progress.
+    if (flow_.mode == vs::Mode::kAdventure && run_area_ > 0) {
+        const int wave = s.adv_wave + 1;
+        const bool boss = probe.AdventureFoeOf(run_area_, wave).is_boss;
+        snprintf(buf, sizeof(buf), "AREA %d  WAVE %d/%d%s", run_area_, wave, probe.adventure_waves(run_area_),
+                 boss ? " BOSS" : "");
+    } else if (flow_.mode == vs::Mode::kCup && s.cup_active > 0) {
+        snprintf(buf, sizeof(buf), "%s R%u/%d %s", CupName(s.cup_active), static_cast<unsigned>(s.cup_round + 1),
+                 probe.cup_rounds(s.cup_active - 1), flow_.tag ? "2v2" : "1v1");
+    } else {
+        snprintf(buf, sizeof(buf), "%s BATTLE", flow_.mode == vs::Mode::kSpar ? "SPAR" : "WILD");
+    }
+    lv_label_set_text(panel_title_, buf);
+    if (bfoe_ < 0) {
+        return;
+    }
+    // Foes and the attribute hint (the triangle adds +32 power to a shot).
+    const battle::Fighter me = probe.PetFighter();
+    const battle::Fighter f1 = probe.FoeFighter(bfoe_);
+    if (bfoe2_ >= 0) {
+        snprintf(buf, sizeof(buf), "vs %s + %s", kSpecies[bfoe_].name, kSpecies[bfoe2_].name);
+    } else {
         snprintf(buf, sizeof(buf), "vs %s [%s]", kSpecies[bfoe_].name, StageRoman(StageOf(bfoe_ % kLocalSpecies)));
-        AddText(buf, kText);
-        snprintf(buf, sizeof(buf), "%s %u vs %s %u%s", AttrName(mine), static_cast<unsigned>(battle_.me.power),
-                 AttrName(theirs), static_cast<unsigned>(battle_.foe.power),
-                 adv > 0 ? "  ADV" : adv < 0 ? "  disadv" : "");
-        AddText(buf, adv > 0 ? kGreen : adv < 0 ? kAmber : kDim);
-        AddText("Tap the habitat: SINGLE 2 HP, DOUBLE 2 shots, CRITICAL 4 HP. Power sets the hit odds.", kDim);
-        if (bphase_ != BattlePhase::kResult) {
-            AddButton("FORFEIT\t(a loss)", kRed, kActForfeit, 0);
+    }
+    AddText(buf, kText);
+    const int adv = Advantage(me.attr, f1.attr);
+    snprintf(buf, sizeof(buf), "%s %u vs %s %u%s", AttrName(me.attr), static_cast<unsigned>(me.power),
+             AttrName(f1.attr), static_cast<unsigned>(f1.power), adv > 0 ? "  ADV" : adv < 0 ? "  disadv" : "");
+    AddText(buf, adv > 0 ? kGreen : adv < 0 ? kAmber : kDim);
+    if (bfoe2_ >= 0 && bally_ >= 0) {
+        const battle::Fighter al = probe.FoeFighter(bally_);
+        const battle::Fighter f2 = probe.FoeFighter(bfoe2_);
+        const int adv2 = Advantage(al.attr, f2.attr);
+        snprintf(buf, sizeof(buf), "Ally %s: %s %u vs %s %u%s", kSpecies[bally_].name, AttrName(al.attr),
+                 static_cast<unsigned>(al.power), AttrName(f2.attr), static_cast<unsigned>(f2.power),
+                 adv2 > 0 ? " ADV" : adv2 < 0 ? " disadv" : "");
+        AddText(buf, adv2 > 0 ? kGreen : adv2 < 0 ? kAmber : kDim);
+    }
+    if (ph == vs::Phase::kPrompt) {
+        snprintf(buf, sizeof(buf), "DP %u/%d  %ug  Each fight: -1 DP, -4 g, 15%% injury", static_cast<unsigned>(s.dp),
+                 kMaxDp, static_cast<unsigned>(s.weight));
+        AddText(buf, s.dp == 0 ? kAmber : kDim);
+        if (const char* why = vs::GateMessage(flow_.mode == vs::Mode::kAdventure ? vs::Entry::kAdventure
+                                                                                 : vs::Entry::kColosseum,
+                                              probe.stage(), s.hunger, s.sick != 0, s.dp);
+            why != nullptr) {
+            AddText(why, kAmber);  // e.g. no DP: rest or a snack, then CONTINUE
         }
+        AddButton(flow_.mode == vs::Mode::kAdventure ? "FIGHT\tnext wave" : "FIGHT\tnext round", kMagenta, kActVsFight,
+                  0);
+        AddButton(flow_.mode == vs::Mode::kAdventure ? "EXIT\tleave the area" : "EXIT\tleave the cup", kDim,
+                  kActVsExit, 0);
         return;
     }
-    lv_label_set_text(panel_title_, "BATTLE");
-    // Classic rules: TRAIN any time the pet is awake, Stage II+ and healthy.
-    if (AtLeast(stg, Stage::kBaby2)) {
-        snprintf(buf, sizeof(buf), "TRAIN\tEFF %u STR %u %ug", static_cast<unsigned>(st_.effort),
-                 static_cast<unsigned>(st_.strength), static_cast<unsigned>(st_.weight));
+    if (flow_.tag) {
+        AddText("TEAM 30 HP each. Lock METER 1 (you), then METER 2 (ally).", kCyan);
+    }
+    AddText("Meter 1-49 SINGLE 2 HP, 50-84 DOUBLE, 85+ CRITICAL 4 HP. No tap in 4 s locks it at 40.", kDim);
+    if (ph != vs::Phase::kResult) {
+        AddButton("FORFEIT\t(a loss)", kRed, kActForfeit, 0);
+    }
+}
+
+void TamaPage::BuildVsMenu() {
+    char buf[96];
+    const Engine probe = TamaGame::GetInstance().EngineCopy();
+    const PetState& s = probe.state();
+    const Stage stg = probe.stage();
+    const bool open = AtLeast(stg, Stage::kBaby2);
+    lv_label_set_text(panel_title_, "VS");
+    // Four entries (no duplicates). Rows stay tappable: a refusal says why.
+    if (open) {
+        snprintf(buf, sizeof(buf), "TRAIN\tEFF %u STR %u %ug", static_cast<unsigned>(s.effort),
+                 static_cast<unsigned>(s.strength), static_cast<unsigned>(s.weight));
     } else {
-        // Stage I / Egg: say which stage unlocks it instead of the stats (PR #34).
-        snprintf(buf, sizeof(buf), "TRAIN\tAT STAGE II");
+        snprintf(buf, sizeof(buf), "TRAIN\tAT STAGE II");  // Stage I / Egg (PR #34)
     }
-    AddButton(buf, kYellow, kActTrain, 0, AtLeast(stg, Stage::kBaby2) && st_.sleep == 0 && !st_.sick);
-    const bool can_fight = AtLeast(stg, Stage::kTeen) && st_.sleep == 0 && st_.hunger > 0 && !st_.sick && st_.dp > 0;
-    if (st_.pending_foe >= 0) {
-        snprintf(buf, sizeof(buf), "FIGHT %s\tWILD", kSpecies[st_.pending_foe].name);
-        AddButton(buf, kRed, kActFight, 0, can_fight);
-    }
-    if (!AtLeast(stg, Stage::kTeen)) {
-        AddText("Battles unlock at Stage III. Training already counts.", kDim);
+    const bool can_train = open && s.sleep == 0 && !s.sick;
+    AddButton(buf, can_train ? kYellow : kDim, kActTrain, 0);
+    const bool can_fight = vs::GateMessage(vs::Entry::kSpar, stg, s.hunger, s.sick != 0, s.dp) == nullptr && s.sleep == 0;
+    if (!open) {
+        snprintf(buf, sizeof(buf), "SPAR\tAT STAGE II");
+    } else if (s.pending_foe >= 0) {
+        snprintf(buf, sizeof(buf), "SPAR\tWILD %s!", kSpecies[s.pending_foe].name);
     } else {
-        if (st_.dp == 0) {
-            AddText("No DP: sleep or a snack refills it.", kAmber);
-        } else if (st_.sick) {
-            AddText("Injured: DEEP CLEAN on WC first.", kAmber);
-        }
-        AddButton("SPAR\trandom foe", kCyan, kActSpar, 0, can_fight);
-        const Engine probe = TamaGame::GetInstance().EngineCopy();
-        if (st_.cup_active > 0 && probe.cup_mode(st_.cup_active - 1) == 1) {
-            const int foe = probe.cup_foe();
-            snprintf(buf, sizeof(buf), "%s R%u/%d\t%s", CupName(st_.cup_active), static_cast<unsigned>(st_.cup_round + 1),
-                     probe.cup_rounds(st_.cup_active - 1), foe >= 0 ? kSpecies[foe].name : "?");
-            AddButton(buf, kMagenta, kActCupNext, 0, can_fight && foe >= 0);
-            AddButton("Leave the cup", kDim, kActCupQuit, 0);
-        } else {
-            // 1v1 cups only on this screen; tag cups (2v2) are voice-only for now.
-            AddText("-- STADIUM --", kDim);
-            for (int i = 0; i < kCups; i++) {
-                if (probe.cup_mode(i) != 1) {
-                    continue;
-                }
-                const Stage need = CupMinStage(i + 1);
-                snprintf(buf, sizeof(buf), "%s\t%s+%s", CupName(i + 1), StageRoman(need),
-                         probe.has_trophy(probe.cup_trophy(i)) ? " *" : "");
-                AddButton(buf, kMagenta, kActCup, i, can_fight && AtLeast(stg, need));
-            }
-        }
+        snprintf(buf, sizeof(buf), "SPAR\trandom foe");
     }
-    snprintf(buf, sizeof(buf), "Battles %lu  Wins %d%%  XP %lu", static_cast<unsigned long>(st_.battles_total),
-             WinRatioPercent(st_.wins_total, st_.battles_total), static_cast<unsigned long>(st_.xp));
+    AddButton(buf, can_fight ? (s.pending_foe >= 0 ? kRed : kCyan) : kDim, kActSpar, 0);
+    int cleared = 0;
+    for (int a = 1; a <= kAreas; a++) {
+        cleared += (s.areas_cleared >> (a - 1)) & 1;
+    }
+    if (!open) {
+        snprintf(buf, sizeof(buf), "ADVENTURE\tAT STAGE II");
+    } else if (s.adv_area != 0) {
+        snprintf(buf, sizeof(buf), "ADVENTURE\tAREA %u W%u", static_cast<unsigned>(s.adv_area),
+                 static_cast<unsigned>(s.adv_wave + 1));
+    } else {
+        snprintf(buf, sizeof(buf), "ADVENTURE\t%d/%d CLEAR", cleared, kAreas);
+    }
+    AddButton(buf, open ? kGreen : kDim, kActVsView, static_cast<int>(VsView::kAdventure));
+    int trophies = 0;
+    for (int id = 1; id <= kMaxTrophyId; id++) {
+        trophies += probe.has_trophy(id) ? 1 : 0;
+    }
+    if (!open) {
+        snprintf(buf, sizeof(buf), "COLOSSEUM\tAT STAGE II");
+    } else if (s.cup_active != 0) {
+        snprintf(buf, sizeof(buf), "COLOSSEUM\tR%u/%d", static_cast<unsigned>(s.cup_round + 1),
+                 probe.cup_rounds(s.cup_active - 1));
+    } else {
+        snprintf(buf, sizeof(buf), "COLOSSEUM\t%d TROPHIES", trophies);
+    }
+    AddButton(buf, open ? kMagenta : kDim, kActVsView, static_cast<int>(VsView::kColosseum));
+    if (!open) {
+        AddText("Egg / Stage I: TRAIN, SPAR, ADVENTURE and COLOSSEUM unlock at Stage II (Baby II).", kAmber);
+    } else if (const char* why = vs::GateMessage(vs::Entry::kSpar, stg, s.hunger, s.sick != 0, s.dp); why != nullptr) {
+        AddText(why, kAmber);
+    }
+    snprintf(buf, sizeof(buf), "%s PWR %u  DP %u/%d", AttrName(probe.attr()), static_cast<unsigned>(probe.effective_power()),
+             static_cast<unsigned>(s.dp), kMaxDp);
+    AddText(buf, kCyan);
+    snprintf(buf, sizeof(buf), "Battles %lu  Wins %d%%  XP %lu", static_cast<unsigned long>(s.battles_total),
+             WinRatioPercent(s.wins_total, s.battles_total), static_cast<unsigned long>(s.xp));
     AddText(buf, kText);
     int seen = 0, beaten = 0;
     for (int i = 0; i < kSpeciesTotal; i++) {
-        seen += (st_.guide_seen[i / 8] >> (i % 8)) & 1;
-        beaten += (st_.guide_beaten[i / 8] >> (i % 8)) & 1;
+        seen += (s.guide_seen[i / 8] >> (i % 8)) & 1;
+        beaten += (s.guide_beaten[i / 8] >> (i % 8)) & 1;
     }
     snprintf(buf, sizeof(buf), "FIELD GUIDE %d seen / %d beaten / %d", seen, beaten, kSpeciesTotal);
     AddText(buf, kDim);
-    if (const char* gate = TamaGame::GetInstance().EngineCopy().evolution_gate(); gate[0] != 0) {
-        snprintf(buf, sizeof(buf), "Evolution %s (%u so far)", gate, static_cast<unsigned>(st_.stage_battles));
+    if (const char* gate = probe.evolution_gate(); gate[0] != 0) {
+        snprintf(buf, sizeof(buf), "Evolution %s (%u so far)", gate, static_cast<unsigned>(s.stage_battles));
         AddText(buf, kAmber);
     }
+}
+
+void TamaPage::BuildAdventure() {
+    char buf[64];
+    const Engine probe = TamaGame::GetInstance().EngineCopy();
+    const PetState& s = probe.state();
+    int cleared = 0;
+    for (int a = 1; a <= kAreas; a++) {
+        cleared += (s.areas_cleared >> (a - 1)) & 1;
+    }
+    snprintf(buf, sizeof(buf), "ADVENTURE %d/%d", cleared, kAreas);
+    lv_label_set_text(panel_title_, buf);
+    AddButton("< BACK", kDim, kActVsView, static_cast<int>(VsView::kMenu));
+    if (s.adv_area != 0) {
+        snprintf(buf, sizeof(buf), "CONTINUE\tAREA %u W%u/%d", static_cast<unsigned>(s.adv_area),
+                 static_cast<unsigned>(s.adv_wave + 1), probe.adventure_waves(s.adv_area));
+        AddButton(buf, kGreen, kActVsResume, 0);
+        AddButton("LEAVE AREA", kDim, kActAdvQuit, 0);
+    }
+    if (probe.area_7_cleared()) {
+        AddText("ALL 7 AREAS CLEARED", kYellow);
+    } else {
+        AddText("Clear an area's boss wave to open the next one. -1 DP per wave.", kDim);
+    }
+    for (int a = 1; a <= kAreas; a++) {
+        const vs::AreaBadge b = vs::AreaBadgeOf(s.areas_cleared, a);
+        const int waves = probe.adventure_waves(a);
+        snprintf(buf, sizeof(buf), "AREA %d\t%dW [%s]%s", a, waves, vs::AreaBadgeName(b),
+                 a == kAreas && b == vs::AreaBadge::kCleared ? " *" : "");
+        const uint32_t c = b == vs::AreaBadge::kCleared ? kGreen : b == vs::AreaBadge::kOpen ? kCyan : kDim;
+        AddButton(buf, c, kActAdventure, a);  // a locked area says which to clear first
+    }
+}
+
+void TamaPage::BuildColosseum() {
+    char buf[64];
+    const Engine probe = TamaGame::GetInstance().EngineCopy();
+    const PetState& s = probe.state();
+    const Stage stg = probe.stage();
+    lv_label_set_text(panel_title_, "COLOSSEUM");
+    AddButton("< BACK", kDim, kActVsView, static_cast<int>(VsView::kMenu));
+    if (s.cup_active != 0) {
+        snprintf(buf, sizeof(buf), "CONTINUE\t%s R%u/%d", probe.cup_mode(s.cup_active - 1) == 2 ? "2v2" : "1v1",
+                 static_cast<unsigned>(s.cup_round + 1), probe.cup_rounds(s.cup_active - 1));
+        AddButton(buf, kMagenta, kActVsResume, 0);
+        snprintf(buf, sizeof(buf), "LEAVE %s", CupName(s.cup_active));
+        AddButton(buf, kDim, kActCupQuit, 0);
+    }
+    for (int i = 0; i < kCupsAll; i++) {
+        const Stage need = CupMinStage(i + 1);
+        const int trophy = probe.cup_trophy(i);
+        const bool have = probe.has_trophy(trophy);
+        snprintf(buf, sizeof(buf), "%s\t%s %s+ %s", CupName(i + 1), probe.cup_mode(i) == 2 ? "2v2" : "1v1",
+                 StageRoman(need), have ? "[T]" : "");
+        const bool mega = trophy == kTrophyMegaMasters;
+        const uint32_t c = !AtLeast(stg, need) ? kDim : have ? kYellow : mega ? kMagenta : kCyan;
+        AddButton(buf, c, kActCup, i);
+    }
+    const bool mega = probe.has_trophy(kTrophyMegaMasters);
+    AddText(mega ? "MEGA MASTERS TROPHY (4): Super Ultimate unlocked"
+                 : "Win Mega Masters (trophy 4) to unlock Super Ultimate at Stage VI.",
+            mega ? kYellow : kMagenta);
+    char ids[48] = "";
+    size_t n = 0;
+    for (int id = 1; id <= kMaxTrophyId && n + 4 < sizeof(ids); id++) {
+        if (probe.has_trophy(id)) {
+            n += static_cast<size_t>(snprintf(ids + n, sizeof(ids) - n, "%s%d", n ? " " : "", id));
+        }
+    }
+    snprintf(buf, sizeof(buf), "Trophies: %s", n ? ids : "none yet");
+    AddText(buf, kText);
 }

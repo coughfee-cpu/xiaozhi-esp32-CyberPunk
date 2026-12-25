@@ -1145,10 +1145,12 @@ int Engine::RandomOfStage(Stage st) {
 }
 
 int Engine::WildFoe() {
-    // Mostly this pet's stage; sometimes one lower (not below III) or one higher.
-    int st = std::max(static_cast<int>(stage()), static_cast<int>(Stage::kTeen));
+    // Mostly this pet's stage; sometimes one lower (not below III, or II for
+    // a Stage II pet) or one higher.
+    const int floor = static_cast<int>(AtLeast(stage(), Stage::kTeen) ? Stage::kTeen : Stage::kBaby2);
+    int st = std::max(static_cast<int>(stage()), floor);
     const uint32_t r = Rand(100);
-    if (r < 25 && st > static_cast<int>(Stage::kTeen)) {
+    if (r < 25 && st > floor) {
         st--;
     } else if (r >= 85 && st < static_cast<int>(Stage::kUltimate)) {
         st++;
@@ -1166,24 +1168,14 @@ void Engine::MarkGuide(int foe, bool beaten) {
     }
 }
 
-bool Engine::CanBattle(Result& r) {
+bool Engine::CanBattle(Result& r, vs::Entry entry) {
     if (!Awake(r)) {
         return false;
     }
-    if (!AtLeast(stage(), Stage::kTeen)) {
-        r = Fail("Battles unlock at Stage III");
-        return false;
-    }
-    if (s_.hunger == 0) {
-        r = Fail("Too hungry to battle");
-        return false;
-    }
-    if (s_.sick) {
-        r = Fail("Injured: DEEP CLEAN on WC first");
-        return false;
-    }
-    if (s_.dp < kBattleDp) {
-        r = Fail("No DP left: let it sleep or give a snack");
+    // Battles open at Stage II, like TRAIN (PR #36); the VS screen shows the
+    // same messages (vs::GateMessage).
+    if (const char* why = vs::GateMessage(entry, stage(), s_.hunger, s_.sick != 0, s_.dp); why != nullptr) {
+        r = Fail("%s", why);
         return false;
     }
     return true;
@@ -1333,7 +1325,7 @@ Result Engine::StartCup(int cup) {
     if (cup < 0 || cup >= kCupsAll) {
         return Fail("Unknown cup");
     }
-    if (!CanBattle(r)) {
+    if (!CanBattle(r, vs::Entry::kColosseum)) {
         return r;
     }
     const Stage need = CupMinStage(cup + 1);
@@ -1403,7 +1395,7 @@ Result Engine::StartAdventure(int area) {
     if (!AreaUnlocked(s_.areas_cleared, area)) {
         return Fail("Clear Area %d first", area - 1);
     }
-    if (!CanBattle(r)) {
+    if (!CanBattle(r, vs::Entry::kAdventure)) {
         return r;
     }
     s_.cup_active = s_.cup_round = 0;  // one run at a time

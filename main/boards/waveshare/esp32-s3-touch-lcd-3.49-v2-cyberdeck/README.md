@@ -355,8 +355,9 @@ ES7210 reference channel. The Cyberdeck differences are:
     and Solar-Kitsune (3,000+ steps in a day). At 5/5 a Stage IV+ pet can **MATE**: the
     next generation (GEN + 1) starts as a new egg choice and inherits the
     partner's accent colour.
-  - **VS:** TRAIN, wild encounters, SPAR and the STADIUM (below), the battle
-    record and the Field Guide.
+  - **VS:** four entries: TRAIN, SPAR, ADVENTURE and COLOSSEUM (below), plus
+    the battle record and the Field Guide. All four open at Stage II (Baby II);
+    an Egg / Stage I pet sees `AT STAGE II` on each row and a tap says so.
   - **CARE:** ANYA DAY CARE on / off. Anya feeds, plays, cleans and cures for
     free on every tick, offline too, and turns the lights off at bedtime, so no
     care mistakes happen. LIGHTS ON / OFF is here too.
@@ -374,7 +375,14 @@ ES7210 reference channel. The Cyberdeck differences are:
     a strength heart (max 4 each). Meals add 1 g, snacks 2 g. STAT shows
     effort, strength and weight. From Stage III a training
     may meet a **wild foe** (15 % + 1 % per 200 steps walked today, up to
-    50 %): FIGHT it from the VS screen.
+    50 %): the SPAR row then reads `WILD <name>!` and fights it.
+  - **Shot meter:** before every attack (TRAIN, SPAR, ADVENTURE, COLOSSEUM)
+    a 1-100 meter sweeps across the top of the habitat with its value and a
+    time bar. Tap the habitat to lock it. In a 2v2 tag round lock METER 1
+    (your pet, green `1`) then METER 2 (the CPU ally, cyan `2`). No tap in
+    4 s locks it at 40 (a SINGLE), so a fight never waits forever. SINGLE
+    fires 1 projectile, DOUBLE 2 staggered ones, CRITICAL one big projectile
+    flickering white / hot pink (Stage I-II pets still blow the bubble).
   - **Battle (1v1):** pet on the left, foe on the right, 10 HP pips over each,
     at most 6 rounds. The gauge stop is the shot meter (1-100): SINGLE (1-49)
     fires one shot for 2 HP, DOUBLE (50-84) two separately rolled shots for
@@ -395,19 +403,27 @@ ES7210 reference channel. The Cyberdeck differences are:
     0 DP or injured, battles are refused with what to do. A win gives XP,
     credits (Bits), +1 happiness and a Field Guide entry; every battle costs
     1 hunger. FORFEIT counts as a loss.
-  - **SPAR:** a random foe of about the pet's stage, any time (Stage III+).
-  - **STADIUM:** Rookie Cup (Stage III+, 3 rounds), Champion Cup (IV+, 3),
+  - **SPAR:** a random foe of about the pet's stage, any time (Stage II+).
+  - **COLOSSEUM:** each cup row shows `1v1` / `2v2`, the stage it needs and
+    `[T]` once its trophy is won (Mega Masters, trophy 4, is pink until won:
+    it unlocks Super Ultimate). A cup in progress shows CONTINUE (round
+    progress) and LEAVE. Rookie Cup (Stage II+, 3 rounds), Champion Cup (IV+, 3),
     Ultimate Cup (V+, 4), Mega Masters (VI+, 4). Rounds get harder; a loss
     ends the run. Winning gives a trophy, credits (150 / 300 / 500 / 1000)
     and, the first time, Neon Headphones / the Arcade room / a Gold Crown /
     the Blackwall room + Gold Halo. Trophies are kept as ids (Mega Masters =
     4, needed for Super Ultimate). Two 2v2 **tag cups** (Tag Cup IV+, 3
-    rounds; Tag Masters VI+, 4) are voice-only for now: the pet and a
-    stage-matched CPU partner share a 30 HP pool against two foes, and a
-    match counts as one battle.
-  - **Adventure (voice for now):** Areas 1-7, 3 waves each (the third a
-    boss), harder area by area. Area n opens once Area n - 1 is cleared;
-    clearing Area 7 completes the adventure (`area_7_cleared`).
+    rounds; Tag Masters VI+, 4): the pet and a stage-matched CPU ally (left)
+    face two foes (right); each team has one 30 HP pool bar, and a match
+    counts as one battle. Between rounds a FIGHT / EXIT prompt waits (tap the
+    habitat or FIGHT); winning the last round shows a trophy banner.
+  - **ADVENTURE:** Areas 1-7 with `[OPEN]` / `[LOCK]` / `[CLEAR]` badges,
+    3 waves each (the third a boss), harder area by area. Area n opens once
+    Area n - 1 is cleared; clearing Area 7 shows `ALL 7 AREAS CLEARED`
+    (`area_7_cleared`). Between waves a prompt shows the wave pips (the boss
+    in red), the next foe, DP and the costs: FIGHT (or tap the habitat) or
+    EXIT. Leaving the VS screen or the pet falling asleep keeps the run:
+    CONTINUE picks it up. An area clear shows a flag banner.
   - **Optional battle tables** in `/sdcard/tama_sprites/` (read once at boot
     with `evo_rules.txt`; CSV, `#` comments and blank lines ignored, bad lines
     skipped and logged with the first bad line number):
