@@ -18,6 +18,7 @@ BOARD = ROOT / "main" / "boards" / "waveshare" / "esp32-s3-touch-lcd-3.49-v2-cyb
 
 ENGINE_TEST = textwrap.dedent(
     r"""
+    #include <algorithm>
     #include <cassert>
     #include <cstdio>
     #include <set>
@@ -125,16 +126,46 @@ ENGINE_TEST = textwrap.dedent(
         for (uint32_t m = 0; m < kAdultMinutes + 10; m++) lo.TickMinute();
         assert(lo.stage() == Stage::kAdult && lo.state().evo_wait > 0 && lo.minutes_to_next_stage() > 0);
 
-        // Training: effort hearts, cooldown, and wild encounters from Stage III.
+        // Training (classic v-pet rules, PR #33): Stage II+, healthy, awake; no
+        // cooldown. Each session -2 g (floored), a good one +1 effort +1 strength.
         Engine t;
         t.ChooseEgg(0);
         t.SetDaycare(true);
+        assert(t.state().weight == MinWeight(Stage::kEgg));
         while (t.stage() != Stage::kBaby) t.TickMinute();
         Settle(t);
-        assert(t.Train(3).ok && t.state().effort == 1 && t.state().trainings == 1);
-        assert(!t.Train(3).ok);  // catching its breath
-        t.TickMinute();
-        assert(t.Train(0).ok && t.state().effort == 1 && t.state().trainings_total == 2);
+        assert(!t.Train(3).ok && t.state().trainings == 0);  // Stage I: too little
+        while (t.stage() != Stage::kBaby2) t.TickMinute();
+        Settle(t);
+        const uint8_t w0 = t.state().weight;
+        assert(w0 >= MinWeight(Stage::kBaby2));
+        assert(t.Train(3).ok && t.state().effort == 1 && t.state().strength == 1 && t.state().trainings == 1);
+        assert(t.Train(3).ok && t.state().effort == 2 && t.state().strength == 2);  // back to back
+        assert(t.state().trainings == 2);
+        assert(t.state().weight == std::max<int>(MinWeight(Stage::kBaby2), w0 - 2 * kTrainWeightLoss));
+        for (int i = 0; i < 10; i++) assert(t.Train(3).ok);  // never "catching its breath"
+        assert(t.state().effort == kMaxEffort && t.state().strength == kMaxStrength);
+        assert(t.state().weight == MinWeight(Stage::kBaby2));  // floored at the stage minimum
+        assert(t.Train(0).ok && t.state().effort == kMaxEffort && t.state().trainings_total == 13);
+        {
+            // Hungry pets may train; sick ones may not. Meals / snacks add weight.
+            PetState s = t.state();
+            s.hunger = 0;
+            Engine h;
+            assert(h.Load(&s, sizeof(s)) && h.Train(1).ok);
+            const uint8_t wf = h.state().weight;
+            assert(h.Feed(0).ok && h.state().weight == wf + kMealWeightGain);
+            s.sick = 1;
+            Engine k;
+            assert(k.Load(&s, sizeof(s)) && !k.Train(3).ok && k.state().trainings == s.trainings);
+            // Old saves: weight was a zero reserved byte, strength the 0/1 cooldown.
+            s.sick = 0;
+            s.weight = 0;
+            s.strength = 9;
+            Engine m;
+            assert(m.Load(&s, sizeof(s)) && m.state().weight == MinWeight(Stage::kBaby2));
+            assert(m.state().strength == kMaxStrength);
+        }
         assert(t.state().pending_foe == -1);  // no encounters before Stage III
         Result chk;
         assert(!t.CanBattle(chk) && !t.StartCup(0).ok);

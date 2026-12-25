@@ -40,6 +40,7 @@
 #include "deck_sensors.h"
 #include "pwr_hold.h"
 #include "tca9554_latch.h"
+#include "touch_filter.h"
 #include "esp_lcd_axs15231b.h"
 #include "mcp_server.h"
 #include "online_audio.h"
@@ -488,21 +489,18 @@ private:
         }
         uint8_t cmd[11] = {0xb5, 0xab, 0xa5, 0x5a, 0x0, 0x0, 0x0, 0x0e, 0x0, 0x0, 0x0};
         uint8_t buf[32] = {0};
-        if (i2c_master_transmit_receive(dev, cmd, sizeof(cmd), buf, sizeof(buf), 50) != ESP_OK) {
-            data->state = LV_INDEV_STATE_RELEASED;
-            return;
-        }
-        if (buf[1] > 0 && buf[1] < 5) {
-            int32_t raw_x = ((buf[2] & 0x0f) << 8) | buf[3];  // 0..639 (long axis)
-            int32_t raw_y = ((buf[4] & 0x0f) << 8) | buf[5];  // 0..171 (short axis)
-            raw_x = std::min<int32_t>(raw_x, DISPLAY_HEIGHT - 1);
-            raw_y = std::min<int32_t>(raw_y, DISPLAY_WIDTH - 1);
-            data->point.x = raw_y;                       // native portrait X
-            data->point.y = (DISPLAY_HEIGHT - 1) - raw_x;  // native portrait Y
-            data->state = LV_INDEV_STATE_PRESSED;
-        } else {
-            data->state = LV_INDEV_STATE_RELEASED;
-        }
+        const bool ok = i2c_master_transmit_receive(dev, cmd, sizeof(cmd), buf, sizeof(buf), 50) == ESP_OK;
+        // Ghost points (0, 0 / out of range) and failed reads never become a
+        // press elsewhere (touch_filter.h; one landed on the ANYA tab).
+        static cyberdeck::TouchFilter filter;
+        int raw_x = 0, raw_y = 0;
+        const auto sample = cyberdeck::TouchFilter::Decode(ok, buf, raw_x, raw_y);
+        const auto out = filter.Step(static_cast<uint32_t>(esp_timer_get_time() / 1000), sample, raw_x, raw_y);
+        // Native portrait point (x = rawY, y = 639 - rawX); LVGL's rotation
+        // turns it back into the landscape (rawX, rawY).
+        data->point.x = out.y;
+        data->point.y = (DISPLAY_HEIGHT - 1) - out.x;
+        data->state = out.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     }
 
     void InitializeSensors() {
@@ -926,8 +924,9 @@ private:
     __attribute__((noinline)) void RegisterTamaBattleTools(McpServer& mcp) {
         mcp.AddTool(
             "self.tama.train",
-            "Train the [ TAMA ] pet once (Stage I+, awake, not starving; about one session a minute). "
-            "A good session fills an effort heart (max 4), which makes it stronger in battle and "
+            "Train the [ TAMA ] pet once (Stage II+, awake, not sick; no cooldown). Each session "
+            "burns 2 g of weight; a good one fills an effort and a strength heart (max 4), which make "
+            "it stronger in battle and "
             "steers Stage III-V evolutions. From Stage III a wild foe may show up (more likely after "
             "many steps today); with fight = true (default) it is fought at once. Returns what happened.",
             PropertyList({Property("fight", kPropertyTypeBoolean, true)}),

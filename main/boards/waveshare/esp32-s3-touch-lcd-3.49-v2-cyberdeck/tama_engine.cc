@@ -40,11 +40,12 @@ void Engine::Reset() {
     s_.bg_owned = 1;
     s_.rng = rng;
     InitV4(s_);
+    s_.weight = MinWeight(Stage::kEgg);
 }
 
 void Engine::InitV4(PetState& s) {
     s.trainings = s.trainings_total = 0;
-    s.effort = s.overfeeds = s.disturb = s.disturb_cd = s.train_cd = 0;
+    s.effort = s.overfeeds = s.disturb = s.disturb_cd = s.strength = 0;
     s.cup_active = s.cup_round = 0;
     memset(s.trophies, 0, sizeof(s.trophies));
     s.pending_foe = -1;
@@ -54,7 +55,8 @@ void Engine::InitV4(PetState& s) {
     memset(s.guide_seen, 0, sizeof(s.guide_seen));
     memset(s.guide_beaten, 0, sizeof(s.guide_beaten));
     s.wake_left = 0;
-    s.reserved5 = 0;
+    s.weight = 0;  // Load / Reset raise it to MinWeight
+    s.reserved6 = 0;
 }
 
 namespace {
@@ -148,6 +150,10 @@ bool Engine::Load(const void* blob, uint32_t size) {
     }
     in.lights_off = in.lights_off ? 1 : 0;
     in.effort = std::min<uint8_t>(in.effort, kMaxEffort);
+    // strength reuses the old train_cd byte (0 / 1), weight the old zeroed
+    // reserved5: clamp both into range (no save version change).
+    in.strength = std::min<uint8_t>(in.strength, kMaxStrength);
+    in.weight = std::clamp<uint8_t>(in.weight, MinWeight(StageOf(in.local)), kMaxWeight);
     if (in.cup_active > kCups || in.cup_round >= kMaxCupRounds) {
         in.cup_active = 0;
         in.cup_round = 0;
@@ -358,9 +364,6 @@ void Engine::TickMinute(int minute_of_day) {
     }
     if (s_.play_cd > 0) {
         s_.play_cd--;
-    }
-    if (s_.train_cd > 0) {
-        s_.train_cd--;
     }
     if (s_.disturb_cd > 0) {
         s_.disturb_cd--;
@@ -595,6 +598,7 @@ void Engine::Evolve() {
     s_.overfeeds = s_.disturb = 0;
     s_.stage_battles = s_.stage_wins = 0;
     s_.evo_wait = 0;
+    s_.weight = std::max(s_.weight, MinWeight(stage()));  // a bigger body
     if (st == Stage::kEgg) {
         s_.hunger = 3;
         s_.happy = 3;
@@ -740,7 +744,8 @@ Result Engine::ChooseEgg(int egg) {
     s_.wake_left = 0;
     // A new pet starts a fresh battle record; trophies and the Field Guide stay.
     s_.trainings = s_.trainings_total = 0;
-    s_.effort = s_.overfeeds = s_.disturb = s_.disturb_cd = s_.train_cd = 0;
+    s_.effort = s_.overfeeds = s_.disturb = s_.disturb_cd = s_.strength = 0;
+    s_.weight = MinWeight(Stage::kEgg);
     s_.cup_active = s_.cup_round = 0;
     s_.pending_foe = -1;
     s_.stage_battles = s_.stage_wins = s_.evo_wait = 0;
@@ -769,6 +774,7 @@ Result Engine::Feed(int food) {
         s_.credits -= f.price;
     }
     s_.hunger = Add(s_.hunger, f.hunger, kMaxStat);
+    s_.weight = Add(s_.weight, kMealWeightGain, kMaxWeight);
     bool fav = favorite().meal == food;
     s_.happy = Add(s_.happy, f.happy + (fav ? 1 : 0), kMaxStat);
     s_.hunger_timer = 0;
@@ -801,6 +807,7 @@ Result Engine::Snack(int snack) {
     bool fav = favorite().snack == snack;
     s_.happy = Add(s_.happy, f.happy + (fav ? 1 : 0), kMaxStat);
     s_.happy_timer = 0;
+    s_.weight = Add(s_.weight, kSnackWeightGain, kMaxWeight);
     Result ok = fav ? Ok(true, "<3 Favorite %s! HAP %u/5", f.name, static_cast<unsigned>(s_.happy))
                     : Ok(true, "Yum, %s! HAP %u/5", f.name, static_cast<unsigned>(s_.happy));
     ok.celebrate = fav;
@@ -1146,19 +1153,22 @@ Result Engine::Train(int hits) {
     if (!Awake(r)) {
         return r;
     }
-    if (s_.train_cd > 0) {
-        return Fail("%s is catching its breath", species().name);
+    // Classic v-pet rules: no cooldown, no fatigue, no hunger limit. Only
+    // awake (above), Stage II+ and healthy.
+    if (!AtLeast(stage(), Stage::kBaby2)) {
+        return Fail("%s is too little to train (Stage II+)", species().name);
     }
-    if (s_.hunger == 0) {
-        return Fail("Too hungry to train");
+    if (s_.sick) {
+        return Fail("%s is sick: heal it first", species().name);
     }
     hits = std::clamp(hits, 0, 3);
-    s_.train_cd = kTrainCooldownMinutes;
     if (s_.trainings < UINT16_MAX) s_.trainings++;
     if (s_.trainings_total < UINT16_MAX) s_.trainings_total++;
+    s_.weight = static_cast<uint8_t>(std::max<int>(MinWeight(stage()), s_.weight - kTrainWeightLoss));
     const bool good = hits >= 2;
     if (good) {
         s_.effort = Add(s_.effort, 1, kMaxEffort);
+        s_.strength = Add(s_.strength, 1, kMaxStrength);
     }
     // Wild encounter: 15 % + up to 35 % more from today's steps (1 % per 200).
     if (AtLeast(stage(), Stage::kTeen) && s_.pending_foe < 0) {
@@ -1172,8 +1182,12 @@ Result Engine::Train(int hits) {
             return r;
         }
     }
-    return Ok(good, good ? "Great training! Effort %u/%d" : "Training %u/3 hits. Keep going!",
-              static_cast<unsigned>(good ? s_.effort : hits), kMaxEffort);
+    if (good) {
+        return Ok(true, "Great training! EFF %u/%d STR %u/%d %ug", static_cast<unsigned>(s_.effort), kMaxEffort,
+                  static_cast<unsigned>(s_.strength), kMaxStrength, static_cast<unsigned>(s_.weight));
+    }
+    return Ok(false, "Training %u/3 hits. %ug. Keep going!", static_cast<unsigned>(hits),
+              static_cast<unsigned>(s_.weight));
 }
 
 int Engine::cup_foe() const {
