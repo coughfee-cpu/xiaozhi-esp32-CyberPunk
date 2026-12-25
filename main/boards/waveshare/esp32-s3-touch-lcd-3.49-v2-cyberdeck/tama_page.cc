@@ -77,6 +77,7 @@ enum Action : uint8_t {
     kActCupNext,
     kActCupQuit,
     kActForfeit,
+    kActWake,
 };
 
 void NoScroll(lv_obj_t* obj) {
@@ -237,6 +238,7 @@ void TamaPage::Build(lv_obj_t* page) {
     lv_obj_add_flag(alert_label_, LV_OBJ_FLAG_HIDDEN);
 
     BuildIconBar(page);
+    BuildSleepButton(page);
 
     lv_obj_t* panel = lv_obj_create(page);
     lv_obj_set_pos(panel, kPanelX, 0);
@@ -316,6 +318,39 @@ void TamaPage::BuildFoodIcons() {
     }
 }
 
+// A rendered pixel icon (ui_icons.h) in `rgb`, cached: each (icon, colour)
+// pair is drawn once into PSRAM. nullptr when out of memory / slots.
+lv_image_dsc_t* TamaPage::IconDsc(ui_icons::Icon icon, uint32_t rgb) {
+    for (int i = 0; i < icon_slot_count_; i++) {
+        if (icon_slots_[i].icon == icon && icon_slots_[i].rgb == rgb) {
+            return &icon_slots_[i].dsc;
+        }
+    }
+    constexpr size_t kPx = static_cast<size_t>(kIconPx) * kIconPx;
+    if (icon_px_ == nullptr) {
+        icon_px_ = static_cast<uint32_t*>(heap_caps_calloc(kPx * kIconSlots, 4, MALLOC_CAP_SPIRAM));
+    }
+    if (icon_px_ == nullptr || icon_slot_count_ >= kIconSlots) {
+        return nullptr;
+    }
+    IconSlot& slot = icon_slots_[icon_slot_count_];
+    uint32_t* px = icon_px_ + kPx * icon_slot_count_;
+    icon_slot_count_++;
+    ui_icons::RenderIcon(icon, px, kIconScale, rgb);
+    slot.icon = icon;
+    slot.rgb = rgb;
+    slot.dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    slot.dsc.header.cf = LV_COLOR_FORMAT_ARGB8888;
+    slot.dsc.header.w = kIconPx;
+    slot.dsc.header.h = kIconPx;
+    slot.dsc.header.stride = kIconPx * 4;
+    slot.dsc.data_size = kPx * 4;
+    slot.dsc.data = reinterpret_cast<const uint8_t*>(px);
+    return &slot.dsc;
+}
+
+// Icon bar: one pixel icon per screen (same order as tama::Screen), cyan on
+// the panel colour; the open screen is a filled cyan tile with a dark icon.
 void TamaPage::BuildIconBar(lv_obj_t* page) {
     for (int i = 0; i < static_cast<int>(Screen::kCount); i++) {
         lv_obj_t* btn = lv_button_create(page);
@@ -328,19 +363,102 @@ void TamaPage::BuildIconBar(lv_obj_t* page) {
         lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
         lv_obj_set_style_border_color(btn, lv_color_hex(kCyan), 0);
         lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_border_opa(btn, LV_OPA_60, 0);
         lv_obj_set_style_text_color(btn, lv_color_hex(kCyan), 0);
         lv_obj_set_style_bg_color(btn, lv_color_hex(kCyan), LV_STATE_CHECKED);
+        lv_obj_set_style_border_opa(btn, LV_OPA_COVER, LV_STATE_CHECKED);
         lv_obj_set_style_text_color(btn, lv_color_hex(kBg), LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(kMagenta), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(0x3A1030), LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(btn, lv_color_hex(kMagenta), LV_STATE_PRESSED);
+        lv_obj_set_style_border_opa(btn, LV_OPA_COVER, LV_STATE_PRESSED);
         // 42 x 32 visually, 42 x 44 to the finger.
         lv_obj_set_ext_click_area(btn, 6);
-        lv_obj_t* label = lv_label_create(btn);
-        lv_label_set_text(label, kIconNames[i]);
-        lv_obj_center(label);
+        if (lv_image_dsc_t* dsc = IconDsc(static_cast<ui_icons::Icon>(i), kCyan); dsc != nullptr) {
+            lv_obj_t* img = lv_image_create(btn);
+            lv_image_set_src(img, dsc);
+            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_center(img);
+            icon_imgs_[i] = img;
+        } else {
+            lv_obj_t* label = lv_label_create(btn);  // no PSRAM: the old text
+            lv_label_set_text(label, kIconNames[i]);
+            lv_obj_center(label);
+        }
         lv_obj_set_user_data(btn, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
         lv_obj_add_event_cb(btn, OnIconClicked, LV_EVENT_CLICKED, this);
         icons_[i] = btn;
     }
+}
+
+// Light / WAKE button in the habitat's top-right corner, under the alert badge:
+// bulb (lights on: tap = off), moon (lights off: tap = on), sun on amber while
+// the pet sleeps (tap = WAKE, one sleep disturbance). 34 x 30, 48 x 44 touch.
+void TamaPage::BuildSleepButton(lv_obj_t* page) {
+    sleep_btn_ = lv_button_create(page);
+    lv_obj_set_pos(sleep_btn_, kHabW - 38, 26);
+    lv_obj_set_size(sleep_btn_, 34, 30);
+    lv_obj_set_style_radius(sleep_btn_, 4, 0);
+    lv_obj_set_style_shadow_width(sleep_btn_, 0, 0);
+    lv_obj_set_style_pad_all(sleep_btn_, 0, 0);
+    lv_obj_set_style_bg_color(sleep_btn_, lv_color_hex(kPanel), 0);
+    lv_obj_set_style_bg_opa(sleep_btn_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(sleep_btn_, 1, 0);
+    lv_obj_set_style_border_color(sleep_btn_, lv_color_hex(kYellow), 0);
+    lv_obj_set_style_bg_color(sleep_btn_, lv_color_hex(0x3A1030), LV_STATE_PRESSED);
+    lv_obj_set_ext_click_area(sleep_btn_, 7);
+    sleep_img_ = lv_image_create(sleep_btn_);
+    lv_obj_remove_flag(sleep_img_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_center(sleep_img_);
+    lv_obj_add_event_cb(sleep_btn_, OnSleepClicked, LV_EVENT_CLICKED, this);
+    sleep_mode_ = -1;
+    UpdateSleepButton();
+}
+
+void TamaPage::UpdateSleepButton() {
+    if (sleep_btn_ == nullptr) {
+        return;
+    }
+    int mode = 3;
+    if (!st_.choosing_egg && StageOf(st_.local) != Stage::kEgg && bmode_ == BattleMode::kNone) {
+        mode = st_.sleep != 0 ? 2 : (st_.lights_off ? 1 : 0);
+    }
+    if (mode == sleep_mode_) {
+        return;
+    }
+    sleep_mode_ = mode;
+    if (mode == 3) {
+        lv_obj_add_flag(sleep_btn_, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    static constexpr ui_icons::Icon kIcon[3] = {ui_icons::kBulb, ui_icons::kMoon, ui_icons::kSun};
+    static constexpr uint32_t kInk[3] = {kYellow, kCyan, kBg};
+    static constexpr uint32_t kBorder[3] = {kYellow, kCyan, kAmber};
+    static constexpr uint32_t kFill[3] = {kPanel, kPanel, kAmber};
+    lv_obj_set_style_border_color(sleep_btn_, lv_color_hex(kBorder[mode]), 0);
+    lv_obj_set_style_bg_color(sleep_btn_, lv_color_hex(kFill[mode]), 0);
+    if (lv_image_dsc_t* dsc = IconDsc(kIcon[mode], kInk[mode]); dsc != nullptr && sleep_img_ != nullptr) {
+        lv_image_set_src(sleep_img_, dsc);
+    }
+    lv_obj_remove_flag(sleep_btn_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(sleep_btn_);
+}
+
+void TamaPage::OnSleepClicked(lv_event_t* e) {
+    auto* self = static_cast<TamaPage*>(lv_event_get_user_data(e));
+    if (self == nullptr) {
+        return;
+    }
+    const int mode = self->sleep_mode_;
+    if (mode < 0 || mode > 2) {
+        return;
+    }
+    TamaGame::GetInstance().Do([mode](Engine& eng) -> Result {
+        if (mode == 2) {
+            return eng.WakeUp();
+        }
+        return eng.SetLights(mode == 0);
+    });
+    // The button and panel refresh on the next Tick() from the new state.
 }
 
 void TamaPage::OnIconClicked(lv_event_t* e) {
@@ -361,10 +479,16 @@ void TamaPage::ShowScreen(Screen screen) {
         if (icons_[i] == nullptr) {
             continue;
         }
-        if (i == static_cast<int>(screen)) {
+        const bool on = i == static_cast<int>(screen);
+        if (on) {
             lv_obj_add_state(icons_[i], LV_STATE_CHECKED);
         } else {
             lv_obj_remove_state(icons_[i], LV_STATE_CHECKED);
+        }
+        if (icon_imgs_[i] != nullptr) {
+            if (lv_image_dsc_t* dsc = IconDsc(static_cast<ui_icons::Icon>(i), on ? kBg : kCyan); dsc != nullptr) {
+                lv_image_set_src(icon_imgs_[i], dsc);
+            }
         }
     }
     if (panel_list_ != nullptr) {
@@ -554,6 +678,9 @@ void TamaPage::BuildStatus() {
     snprintf(buf, sizeof(buf), "GEN %u   AGE %lud %luh", static_cast<unsigned>(st_.gen),
              static_cast<unsigned long>(st_.age_min / 1440), static_cast<unsigned long>(st_.age_min / 60 % 24));
     AddText(buf, kText);
+    if (st_.sleep != 0) {
+        AddButton("WAKE UP\t+1 disturb", kAmber, kActWake, 0);
+    }
     AddBar("HUN", st_.hunger, kMaxStat, st_.hunger <= kAlertLow ? kRed : kGreen);
     AddBar("HAP", st_.happy, kMaxStat, st_.happy <= kAlertLow ? kRed : kMagenta);
     snprintf(buf, sizeof(buf), "POOP %u   CM %u%s", static_cast<unsigned>(st_.poop),
@@ -589,6 +716,10 @@ void TamaPage::BuildStatus() {
 // LIGHTS ON / OFF row (WC + CARE screens).
 void TamaPage::AddLightsButton() {
     const bool night = st_.sleep == static_cast<uint8_t>(Sleep::kNight);
+    if (st_.sleep != 0 && !st_.choosing_egg) {
+        // WAKE: rouses it (counts as a sleep disturbance for evolution).
+        AddButton("WAKE UP\t+1 disturb", kAmber, kActWake, 0);
+    }
     if (st_.lights_off) {
         AddButton("LIGHTS\tOFF", kDim, kActLights, 0);
     } else {
@@ -920,6 +1051,7 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
             case kActDaycare: return eng.SetDaycare(arg == 1);
             case kActEgg: return eng.ChooseEgg(arg);
             case kActLights: return eng.SetLights(arg == 0);
+            case kActWake: return eng.WakeUp();
             case kActCupQuit: return eng.QuitCup();
             default: return Result{};
         }
@@ -1297,6 +1429,7 @@ void TamaPage::Tick() {
     ticks_++;
     auto& game = TamaGame::GetInstance();
     st_ = game.Snapshot();
+    UpdateSleepButton();
 
     if (uint32_t seq = game.event_seq(); seq != seen_event_) {
         seen_event_ = seq;

@@ -36,6 +36,7 @@ constexpr uint16_t kBabyNapAfterMinutes = 60;   // a baby naps after 1 h awake .
 constexpr uint16_t kBabyNapMinutes = 30;        // ... for 30 min, then evolves
 constexpr uint8_t kTrainCooldownMinutes = 1;
 constexpr uint8_t kDisturbCooldownMinutes = 10;  // waking a sleeper counts at most every 10 min
+constexpr uint16_t kWokenMinutes = 30;  // WAKE: minutes up before it falls asleep again (night)
 constexpr int kGuideBytes = (kSpeciesTotal + 7) / 8;
 
 // The v1 / v2 save layout, parameterised on the inventory sizes so older blobs
@@ -131,7 +132,8 @@ struct PetState : PetStateV3 {
     uint32_t xp;
     uint8_t guide_seen[kGuideBytes];    // Field Guide: species met in battle (bit per index)
     uint8_t guide_beaten[kGuideBytes];  // species beaten
-    uint32_t reserved4;
+    uint16_t wake_left;  // minutes a woken sleeper stays up before dozing off again
+    uint16_t reserved5;  // (was uint32_t reserved4: same size, so v4 blobs load as is)
 };
 static_assert(std::is_trivially_copyable_v<PetState>, "PetState is saved as a raw blob");
 static_assert(sizeof(PetStateV3) > sizeof(PetStateV2) && sizeof(PetState) > sizeof(PetStateV3),
@@ -222,6 +224,10 @@ public:
     Result Mate(int npc);
     Result SetDaycare(bool on);
     Result SetLights(bool off);
+    // WAKE: rouses a sleeping pet (night or nap). Always one sleep disturbance
+    // (evo_rules.txt `disturb`). At night the lights come on and it stays up
+    // kWokenMinutes, then falls asleep again; a cut-short nap counts as napped.
+    Result WakeUp();
     // TRAIN: `hits` 0..3 from the training mini-game (>= 2 fills an effort
     // heart). Stage III+ may meet a wild foe (Result::foe, kept in pending_foe);
     // the chance grows with today's steps.

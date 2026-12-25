@@ -67,6 +67,9 @@ public:
     // Automatic events (battery, boredom, dizzy, listening): restart the
     // auto-timeout of an awake screen. Never wakes a locked one.
     void NudgeScreen();
+    // Settings changed outside the UI (microSD restore): re-apply the
+    // brightness and refresh the SET tab on the next UI check. Any task.
+    void ReapplySettings() { reapply_settings_.store(true); }
     // Set and persist the user brightness (10..100 %) from [ SET ] or MCP, apply it
     // unless the screen is asleep, and refresh the slider.
     void SetUserBrightness(int percent);
@@ -150,6 +153,7 @@ private:
     lv_obj_t* anya_status_label_ = nullptr;
     lv_obj_t* affection_bar_ = nullptr;
     lv_obj_t* affection_label_ = nullptr;
+    std::atomic<bool> reapply_settings_{false};
     lv_obj_t* mood_label_ = nullptr;      // status badge (no bar)
     lv_obj_t* chat_scroll_ = nullptr;     // subtitle box: wraps, auto-scrolls
     char reaction_text_[48] = {};

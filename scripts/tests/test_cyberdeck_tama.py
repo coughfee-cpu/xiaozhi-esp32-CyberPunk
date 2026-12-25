@@ -1059,6 +1059,119 @@ class TamaEvoRulesTest(unittest.TestCase):
             out = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
             self.assertIn("tama evo rules ok", out.stdout)
 
+WAKE_TEST = textwrap.dedent(
+    r"""
+    #include <cassert>
+    #include <cstdio>
+    #include <cstring>
+    #include "tama_engine.h"
+
+    using namespace tama;
+
+    Engine Teen() {
+        Engine t;
+        t.ChooseEgg(0);
+        t.SetDaycare(true);
+        while (t.stage() != Stage::kTeen) t.TickMinute();
+        t.SetDaycare(false);
+        Result drop;
+        while (t.TakeEvent(drop)) {}
+        return t;
+    }
+
+    int main() {
+        const int bed = 21 * 60;  // a teen sleeps 21:00-07:30
+        {
+            Engine t = Teen();
+            assert(!t.WakeUp().ok);  // awake already: no disturbance
+            assert(t.state().disturb == 0);
+            t.TickMinute(bed);
+            assert(t.SetLights(true).ok && t.resting());
+            const uint8_t d0 = t.state().disturb;
+            Result r = t.WakeUp();
+            assert(r.ok && r.hop && !t.asleep() && !t.state().lights_off);
+            assert(t.state().disturb == d0 + 1);                 // evo_rules.txt `disturb`
+            assert(t.stage_stats().disturb == d0 + 1);
+            assert(t.state().wake_left == kWokenMinutes);
+            // Awake now: feeding works again at night.
+            assert(t.Feed(0).ok || t.state().hunger == kMaxStat);
+            // Stays up kWokenMinutes, then dozes off again (lights on -> bedtime).
+            for (int m = 1; m <= kWokenMinutes; m++) {
+                t.TickMinute(bed + m);
+                assert(!t.asleep());
+            }
+            t.TickMinute(bed + kWokenMinutes + 1);
+            assert(t.sleep() == Sleep::kNight && t.bedtime());
+            // A second WAKE counts again, even inside the 10 min poke cooldown.
+            assert(t.WakeUp().ok && t.state().disturb == d0 + 2);
+            // Morning ends the woken window.
+            for (int m = bed + kWokenMinutes + 2; m < 1440 + 7 * 60 + 31; m++) t.TickMinute(m % 1440);
+            assert(!t.asleep() && t.state().wake_left == 0);
+        }
+        {
+            // A baby's nap: WAKE ends it and counts as napped (it can still evolve).
+            Engine b;
+            b.ChooseEgg(1);
+            while (b.stage() == Stage::kEgg) b.TickMinute();
+            int guard = 0;
+            while (b.sleep() != Sleep::kNap && guard++ < 200) {
+                b.TickMinute();
+                if (b.state().hunger < 3) b.Feed(0);
+                if (b.state().happy < 3) b.Play();
+            }
+            assert(b.sleep() == Sleep::kNap);
+            const uint8_t d0 = b.state().disturb;
+            assert(b.WakeUp().ok && !b.asleep() && b.state().napped && b.state().disturb == d0 + 1);
+            assert(b.state().wake_left == 0);
+        }
+        {
+            // No pet yet / an egg: nothing to wake.
+            Engine e;
+            assert(!e.WakeUp().ok);
+            e.ChooseEgg(0);
+            assert(!e.WakeUp().ok);
+        }
+        {
+            // wake_left survives a save / load and resets with a new pet.
+            Engine t = Teen();
+            t.TickMinute(bed);
+            t.WakeUp();
+            PetState saved = t.state();
+            Engine l;
+            assert(l.Load(&saved, sizeof(saved)) && l.state().wake_left == kWokenMinutes);
+            static_assert(sizeof(PetState) % 4 == 0, "layout");
+        }
+        printf("tama wake ok\n");
+        return 0;
+    }
+    """
+)
+
+
+class TamaWakeTest(unittest.TestCase):
+    def test_wake(self):
+        compiler = shlex.split(os.environ.get("CXX", "c++"))
+        if not compiler or shutil.which(compiler[0]) is None:
+            raise unittest.SkipTest("requires a host C++17 compiler")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "w.cc"
+            src.write_text(WAKE_TEST)
+            exe = Path(tmp) / "w"
+            subprocess.run(
+                compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_engine.cc"),
+                            str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"), "-o", str(exe)],
+                check=True,
+            )
+            out = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+            self.assertIn("tama wake ok", out.stdout)
+
+    def test_voice_and_page_wire_wake(self):
+        board = (BOARD / "cyberdeck_board.cc").read_text(encoding="utf-8")
+        self.assertIn('"lights_on", "wake"}', board)
+        game = (BOARD / "tama_game.cc").read_text(encoding="utf-8")
+        self.assertIn('action == "wake"', game)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -63,6 +63,15 @@ public:
 
     void FlushNow();
 
+    // The cyberdeck_cfg namespace didn't exist at Load() (first boot, or a
+    // full-chip flash wiped NVS): SaveMirror may restore from /sdcard/save/.
+    bool nvs_was_empty() const { return nvs_was_empty_; }
+    int32_t affection();
+    // MicroSD mirror restore: applies every valid field (-1 = keep) and writes
+    // NVS at once (the caller re-applies brightness / volume to the hardware).
+    void ApplyMirror(int brightness, int volume, int timeout_s, int dnd, int lock_voice, int mp3_repeat,
+                     int mp3_viz, int affection);
+
     static constexpr int kSaveDebounceMs = 500;
 
 private:
@@ -88,6 +97,7 @@ private:
     CyberdeckConfig cfg_;
     int32_t affection_ = 50;
     uint32_t dirty_ = 0;
+    bool nvs_was_empty_ = false;
     esp_timer_handle_t save_timer_ = nullptr;
 };
 

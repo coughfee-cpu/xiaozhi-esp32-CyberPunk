@@ -10,7 +10,7 @@
 
 // [ MP3 ] tab (640 x 150 viewport):
 //   cover 96x96 | title / artist / album / seek bar | visualizer 200x100
-//   PREV  PLAY  NEXT  RPT                                   VIZ RADIO SD CARD
+//   PREV  PLAY  NEXT  RPT                         VIZ [radio icon] [SD card icon]
 // RADIO opens a list of the built-in stations (OnlineAudio); SD CARD leaves
 // online mode for the microSD playlist. Radio DJ Host Mode is voice-only
 // (self.audio.start_dj_session): there is no DJ button. Streams show their
@@ -73,7 +73,15 @@ private:
     bool shown_held_ = false;
     bool shown_buffering_ = false;
     bool shown_streaming_ = false;
-    int shown_sd_ = -1;
+    int shown_src_ = -1;  // source buttons: 0 SD active, 1 RADIO active
+    // RADIO / SD CARD pixel icons (ui_icons.h), ARGB8888 24 x 24 in PSRAM:
+    // [radio normal, radio active, sd normal, sd active].
+    uint32_t* src_icon_px_ = nullptr;
+    lv_image_dsc_t src_icon_dsc_[4] = {};
+    lv_obj_t* radio_img_ = nullptr;
+    lv_obj_t* sd_img_ = nullptr;
+    void BuildSourceIcons();
+    void UpdateSourceButtons(bool streaming);
     uint32_t shown_second_ = UINT32_MAX;
     bool seeking_ = false;
 };

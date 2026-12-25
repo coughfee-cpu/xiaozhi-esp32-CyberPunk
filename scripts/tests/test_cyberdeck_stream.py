@@ -233,11 +233,14 @@ class CyberdeckStreamUtilTest(unittest.TestCase):
 
     def test_mp3_tab_buttons(self):
         # PR #26: the DJ button is gone (DJ mode is voice-only) and SD CARD
-        # leaves online mode for the microSD playlist.
+        # leaves online mode for the microSD playlist. PR #31: RADIO and SD CARD
+        # are pixel-icon buttons with an active-source highlight.
         page = (BOARD / "mp3_page.cc").read_text(encoding="utf-8")
         self.assertNotIn("kBtnDj", page)
         self.assertNotIn('"DJ"', page)
-        self.assertIn('"SD CARD"', page)
+        self.assertIn("ui_icons::kSdCard", page)
+        self.assertIn("ui_icons::kRadio", page)
+        self.assertIn("UpdateSourceButtons", page)
         self.assertIn("ExitToSd()", page)
         online = (BOARD / "online_audio.cc").read_text(encoding="utf-8")
         self.assertNotIn("StartDjFromUi", online)
