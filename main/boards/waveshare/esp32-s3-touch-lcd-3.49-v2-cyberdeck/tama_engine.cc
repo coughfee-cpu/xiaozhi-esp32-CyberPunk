@@ -111,6 +111,30 @@ void Engine::InitV7(PetState& s) {
     memset(s.reserved10, 0, sizeof(s.reserved10));
 }
 
+// PR #42: head wearables / accessories became house furniture with no save
+// change. The accessory slots keep their bits and ids (piece k = acc_owned bit
+// k, placed = kWearables + k); each owned legacy wearable (ids 0..29, a
+// wear_owned bit) becomes the everyday piece of its kind, a worn one is
+// placed, then wear_owned is cleared, so loading again changes nothing.
+void Engine::MigrateFurniture(PetState& s) {
+    for (int w = 0; w < kWearables; w++) {
+        if ((s.wear_owned >> w) & 1u) {
+            s.acc_owned = static_cast<uint16_t>(s.acc_owned | (1u << LegacyWearFurniture(w)));
+        }
+    }
+    if (s.wear_equipped >= 0 && s.wear_equipped < kWearables) {
+        const int piece = LegacyWearFurniture(s.wear_equipped);
+        s.acc_owned = static_cast<uint16_t>(s.acc_owned | (1u << piece));  // it was worn, so owned
+        s.wear_equipped = FurnToStored(piece);
+    }
+    s.wear_owned = 0;
+    s.acc_owned &= static_cast<uint16_t>((1u << kFurniture) - 1);
+    const int placed = FurnFromStored(s.wear_equipped);
+    if (placed < 0 || !((s.acc_owned >> placed) & 1u)) {
+        s.wear_equipped = -1;
+    }
+}
+
 void Engine::InitV8(PetState& s) {
     s.earn_explore = 0;
     s.outing = static_cast<uint8_t>(outing::State::kNone);
@@ -245,11 +269,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
     in.happy = std::min<uint8_t>(in.happy, kMaxStat);
     in.poop = std::min<uint8_t>(in.poop, kMaxPoop);
     in.bg_owned |= 1;
-    in.acc_owned &= static_cast<uint16_t>((1u << kAccessories) - 1);
-    if (in.wear_equipped >= kAccItems || in.wear_equipped < -1 ||
-        (in.wear_equipped >= kWearables && !((in.acc_owned >> (in.wear_equipped - kWearables)) & 1u))) {
-        in.wear_equipped = -1;
-    }
+    MigrateFurniture(in);
     if (in.bg_equipped >= kRooms || !((in.bg_owned >> in.bg_equipped) & 1u)) {
         in.bg_equipped = 0;
     }
@@ -1194,24 +1214,23 @@ Result Engine::ClaimOuting() {
     return OutingItem(place);
 }
 
-// An item from the current catalogues (PR #41): an accessory not owned yet
-// (everyday ones, plus today's festival one), else a supplement, a meal (not
-// the free ration) or a snack. Never an owned permanent item; the menu has no
-// pork, gelatin or alcohol (host-grepped).
+// An item from the current catalogues (PR #41): a furniture piece not owned
+// yet (PR #42: everyday ones, plus today's festival one), else a supplement,
+// a meal (not the free ration) or a snack. Never an owned permanent item; the
+// menu has no pork, gelatin or alcohol (host-grepped).
 Result Engine::OutingItem(const char* place) {
-    int acc[kAccessories];
-    int n_acc = 0;
+    int furn[kFurniture];
+    int n_furn = 0;
     const int fest = static_cast<int>(season::FestivalOn(today_));
-    for (int k = 0; k < kAccessories; k++) {
-        const int item = kWearables + k;
-        if (owns_wear(item)) continue;
-        if (kAccTable[k].festival != 0 && kAccTable[k].festival != fest) continue;
-        acc[n_acc++] = item;
+    for (int k = 0; k < kFurniture; k++) {
+        if (owns_furniture(k)) continue;
+        if (kFurnTable[k].festival != 0 && kFurnTable[k].festival != fest) continue;
+        furn[n_furn++] = k;
     }
-    if (n_acc > 0 && Rand(6) == 0) {
-        const int item = acc[Rand(static_cast<uint32_t>(n_acc))];
-        s_.acc_owned = static_cast<uint16_t>(s_.acc_owned | (1u << (item - kWearables)));
-        return Ok(true, "%s: found a %s! (HOME > ACC)", place, kAccTable[item - kWearables].name);
+    if (n_furn > 0 && Rand(6) == 0) {
+        const int piece = furn[Rand(static_cast<uint32_t>(n_furn))];
+        s_.acc_owned = static_cast<uint16_t>(s_.acc_owned | (1u << piece));
+        return Ok(true, "%s: found a %s! (HOME > FURN)", place, FurnName(piece));
     }
     const uint32_t r = Rand(100);
     if (r < 20) {
@@ -1348,27 +1367,21 @@ Result Engine::UseSupp(int supp) {
     return Ok(true, "Used %s: %s", si.name, si.hint);
 }
 
-Result Engine::BuyWear(int index) {
-    if (index < 0 || index >= kAccItems) {
-        return Fail("Unknown wearable");
+Result Engine::BuyFurniture(int piece) {
+    if (!IsFurniturePiece(piece)) {
+        return Fail("Unknown furniture");
     }
-    if (owns_wear(index)) {
-        return EquipWear(index);
+    if (owns_furniture(piece)) {
+        return PlaceFurniture(piece);
     }
-    const uint16_t price = AccItemPrice(index);
+    const uint16_t price = FurnPrice(piece);
     if (s_.credits < price) {
         return Fail("Need %u CR", static_cast<unsigned>(price));
     }
     s_.credits -= price;
-    if (IsAccessory(index)) {
-        s_.acc_owned = static_cast<uint16_t>(s_.acc_owned | (1u << (index - kWearables)));
-    } else {
-        s_.wear_owned |= 1u << index;
-    }
-    s_.wear_equipped = static_cast<int8_t>(index);
-    char name[32];
-    shop::AccItemName(index, name, sizeof(name));
-    return Ok(true, "Bought + equipped %s", name);
+    s_.acc_owned = static_cast<uint16_t>(s_.acc_owned | (1u << piece));
+    s_.wear_equipped = FurnToStored(piece);
+    return Ok(true, "Bought + placed %s", FurnName(piece));
 }
 
 Result Engine::BuyBackground(int index) {
@@ -1389,22 +1402,20 @@ Result Engine::BuyBackground(int index) {
     return Ok(false, "Moved into %s", RoomName(index));
 }
 
-Result Engine::EquipWear(int index) {
-    if (index < 0) {
+Result Engine::PlaceFurniture(int piece) {
+    if (piece < 0) {
         s_.wear_equipped = -1;
-        return Ok(false, "Took it off");
+        return Ok(false, "Room cleared");
     }
-    if (index >= kAccItems || !owns_wear(index)) {
-        return Fail("Not in your bag");
+    if (!owns_furniture(piece)) {
+        return Fail("You don't own that piece");
     }
-    char name[32];
-    shop::AccItemName(index, name, sizeof(name));
-    if (s_.wear_equipped == index) {
+    if (placed_furniture() == piece) {
         s_.wear_equipped = -1;
-        return Ok(false, "Took off %s", name);
+        return Ok(false, "Put away %s", FurnName(piece));
     }
-    s_.wear_equipped = static_cast<int8_t>(index);
-    return Ok(true, "Wearing %s", name);
+    s_.wear_equipped = FurnToStored(piece);
+    return Ok(true, "Placed %s", FurnName(piece));
 }
 
 Result Engine::EquipBackground(int index) {
@@ -1437,13 +1448,21 @@ Result Engine::Mate(int npc) {
     if (!can_mate(npc)) {
         return Fail("Needs an adult and 5/5 hearts");
     }
+    if (s_.sick) {
+        return Fail("%s is unwell: cure it first (DEEP CLEAN / Balm)", species().name);
+    }
+    if (outing() == outing::State::kAway) {
+        return Fail("%s is out exploring: back home first", species().name);
+    }
+    if (outing() == outing::State::kBack) {
+        return Fail("CLAIM the EXPLORE find first");
+    }
     const char* partner = kNpcTable[npc].name;
     s_.accent = kNpcTable[npc].accent;
     s_.has_accent = 1;
     s_.hearts[npc] = 0;
     s_.gen = static_cast<uint8_t>(std::min(255, s_.gen + 1));
-    s_.choosing_egg = 1;
-    s_.wear_equipped = -1;
+    s_.choosing_egg = 1;  // the placed furniture stays (PR #42)
     return Ok(true, "%s + %s: GEN %u egg! Pick it", species().name, partner,
               static_cast<unsigned>(s_.gen));
 }
@@ -1934,9 +1953,9 @@ Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
         const CupInfo& c = kCupTable[cup];
         s_.trophies[cup] = Add(s_.trophies[cup], 1, 255);
         prize = c.credits;
-        for (int w : {static_cast<int>(c.wear), static_cast<int>(c.wear2)}) {
-            if (w >= 0 && w < kWearables && !owns_wear(w)) {
-                s_.wear_owned |= 1u << w;
+        for (int f : {static_cast<int>(c.furn), static_cast<int>(c.furn2)}) {
+            if (IsFurniturePiece(f) && !owns_furniture(f)) {
+                s_.acc_owned = static_cast<uint16_t>(s_.acc_owned | (1u << f));
                 unlock = true;
             }
         }

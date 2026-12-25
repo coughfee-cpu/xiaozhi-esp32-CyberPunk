@@ -135,7 +135,7 @@ ENGINE_TEST = textwrap.dedent(
         assert(!e.RecordBattle((cup.foe + 1) % kSpeciesTotal, true, BattleKind::kCup).ok);  // not this cup's foe
         e.QuitCup();
         WinCup(e, kCupMegaMasters);
-        assert(e.state().cup_active == 0 && e.state().trophies[kCupMegaMasters] == 1 && e.owns_bg(9) && e.owns_wear(8));
+        assert(e.state().cup_active == 0 && e.state().trophies[kCupMegaMasters] == 1 && e.owns_bg(9) && e.owns_furniture(11));
         assert(e.has_trophy(kTrophyMegaMasters) && (e.state().trophy_bits & (1u << 3)));
         Refresh(e);
         e.TickMinute();
@@ -275,7 +275,7 @@ ENGINE_TEST = textwrap.dedent(
         Refresh(t);
         assert(!t.StartCup(1).ok);  // Champion Cup needs Stage IV
         WinCup(t, 0);
-        assert(t.state().trophies[0] == 1 && t.owns_wear(21));
+        assert(t.state().trophies[0] == 1 && t.owns_furniture(6));
 
         // Overfeeding and waking a sleeper are counted (they steer branches).
         Engine o;
@@ -469,9 +469,9 @@ ENGINE_TEST = textwrap.dedent(
         // Shop + save blob round trip.
         Engine s;
         s.ChooseEgg(0);
-        assert(s.BuyWear(0).ok && s.state().wear_equipped == 0 && !s.BuyBackground(9).ok);
+        assert(s.BuyFurniture(7).ok && s.placed_furniture() == 7 && !s.BuyBackground(9).ok);
         Engine l;
-        assert(l.Load(&s.state(), sizeof(PetState)) && l.state().wear_owned == 1u);
+        assert(l.Load(&s.state(), sizeof(PetState)) && l.owns_furniture(7) && l.state().wear_owned == 0u);
         PetState bad = s.state();
         bad.version++;
         assert(!l.Load(&bad, sizeof(bad)));
@@ -493,7 +493,10 @@ ENGINE_TEST = textwrap.dedent(
         assert(m.Load(&v1, sizeof(v1)));
         assert(m.state().version == kSaveVersion && m.state().local == 3 && m.state().gen == 4);
         assert(m.state().credits == 777 && m.state().food_inv[2] == 5 && m.state().snack_inv[1] == 6);
-        assert(m.state().food_inv[9] == 0 && m.state().wear_owned == 0x15 && m.state().wear_equipped == 2);
+        // PR #42: legacy wearables 0, 2 (kind 0) and 4 (kind 1) become everyday
+        // furniture 6 and 7; the worn one (2) is placed.
+        assert(m.state().food_inv[9] == 0 && m.state().wear_owned == 0 && m.owns_furniture(6) && m.owns_furniture(7));
+        assert(m.placed_furniture() == 6 && m.state().wear_equipped == kWearables + 6);
         assert(m.state().hearts[11] == 3 && m.state().last_epoch == 123456789);
         assert(!m.state().lights_off && m.state().sleep == 0);
 
@@ -552,7 +555,7 @@ ENGINE_TEST = textwrap.dedent(
         Result pet2 = fe.Pet(true);
         assert(pet2.ok && fe.state().happy == (h1 < kMaxStat ? h1 + 1 : kMaxStat));
 
-        // Every sprite, wearable and room renders with opaque pixels.
+        // Every sprite, furniture piece and room renders with opaque pixels.
         for (int egg = 0; egg < kEggTypes; egg++)
             for (int local = 0; local < kLocalSpecies; local++)
                 for (int f = 0; f < 2; f++) {
@@ -560,8 +563,14 @@ ENGINE_TEST = textwrap.dedent(
                     int solid = 0;
                     for (uint16_t p : sprite) solid += p != art::kKey;
                     assert(solid > 60);
-                    art::DrawWear(sprite, (egg * 13 + local + f) % kWearables, art::PetAnchor(egg, local));
                 }
+        for (int k = 0; k < kFurniture; k++) {
+            static uint16_t furn[art::kFurnW * art::kFurnH], glow[art::kFurnW * art::kFurnH];
+            art::DrawFurniture(furn, glow, k);
+            int solid = 0;
+            for (uint16_t p : furn) solid += p != art::kKey;
+            assert(solid > 80 && art::FurnitureGlowOk(furn, glow));
+        }
         for (int b = 0; b < kBackgrounds; b++) art::DrawBackground(room, art::kHabitatW, art::kHabitatH, b);
         static uint16_t food[art::kFoodSize * art::kFoodSize];
         for (int i = 0; i < kFoodIcons; i++) {
@@ -630,7 +639,7 @@ class TamaAssetsScriptTest(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / "tools" / "tama_assets.py"), "--out", tmp], check=True,
                            capture_output=True)
             root = Path(tmp) / "tama"
-            expect = {"pet": (140, 64, 32), "wear": (30, 32, 32), "bg": (10, 400, 116), "food": (20, 20, 20)}
+            expect = {"pet": (140, 64, 32), "bg": (10, 400, 116), "food": (20, 20, 20)}
             for folder, (count, w, h) in expect.items():
                 files = sorted((root / folder).glob("*.bin"))
                 self.assertEqual(len(files), count, folder)
@@ -641,7 +650,7 @@ class TamaAssetsScriptTest(unittest.TestCase):
                     self.assertEqual(len(data), 8 + w * h * 2)
             self.assertTrue((root / "pet" / "pet_1_12.bin").exists())
             self.assertTrue((root / "pet" / "pet_6_19.bin").exists())
-            self.assertTrue((root / "wear" / "wear_30.bin").exists())
+            self.assertFalse((root / "wear").exists())  # PR #42: no head wearables any more
             self.assertTrue((root / "bg" / "bg_10.bin").exists())
             self.assertTrue((root / "food" / "meal_10.bin").exists())
             self.assertTrue((root / "food" / "snack_10.bin").exists())
@@ -712,14 +721,10 @@ VOICE_TEST = textwrap.dedent(
         assert(MatchEgg("Tide Circuit-Egg") == 3 && MatchEgg("solar") == 5 && MatchEgg("plasma_ember") == 2);
         assert(MatchCup("mega masters") == 3 && MatchCup("Rookie Cup") == 0 && MatchCup("2") == 1);
         assert(MatchCup("ultimate") == 2 && MatchCup("pizza") == -1);
-        int k, c;
-        assert(MatchWear("neon visor", k, c) && k == 0 && c == 0);
-        assert(MatchWear("Gold Crown", k, c) && k == 6 && c == 2);
-        assert(MatchWear("chrome cyber ears", k, c) && k == 1 && c == 1);
-        assert(MatchWear("headphones", k, c) && k == 7 && c == -1);
-        assert(MatchWear("the holo badge", k, c) && k == 5 && c == -1);
-        assert(MatchWear("7", k, c) && k == 2 && c == 0);
-        assert(!MatchWear("sword", k, c));
+        assert(MatchFurniture("retro tv") == 9 && MatchFurniture("Mini Arcade") == 6);
+        assert(MatchFurniture("fireplace") == 0 && MatchFurniture("the floor lamp") == 10);
+        assert(MatchFurniture("bookshelf") == 11 && MatchFurniture("3") == 2 && MatchFurniture("13") == -1);
+        assert(MatchFurniture("sword") == -1);
         std::puts("tama voice ok");
         return 0;
     }

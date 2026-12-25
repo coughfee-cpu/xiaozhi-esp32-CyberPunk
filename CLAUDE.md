@@ -132,7 +132,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 15. **TAMA pet architecture** (`tama_*`):
     - `tama_engine.*` + `tama_data.h` + `tama_art.*` + `tama_battle.*` + `tama_evo_rules.*` +
       `tama_tables.*` + `tama_vs_flow.*` + `tama_voice.*` (voice
-      name matching for meals, snacks, wearables, rooms, places, NPCs, eggs, cups) are pure C++
+      name matching for meals, snacks, furniture, rooms, places, NPCs, eggs, cups) are pure C++
       (no ESP-IDF / LVGL) and are host-tested by `scripts/tests/test_cyberdeck_tama.py`. Keep
       them that way.
     - Voice control (PR #24): `self.tama.care` (`action` + optional `item`: a meal / snack /
@@ -174,7 +174,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       also parses the food icon op table `kFoodArt` in `tama_art.cc` (one op per
       line), and its chibi `draw_pet` is a line-by-line port of `DrawPet`: change
       both together. A unit test checks the SD output is pixel-identical.
-    - Backgrounds (10 rooms) must stay unchanged; wearables keep `kWearAnchor`.
+    - Backgrounds (10 rooms) must stay unchanged. No head wearables / accessories since PR #42
+      (rule 32): the old ids are mapped to house furniture on load.
     - Save v2 (`kSaveVersion 2`): 10 meals + 10 snacks. `PetStateT<foods, snacks>`
       describes the frozen v1 / v2 layouts; `Engine::Load` migrates v1 (copy fields, never
       memcpy across the 8-byte `last_epoch`, whose padding differs).
@@ -193,7 +194,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Save v6 (`kSaveVersion 6`, PR #37): the v5 struct is frozen as `PetStateV5`; `struct
       PetState : PetStateV5` adds `bg_auto`, `acc_owned`, `meal_inv2[8]`, `snack_inv2[6]`,
       `supp_inv[6]` (rule 27). Copy, then `InitV6()` (AUTO on only if the room was the
-      default one). `Load` clamps an unowned accessory / room back to none / room 0.
+      default one). `Load` clamps an unowned furniture piece / room back to none / room 0 (rule 32).
     - Save v7 (`kSaveVersion 7`, PR #38): the v6 struct is frozen as `PetStateV6`; `struct
       PetState : PetStateV6` adds `earn_day`, `earn_today[earn::kSources]`, `earn_total`,
       `step_ms_paid`, `reserved10[3]` (rule 28). Copy, then `InitV7()` (counters 0,
@@ -204,7 +205,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       array never grows), `outing`, `outing_dest`, `outing_steps`, `outing_min`,
       `reserved11` (rule 31). `explore_cd` is reused as the trip's minutes left. Copy, then
       `InitV8()` (no trip; an old cooldown is dropped). NVS and the SD `tama.sav` both go
-      through `Load`; a test loads a v7-sized blob both ways with zero field loss.
+      through `Load`; a test loads a v7-sized blob both ways with zero field loss. PR #42 keeps
+      v8: the accessory / wearable fields now hold furniture (rule 32).
     - **WAKE** (PR #31): `Engine::WakeUp()` always adds 1 to the stage's `disturb` (the
       evo_rules counter; no cooldown for an explicit WAKE), sets awake; at night lights on +
       `wake_left = kWokenMinutes` 30 (then it falls asleep again); a cut nap sets `napped`.
@@ -247,7 +249,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       - The volume slider updates its label at once, previews at most 15 Hz and applies the
         ES8311 write on the main loop (`QueueVolume` → `BoxAudioCodec::ApplyOutputVolume`, no
         NVS); release commits via `SetOutputVolume`.
-      - `TamaCache` loads all optional `/sdcard/tama/` art (pets, wearables, rooms, food)
+      - `TamaCache` loads all optional `/sdcard/tama/` art (pets, rooms, food; no `wear/` since PR #42)
         into PSRAM in a background task after the SD mount; `TamaPage` only `memcpy`s from it
         (procedural art until it is ready, then it swaps). `TamaPage::Build()` runs before
         the SD card is mounted, so it must never read the card itself.
@@ -495,7 +497,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `minutes_to_next_stage`, `evolution_gate`. Cups (`kCupTable`): Rookie II+ (III+ before
       PR #36) 3 rounds,
       Champion IV+ 3, Ultimate V+ 4, Mega Masters VI+ 4; rewards 150 / 300 / 500 / 1000 CR
-      + wear 21 / room 7 / wear 20 / room 9 + wear 8.
+      + furniture Mini Arcade / room 7 / Retro TV / room 9 + Bookshelf (PR #42; were wearables).
     - **Page:** 9th icon `VS` (icons 44 px). Training / battles are render-side state in
       `TamaPage` (gauge, projectiles, flashes, dodges, damage digits, HP pips drawn into the
       habitat frame); the result goes through `TamaGame::Do(RecordBattle / Train)`. While one
@@ -553,7 +555,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       vpet sheets face left). `TamaCache::sprite_faces_left(slot, species)`; `PetFrame` /
       `FoeFrame` set `pet_art_left_` / `foe_art_left_` (built-in art = right / front). Blits
       use `MirrorFor(want_left, art_left)`: habitat `face_left_` (the food side), battle pet
-      right, foe left. Sleep frames and wearables are unchanged. The converter's `--face`
+      right, foe left. Sleep frames are unchanged. The converter's `--face`
       default is now `left` and it writes `facing.txt` = `right` into every folder.
     - **TAMA sounds:** `TamaPage::SetSfx(std::function<void(Sfx)>)` (`kPet`, `kButton`,
       `kAlert` on the `!` rising edge, `kHit`, `kWin`, `kLose`) replaced the tap-only chirp.
@@ -724,11 +726,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       today's shelf. Menu: 18 meals, 16 snacks (8 + 6 new), 6 supplements (`UseSupp`:
       Vitamin, Stamina +2 DP, Electrolyte, Strength, Protein, Balm cures), no pork /
       gelatin / alcohol (a host test greps; Matcha-Gel is now Matcha-Agar).
-    - **Accessories:** wear ids 30-38 (`kAccTable`, `IsAccessory`, `acc_owned` bits): Santa
+    - **Accessories (replaced by furniture in PR #42, rule 32):** wear ids 30-38 (`acc_owned` bits): Santa
       Hat, Party Hat, Red Lantern Pin, Songkok, Witch Hat, Marigold Garland (seasonal), and
       Sunglasses, Mini Crown, Bow. `art::DrawAccessory` at the head anchor: species anchor for
       built-in art, `art::HeadAnchorOf` (top rows of the frame) for SD frames, so they bob
-      and mirror with the sprite. The 30 legacy wearables keep `kWearAnchor`.
+      and mirror with the sprite. All head-overlay code is gone since PR #42.
     - **Status:** `get_status` adds `accessory`, `room` (shown), `room_mode` auto / manual,
       `seasonal_theme`; `shop_equip list` returns the five shelves + owned ids.
 
@@ -817,16 +819,16 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       favourite) and EATs / USEs it (`kActFeed` / `kActSnack` / `kActUseSupp`, disabled
       asleep). Empty SNACK / SUPP: a hint to the SHOP. Engine effects unchanged (meal +1 g,
       snack +2 g, supplements, full / sick refusals -> refuse shake). `Engine::stock()`.
-    - **HOME** (`Screen::kCare`, house icon): tabs BG / ACC / ANYA CARE
-      (`shop::HomeTab`, `kShopBg` / `kShopAcc` / `kCare`). `shop::HomeItems`: BG = AUTO
+    - **HOME** (`Screen::kCare`, house icon): tabs BG / FURN (PR #42, was ACC) / ANYA CARE
+      (`shop::HomeTab`, `kShopBg` / `kShopFurn` / `kCare`). `shop::HomeItems`: BG = AUTO
       (`kHomeAuto` -2, SEASON dot on festival days) + owned rooms (SET, AUTO = TURN ON);
-      ACC = NONE (`kHomeNone` -1) + owned wearables / accessories (EQUIP / TAKE OFF).
+      FURN = NONE (`kHomeNone` -1) + owned furniture (PLACE / REMOVE; rule 32).
       Yellow border = in use, white = selected. ANYA CARE = the old day-care panel
       (DAY CARE toggle, lights), unchanged. The page starts on the ANYA CARE tab.
     - **SHOP** (ITEM screen): for sale only. No OWNED view (`item_shop_`, `kActItemMode`,
       `BuildOwned`, `kSlotOwned` are gone), the wallet is in the title. `shop::ShelfFor`
-      never lists an owned room / ACC item, the featured festival item included, so a buy
-      frees its slot (still <= 5 a day); an all-owned BG / ACC tab says so. Consumables
+      never lists an owned room / FURN piece, the featured festival item included, so a buy
+      frees its slot (still <= 5 a day); an all-owned BG / FURN tab says so. Consumables
       always restock (5 a day). Tabs (`kActShopCat` / `kActFeedTab` / `kActHomeTab`) and
       selections only set `panel_dirty_` (rule 24); `shop_sel_` resets on a screen change.
       `GridView` / `GridCat()` pick the grid's category from the screen.
@@ -847,8 +849,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       anim)`: hurt on a hit, attack while its own shot flies (each DOUBLE shot, the
       CRITICAL), happy for the winning side / hurt for the defeated one, angry for the
       beat, else idle_0 / idle_1 (shot meter, standby, prompts, the other side's volley).
-      No habitat angry hold for a waiting `WILD` foe. Facing (`MirrorFor`) and accessory
-      anchors unchanged; all transitions are page-timer driven.
+      No habitat angry hold for a waiting `WILD` foe. Facing (`MirrorFor`)
+      unchanged; all transitions are page-timer driven.
 
 31. **EXPLORE outings (PR #41).** Original content only (host-grepped), save v8 (rule 3).
     - **Gate:** Stage II+ (`kBaby2`, like TRAIN / SPAR / ADVENTURE / COLOSSEUM); Egg /
@@ -869,8 +871,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       find, daily cap 80 (`kExploreDailyCapValue`); a capped find becomes an item. Messages
       end with `+N CR`; `get_status.earnings` lists `explore`.
     - **Items:** PR #37 catalogue: meals 1..17 (never the free ration), all 16 snacks, the
-      6 supplements (land in FEED), or an unowned accessory (1/6: everyday ones, or today's
-      festival one; owned never drops again; lands in HOME > ACC).
+      6 supplements (land in FEED), or an unowned furniture piece (PR #42; 1/6: everyday ones, or
+      today's festival one; owned never drops again; lands in HOME > FURN).
     - **UI:** 5 icon place tiles (`ui_icons::kPlace*`, 44 x 34, 44 px columns, select then
       GO, rebuilt via `panel_dirty_`), GO names the place (`-1 HUN`, stays tappable when
       blocked so the refusal shows). Away: a card with the place icon, `MM:SS left` (+ a
@@ -881,6 +883,52 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - **Voice / status:** `self.tama.care action=explore` (item = place, `status`, `claim`,
       `cancel`) and `action=explore_cancel`; `get_status.outing` (state, place,
       minutes_left, steps, progress_percent, explore coins today / cap).
+
+32. **House furniture replaces head accessories; LOVE fixes (PR #42).** Original content only
+    (host-grepped, halal), **save v8 unchanged** (same size, NVS and SD `tama.sav`).
+    - **No head overlays in any state:** `DrawWear`, `DrawAccessory`, `UnderlayHead`,
+      `HeadAnchorOf`, `kWearAnchor`, the wearable tables, `TamaCache` wear loading and
+      `tools/tama_assets.py`'s `wear/` output are gone (a test greps every board source).
+    - **Catalogue** (`tama_data.h`, `FurnKind`, `kFurnTable`, `kFurniture` 12): 6 seasonal
+      pieces in festival order (Mini Fireplace Christmas, Party Balloon Stand New Year, Lantern
+      Stand Lunar New Year, Pelita Lamp Stand Hari Raya, Pumpkin Lamp Halloween, Diya Lamp
+      Rack Deepavali; `FestivalFurniture(f)` = f - 1) + 6 everyday (Mini Arcade, Potted Plant,
+      Beanbag Cushion, Retro TV, Floor Lamp, Bookshelf).
+    - **Storage:** piece k = `acc_owned` bit k; placed = `wear_equipped` = `kWearables` (30)
+      + k, -1 = none (`FurnToStored` / `FurnFromStored`). `Engine::MigrateFurniture` (every
+      `Load`, idempotent): owned legacy wearable w -> piece `LegacyWearFurniture(w)` = 6 +
+      (w / 3) % 6 (everyday), a worn one is placed; PR #37 accessory k -> piece k (same
+      festival order); `wear_owned` = 0; bits >= 12 dropped; an unowned / invalid placed piece
+      -> none. Cup unlocks: Rookie Mini Arcade, Ultimate Retro TV, Mega Masters Bookshelf.
+    - **Render stack:** room -> festival overlay -> `DrawFurnitureLayer()` (32 x 26 drawn 2x at
+      `art::kFurnX` 118, feet on `kFloorY`: clear of the bed 24-104, the tree 220-280, the
+      light button / map pin column and the wallet) -> poop -> pet -> effects. Lights off:
+      `NightTint` then `RelightFurniture()` repaints the piece's glow pixels (flames, bulbs,
+      screens; `art::DrawFurniture`'s `glow` buffer) only where the frame still shows the
+      tinted furniture pixel, so the pet / poop in front stay on top. `RenderBattle` never
+      draws furniture (no bleed onto VS); sub-screens are LVGL panels.
+    - **SHOP > FURN** (`shop::Category::kFurn`, tab icon `ui_icons::kShopFurn`, an armchair):
+      for sale only, <= 5 unowned pieces a day, today's festival piece featured first with the
+      SEASON dot, "All furniture is yours" when nothing is left. Tile prices use
+      `TileMoney()` (no "CR " prefix without the yen glyph, so 3-digit prices fit 44 px).
+      `BuyFurniture` buys + places; an owned piece toggles for free.
+    - **HOME > FURN** (`shop::HomeTab::kFurn`): NONE + owned pieces, yellow border = placed,
+      white = selected, PLACE / REMOVE (`kActPlaceFurn`). HOME still opens on ANYA CARE.
+    - **EXPLORE** item finds award unowned furniture only (everyday, or today's festival
+      piece), "(HOME > FURN)".
+    - **Status / voice / logs:** `get_status` `furniture` + `furniture_id` (`accessory` kept,
+      same name), `inventory.furniture` (`wearables` ""), `shop_equip list` `furniture_today` /
+      `owned_furniture`; `shop_equip` category `furn` / `furniture` / `decor` (old `wear` /
+      `acc` / `accessory` still accepted), `tama_voice::MatchFurniture`; the `Clock:` serial
+      line adds `furniture <name> (<id>)`.
+    - **LOVE:** `Mate` refuses while asleep, sick / injured, away exploring or back with an
+      unclaimed find (message + the refuse shake), keeps the placed furniture, zeroes only the
+      partner's hearts, sets `choosing_egg`: `RebuildPanel` shows the egg picker on every
+      screen but SHOP right away. RELATIONS rows: 22 px `FastRow`, full name (`LONG_CLIP`,
+      never "...") + 5 pixel heart pips (`LoveHeart`, RGB565), hidden characters in yellow,
+      unmet rows `???  <place / 22-04h lift / 3,000 steps/day>` (not clickable). A tap selects
+      (`kActLoveSel`, `panel_dirty_`, rule 24); the bottom bar names the friend: `MATE
+      <name>` (enabled adult + 5/5, else `n/5` + a hint) and is scrolled into view.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -1039,6 +1087,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   hearts, capped `kExplore` coins, current meals / snacks / supplements / unowned
   accessories or a wild foe for SPAR, save v8; shot-meter DOUBLE is one roll for 2 HP
   (§0.2 rules 30-31). On-device check pending.
+- **House furniture + LOVE fixes (PR #42):** head accessories / wearables replaced by 12
+  placeable furniture pieces (6 seasonal, 6 everyday) behind the pet with night glow, SHOP /
+  HOME FURN tabs, EXPLORE furniture finds, old ids mapped in save v8; MATE guards (sick,
+  outing), egg picker right after mating, RELATIONS rows with full names and heart pips
+  (§0.2 rule 32). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -1065,8 +1118,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - pets don't die; neglect only adds care mistakes (worse adults) and sickness
   - festival dates are tables for 2026-2030 (Lunar New Year has a rough fallback after
     that; Hari Raya / Deepavali need a table update) and use the local date only
-  - accessories on SD frames are anchored to the frame's top rows: unusual shapes (ears,
-    antennae) may put a hat slightly high
+  - furniture has one fixed spot (left of centre); the pet walks in front of it, and only one
+    piece can be placed at a time
   - the "night" for Glitch-Phantom, steps and the sleep schedule need a valid clock (RTC or
     network time); without one the pet never goes to bed (babies still nap)
   - a catch-up uses the current time zone offset for the whole replayed span
@@ -1075,8 +1128,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     minutes of sim time, so a stopped clock (no RTC) still ends a trip after 20 ticks
   - coin payouts and caps are tuned on paper / host tests only; with no clock the daily
     caps follow the pet's age in days
-  - shop tiles show no names (the action button and voice do); wearable thumbnails sit on a
-    generic ghost head, not the pet's own shape
+  - shop tiles show no names (the action button and voice do)
   - the 2v2 ally and second foe use built-in / `/sdcard/tama/` art (no SD pose frames or
     shot icons for them)
   - only the pet's and the current foe's SD pose sets are in PSRAM at a time; the Field Guide

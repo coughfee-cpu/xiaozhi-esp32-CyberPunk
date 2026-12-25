@@ -425,7 +425,7 @@ class TamaPr39WiringTest(unittest.TestCase):
         for key in ('"date"', '"time_synced"', '"active_season"', '"room_mode"'):
             self.assertIn(key, self.game)
         self.assertIn("void TamaGame::LogSeasonLocked(int32_t today) const", self.game)
-        self.assertIn('"Clock: date %s (%s), festival %s, room %s (%s)"', self.game)
+        self.assertIn('"Clock: date %s (%s), festival %s, room %s (%s), furniture %s (%d)"', self.game)
         self.assertIn("if (local_day != logged_day_)", self.game)
         # Lights out: the festival lights glow after the night tint.
         sleeper = self.page[self.page.find("void TamaPage::RenderSleeper"):self.page.find("void TamaPage::Tick()")]

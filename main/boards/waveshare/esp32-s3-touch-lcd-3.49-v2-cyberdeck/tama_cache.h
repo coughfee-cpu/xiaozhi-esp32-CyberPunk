@@ -29,7 +29,6 @@ public:
 
     // 32 x 32 frame (0 / 1) of species `local` of egg `egg`.
     const uint16_t* pet(int egg, int local, int frame) const;
-    const uint16_t* wear(int index) const;        // 32 x 32
     const uint16_t* background(int index) const;  // kHabitatW x kHabitatH
     const uint16_t* food(int icon) const;         // kFoodSize x kFoodSize
 
@@ -79,7 +78,6 @@ private:
     std::atomic<bool> ready_{false};
     bool started_ = false;
     uint16_t* pets_[kPets][2] = {};
-    uint16_t* wear_[tama::kWearables] = {};
     uint16_t* bg_[tama::kBackgrounds] = {};
     uint16_t* food_[tama::kFoodIcons] = {};
     uint16_t* shots_[tama::kShots] = {};  // fx/shot_NN.bin

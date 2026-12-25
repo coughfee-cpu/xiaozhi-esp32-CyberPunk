@@ -661,76 +661,168 @@ void DrawPet(uint16_t* out, int egg, int local, int frame, bool sick, bool has_a
     c.Outline();
 }
 
-// ============================================================== wearables
+// ============================================================== furniture (PR #42)
 
-void DrawWear(uint16_t* out, int index, Anchor a) {
-    Canvas c{out, kSprite, kSprite};
+void DrawFurniture(uint16_t* out, uint16_t* glow, int piece) {
+    Canvas c{out, kFurnW, kFurnH};
+    Canvas g{glow, kFurnW, kFurnH};
     c.Clear(kKey);
-    if (index < 0 || index >= kWearables) {
+    g.Clear(kKey);
+    if (!IsFurniturePiece(piece)) {
         return;
     }
-    uint32_t col = WearColorOf(index);
-    uint16_t k = Rgb(col), kd = Rgb(Scale(col, 60)), kl = Rgb(Scale(col, 150));
-    int top = a.hy - a.hr;
-    switch (WearKindOf(index)) {
-        case WearKind::kVisor:
-            c.Rect(a.hx - a.hr, a.hy - 2, a.hx + a.hr, a.hy, k);
-            c.Rect(a.hx - a.hr + 1, a.hy - 2, a.hx - a.hr + 3, a.hy - 2, kWhite);
-            break;
-        case WearKind::kCyberEars:
-            c.Tri(a.hx - a.hr + 1, top - 6, 2, top + 1, kd);
-            c.Tri(a.hx + a.hr - 1, top - 6, 2, top + 1, kd);
-            c.Tri(a.hx - a.hr + 1, top - 4, 1, top, k);
-            c.Tri(a.hx + a.hr - 1, top - 4, 1, top, k);
-            break;
-        case WearKind::kHalo:
-            c.Ring(static_cast<float>(a.hx), static_cast<float>(top - 4), static_cast<float>(a.hr), 1.6f, k);
-            c.Ring(static_cast<float>(a.hx), static_cast<float>(top - 4), static_cast<float>(a.hr - 1), 1.0f, kl);
-            break;
-        case WearKind::kScarf:
-            c.Rect(a.hx - a.hr + 1, a.hy + a.hr - 1, a.hx + a.hr - 1, a.hy + a.hr + 1, k);
-            c.Rect(a.hx - a.hr + 1, a.hy + a.hr + 2, a.hx - a.hr + 3, a.hy + a.hr + 6, kd);
-            break;
-        case WearKind::kWings:
-            c.Tri(a.hx - a.hr - 3, a.hy + 1, 3, a.hy + 7, k);
-            c.Tri(a.hx + a.hr + 3, a.hy + 1, 3, a.hy + 7, k);
-            c.Px(a.hx - a.hr - 3, a.hy + 4, kl);
-            c.Px(a.hx + a.hr + 3, a.hy + 4, kl);
-            break;
-        case WearKind::kHoloBadge: {
-            int bx = a.hx - 3, by = std::min(28, a.hy + a.hr + 4);
-            c.Tri(bx, by - 2, 2, by, k);
-            c.Rect(bx - 1, by + 1, bx + 1, by + 1, kd);
-            c.Px(bx, by - 1, kWhite);
-            break;
-        }
-        case WearKind::kCrown:
-            c.Rect(a.hx - 4, top - 2, a.hx + 4, top, k);
-            for (int x : {a.hx - 4, a.hx, a.hx + 4}) {
-                c.Tri(x, top - 5, 1, top - 2, k);
+    // A glowing pixel is drawn into both buffers: the page re-lights it after
+    // the night tint where nothing covers it.
+    auto lit = [&](int x0, int y0, int x1, int y1, uint32_t col) {
+        c.Rect(x0, y0, x1, y1, Rgb(col));
+        g.Rect(x0, y0, x1, y1, Rgb(col));
+    };
+    constexpr int B = kFurnH - 1;  // base row (on the floor)
+    const uint16_t gold = Rgb(0xFFD23F), wood = Rgb(0x7A4A22), wood_d = Rgb(0x4A2A12), metal = Rgb(0x5A6680);
+    switch (static_cast<FurnKind>(piece)) {
+        case FurnKind::kFireplace:  // brick hearth, mantel, fire
+            c.Rect(4, 8, 27, B, Rgb(0x9A3A2A));
+            for (int y = 10; y < B; y += 3) {
+                for (int x = 4 + ((y / 3) & 1) * 3; x < 27; x += 6) c.Px(x, y, Rgb(0x6A2418));
             }
-            c.Px(a.hx, top - 1, Rgb(0xFF2E97));
+            c.Rect(2, 5, 29, 7, wood);
+            c.Rect(2, 7, 29, 7, wood_d);
+            c.Rect(9, 13, 22, B, Rgb(0x1A0A08));
+            lit(11, 19, 20, B - 1, 0xFF6A1C);
+            lit(13, 16, 18, 20, 0xFFB000);
+            lit(15, 14, 16, 17, 0xFFF0A0);
+            c.Rect(8, 2, 10, 4, Rgb(0xE8283C));  // stocking-red gift and a candle
+            lit(22, 1, 22, 3, 0xFFF0A0);
+            c.Rect(21, 3, 23, 4, Rgb(0xF4F8FF));
             break;
-        case WearKind::kHeadphones:
-            for (int x = a.hx - a.hr; x <= a.hx + a.hr; x++) {
-                int dx = x - a.hx;
-                c.Px(x, top - 1 + dx * dx / (a.hr + 3) - a.hr / 3, kd);
+        case FurnKind::kBalloonStand:  // pole + three balloons, a star
+            c.Rect(14, 14, 15, B, metal);
+            c.Rect(9, B - 1, 20, B, metal);
+            c.Ellipse(9.5f, 6.0f, 4.5f, 5.0f, 0xFF2E97);
+            c.Ellipse(20.5f, 6.0f, 4.5f, 5.0f, 0x00F0FF);
+            c.Ellipse(15.0f, 10.0f, 4.5f, 5.0f, 0xFFD23F);
+            c.Line(9, 11, 14, 15, Rgb(0xC0C8E0));
+            c.Line(20, 11, 15, 15, Rgb(0xC0C8E0));
+            lit(26, 1, 26, 3, 0xFFFFFF);
+            lit(25, 2, 27, 2, 0xFFFFFF);
+            break;
+        case FurnKind::kLanternStand:  // wooden frame with two red lanterns
+            c.Rect(4, 3, 5, B, wood);
+            c.Rect(26, 3, 27, B, wood);
+            c.Rect(2, 2, 29, 3, wood_d);
+            for (int lx : {10, 21}) {
+                c.Px(lx, 4, gold);
+                c.Ellipse(static_cast<float>(lx) + 0.5f, 10.0f, 4.0f, 4.5f, 0xE8283C, false);
+                lit(lx - 1, 8, lx + 1, 12, 0xFFB050);
+                c.Rect(lx - 2, 5, lx + 2, 5, gold);
+                c.Rect(lx - 2, 15, lx + 2, 15, gold);
+                c.Line(lx, 16, lx, 18, gold);
             }
-            c.Rect(a.hx - a.hr - 2, a.hy - 2, a.hx - a.hr, a.hy + 2, k);
-            c.Rect(a.hx + a.hr, a.hy - 2, a.hx + a.hr + 2, a.hy + 2, k);
             break;
-        case WearKind::kMask:
-            c.Rect(a.hx - a.hr + 1, a.hy + 1, a.hx + a.hr - 1, a.hy + a.hr - 1, kd);
-            c.Rect(a.hx - 2, a.hy + 2, a.hx + 2, a.hy + 2, k);
+        case FurnKind::kPelitaStand:  // bamboo stand with oil lamps
+            c.Rect(3, 12, 28, 13, Rgb(0x6A8A3A));
+            for (int x : {5, 15, 26}) c.Rect(x, 12, x + 1, B, Rgb(0x5A7A2A));
+            for (int i = 0; i < 4; i++) {
+                const int x = 6 + i * 6;
+                c.Rect(x, 9, x + 2, 11, Rgb(0x8A6A3A));
+                lit(x + 1, 5, x + 1, 8, 0xFFB000);
+                lit(x + 1, 4, x + 1, 4, 0xFFF0A0);
+            }
             break;
-        case WearKind::kAntenna:
-            c.Line(a.hx - 3, top, a.hx - 5, top - 6, kd);
-            c.Line(a.hx + 3, top, a.hx + 5, top - 6, kd);
-            c.Rect(a.hx - 6, top - 8, a.hx - 5, top - 7, k);
-            c.Rect(a.hx + 5, top - 8, a.hx + 6, top - 7, k);
+        case FurnKind::kPumpkinLamp:  // carved pumpkin glowing from inside
+            c.Ellipse(16.0f, 17.5f, 12.0f, 8.0f, 0xFF8A1C);
+            c.Rect(15, 7, 17, 10, Rgb(0x3A6A2A));
+            for (int x : {9, 16, 23}) c.Line(x, 11, x, B - 1, Rgb(0xC0600C));
+            lit(10, 14, 12, 16, 0xFFE060);  // eyes
+            lit(20, 14, 22, 16, 0xFFE060);
+            lit(11, 20, 21, 21, 0xFFE060);  // grin
+            c.Px(13, 20, Rgb(0xC0600C));
+            c.Px(18, 21, Rgb(0xC0600C));
+            break;
+        case FurnKind::kDiyaRack:  // three-step rack of clay diyas
+            for (int step = 0; step < 3; step++) {
+                const int y = 8 + step * 6, x0 = 10 - step * 4, x1 = 21 + step * 4;
+                c.Rect(x0, y + 2, x1, y + 3, wood);
+                for (int x = x0 + 1; x + 2 <= x1; x += 5) {
+                    c.Rect(x, y, x + 2, y + 1, Rgb(0xB0602A));
+                    lit(x + 1, y - 2, x + 1, y - 1, 0xFFB000);
+                }
+            }
+            c.Rect(2, B - 1, 29, B, wood_d);
+            break;
+        case FurnKind::kArcade:  // upright cabinet with a glowing screen
+            c.Rect(8, 1, 23, B, Rgb(0x2A1A4A));
+            c.Rect(8, 1, 23, 4, Rgb(0xFF2E97));
+            lit(10, 2, 21, 3, 0xFFB0E0);  // marquee
+            c.Rect(10, 6, 21, 14, Rgb(0x0A0A18));
+            lit(11, 7, 20, 13, 0x00C8FF);
+            c.Rect(13, 9, 14, 10, Rgb(0xFFD23F));
+            c.Rect(17, 11, 18, 12, Rgb(0xFF2E97));
+            c.Rect(7, 16, 24, 18, Rgb(0x3A2A5A));
+            c.Rect(11, 15, 11, 16, Rgb(0xE8283C));
+            c.Px(18, 17, Rgb(0x39FF88));
+            c.Px(20, 17, Rgb(0xFFD23F));
+            break;
+        case FurnKind::kPlant:  // leafy plant in a pot
+            c.Rect(10, 17, 21, B, Rgb(0xB0602A));
+            c.Rect(9, 16, 22, 17, Rgb(0xC87A3A));
+            c.Ellipse(16.0f, 9.0f, 6.0f, 6.0f, 0x2A9A48);
+            c.Ellipse(10.0f, 11.0f, 4.0f, 4.0f, 0x1E7A3A);
+            c.Ellipse(22.0f, 11.0f, 4.0f, 4.0f, 0x1E7A3A);
+            c.Ellipse(16.0f, 4.0f, 3.0f, 3.5f, 0x39C060);
+            break;
+        case FurnKind::kBeanbag:  // squashy cushion
+            c.Ellipse(16.0f, 18.5f, 13.0f, 7.0f, 0xC040FF);
+            c.Ellipse(16.0f, 13.0f, 9.0f, 5.0f, 0xD060FF);
+            c.Line(9, 16, 22, 16, Rgb(0x8A20C0));
+            break;
+        case FurnKind::kRetroTv:  // CRT on a low table
+            c.Rect(5, 4, 26, 18, Rgb(0x8A6A3A));
+            c.Rect(7, 6, 21, 16, Rgb(0x101018));
+            lit(8, 7, 20, 15, 0x5AD0E0);
+            for (int y = 8; y <= 14; y += 2) lit(8, y, 20, y, 0x9AF0FF);
+            c.Px(24, 8, gold);
+            c.Px(24, 11, gold);
+            c.Line(12, 3, 9, 0, metal);
+            c.Line(19, 3, 22, 0, metal);
+            c.Rect(3, 19, 28, 20, wood);
+            c.Rect(5, 21, 6, B, wood_d);
+            c.Rect(25, 21, 26, B, wood_d);
+            break;
+        case FurnKind::kFloorLamp:  // tall lamp with a warm shade
+            c.Rect(15, 8, 16, B, metal);
+            c.Rect(10, B - 1, 21, B, metal);
+            c.Tri(15, 0, 7, 7, Rgb(0xE0C890));
+            lit(10, 7, 21, 8, 0xFFF0C0);
+            lit(13, 3, 18, 6, 0xFFE8A0);
+            break;
+        case FurnKind::kBookshelf:  // shelf with coloured spines
+            c.Rect(5, 1, 26, B, wood);
+            c.Rect(7, 3, 24, B - 1, wood_d);
+            for (int shelf = 0; shelf < 3; shelf++) {
+                const int y1 = 9 + shelf * 8;
+                c.Rect(7, y1, 24, y1, wood);
+                static constexpr uint32_t kSpine[] = {0xE8283C, 0x00A0E0, 0x39C060, 0xFFD23F, 0xC040FF, 0xFF8A1C};
+                for (int i = 0, x = 8; x < 24; i++) {
+                    const int bw = 1 + ((i + shelf) % 2);
+                    c.Rect(x, y1 - 5 + ((i + shelf) % 3 == 0 ? 1 : 0), x + bw - 1, y1 - 1, Rgb(kSpine[(i + shelf * 2) % 6]));
+                    x += bw + 1;
+                }
+            }
             break;
     }
     c.Outline();
+    // A lit pixel drawn over later (a wick, a face, screen text) is not glow.
+    for (int i = 0; i < kFurnW * kFurnH; i++) {
+        if (glow[i] != out[i]) glow[i] = kKey;
+    }
+}
+
+bool FurnitureGlowOk(const uint16_t* out, const uint16_t* glow) {
+    for (int i = 0; i < kFurnW * kFurnH; i++) {
+        if (glow[i] != kKey && glow[i] != out[i]) return false;
+    }
+    return true;
 }
 
 // ============================================================== food icons
@@ -1596,109 +1688,6 @@ void FestivalOverlay(uint16_t* frame, int w, int h, int festival, uint32_t tick)
         default:
             break;
     }
-}
-
-void UnderlayHead(uint16_t* out, Anchor a) {
-    constexpr uint16_t kHead = Rgb(0x222C4A), kEdge = Rgb(0x3A4670), kEyes = Rgb(0x8A9AC0);
-    for (int y = 0; y < kSprite; y++) {
-        for (int x = 0; x < kSprite; x++) {
-            uint16_t& p = out[y * kSprite + x];
-            if (p != kKey) continue;
-            const int dx = x - a.hx, dy = y - a.hy;
-            const int d2 = dx * dx + dy * dy, r2 = a.hr * a.hr;
-            if (d2 <= r2) {
-                p = d2 > (a.hr - 1) * (a.hr - 1) ? kEdge : kHead;
-                if (dy == 0 && (dx == -3 || dx == 2)) p = kEyes;
-            }
-        }
-    }
-}
-
-void DrawAccessory(uint16_t* out, int acc_kind, Anchor a) {
-    Canvas c{out, kSprite, kSprite};
-    c.Clear(kKey);
-    const int top = a.hy - a.hr;
-    const uint32_t col = acc_kind >= 0 && acc_kind < kAccessories ? kAccTable[acc_kind].color : 0xFFFFFF;
-    const uint16_t k = Rgb(col), kd = Rgb(Scale(col, 65)), white = Rgb(0xF4F8FF), gold = Rgb(0xFFD23F);
-    switch (static_cast<AccKind>(acc_kind)) {
-        case AccKind::kSantaHat:
-            c.Tri(a.hx, top - 7, a.hr - 1, top, k);
-            c.Line(a.hx, top - 7, a.hx + 4, top - 9, k);  // floppy tip
-            c.Rect(a.hx + 4, top - 11, a.hx + 6, top - 9, white);  // pompom
-            c.Rect(a.hx - a.hr, top, a.hx + a.hr, top + 1, white);  // brim
-            break;
-        case AccKind::kPartyHat:
-            c.Tri(a.hx, top - 9, 4, top, k);
-            c.Line(a.hx - 2, top - 3, a.hx + 2, top - 5, gold);
-            c.Line(a.hx - 3, top - 1, a.hx + 3, top - 3, gold);
-            c.Rect(a.hx - 1, top - 11, a.hx + 1, top - 10, gold);
-            break;
-        case AccKind::kLanternPin: {
-            const int x = a.hx + a.hr - 1, y = top + 2;
-            c.Rect(x - 1, y - 3, x + 1, y - 3, gold);
-            c.Rect(x - 2, y - 2, x + 2, y + 2, k);
-            c.Rect(x - 1, y - 2, x - 1, y + 2, kd);
-            c.Rect(x - 1, y + 3, x + 1, y + 3, gold);
-            c.Px(x, y + 4, gold);
-            break;
-        }
-        case AccKind::kSongkok:
-            c.Rect(a.hx - a.hr + 1, top - 4, a.hx + a.hr - 1, top, k);
-            c.Rect(a.hx - a.hr + 1, top - 4, a.hx + a.hr - 1, top - 4, Rgb(0x3A3A50));
-            c.Rect(a.hx - a.hr + 1, top - 1, a.hx + a.hr - 1, top - 1, gold);
-            break;
-        case AccKind::kWitchHat:
-            c.Rect(a.hx - a.hr - 3, top - 1, a.hx + a.hr + 3, top, k);
-            c.Tri(a.hx + 1, top - 12, a.hr - 2, top - 1, k);
-            c.Line(a.hx + 1, top - 12, a.hx + 4, top - 13, k);
-            c.Rect(a.hx - a.hr + 3, top - 3, a.hx + a.hr - 1, top - 2, gold);
-            break;
-        case AccKind::kMarigold:
-            for (int i = -a.hr; i <= a.hr; i += 2) {
-                const int y = a.hy + a.hr - 1 + (a.hr * a.hr - i * i) / (3 * a.hr + 1);
-                c.Rect(a.hx + i, y, a.hx + i + 1, y + 1, (i / 2) % 2 ? gold : k);
-            }
-            break;
-        case AccKind::kSunglasses:
-            c.Rect(a.hx - a.hr + 1, a.hy - 2, a.hx - 1, a.hy, k);
-            c.Rect(a.hx + 1, a.hy - 2, a.hx + a.hr - 1, a.hy, k);
-            c.Rect(a.hx - 1, a.hy - 2, a.hx + 1, a.hy - 2, k);
-            c.Px(a.hx - a.hr + 2, a.hy - 2, white);
-            c.Px(a.hx + 2, a.hy - 2, white);
-            break;
-        case AccKind::kMiniCrown:
-            c.Rect(a.hx - 3, top - 2, a.hx + 3, top, k);
-            for (int x : {a.hx - 3, a.hx, a.hx + 3}) c.Rect(x, top - 4, x, top - 3, k);
-            c.Px(a.hx, top - 1, Rgb(0x00F0FF));
-            break;
-        case AccKind::kBow: {
-            const int x = a.hx + a.hr - 3, y = top;
-            c.Tri(x - 3, y - 2, 2, y + 2, k);
-            c.Tri(x + 3, y - 2, 2, y + 2, k);
-            c.Rect(x - 1, y - 1, x + 1, y + 1, kd);
-            break;
-        }
-    }
-}
-
-Anchor HeadAnchorOf(const uint16_t* sprite, Anchor fallback) {
-    if (sprite == nullptr) {
-        return fallback;
-    }
-    int top = -1, x0 = kSprite, x1 = -1;
-    for (int y = 0; y < kSprite && (top < 0 || y < top + 6); y++) {
-        for (int x = 0; x < kSprite; x++) {
-            if (sprite[y * kSprite + x] == kKey) continue;
-            if (top < 0) top = y;
-            x0 = std::min(x0, x);
-            x1 = std::max(x1, x);
-        }
-    }
-    if (top < 0 || x1 < x0) {
-        return fallback;
-    }
-    const int hr = std::clamp((x1 - x0 + 1) / 2, 4, 10);
-    return {(x0 + x1 + 1) / 2, top + hr, hr};
 }
 
 void SickTint(uint16_t* dst, const uint16_t* src, int n) {

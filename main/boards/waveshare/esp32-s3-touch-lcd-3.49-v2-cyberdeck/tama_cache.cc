@@ -98,13 +98,6 @@ void TamaCache::Load() {
             heap_caps_free(sheet);
         }
     }
-    for (int i = 0; i < tama::kWearables; i++) {
-        snprintf(path, sizeof(path), TAMA_SD_ROOT "/wear/wear_%02d.bin", i + 1);
-        if ((wear_[i] = LoadOne(path, tama::art::kSprite, tama::art::kSprite)) != nullptr) {
-            files++;
-            bytes += kSpr * 2;
-        }
-    }
     for (int i = 0; i < tama::kBackgrounds; i++) {
         snprintf(path, sizeof(path), TAMA_SD_ROOT "/bg/bg_%02d.bin", i + 1);
         if ((bg_[i] = LoadOne(path, tama::art::kHabitatW, tama::art::kHabitatH)) != nullptr) {
@@ -143,10 +136,6 @@ const uint16_t* TamaCache::pet(int egg, int local, int frame) const {
         return nullptr;
     }
     return pets_[i][frame];
-}
-
-const uint16_t* TamaCache::wear(int index) const {
-    return ready() && index >= 0 && index < tama::kWearables ? wear_[index] : nullptr;
 }
 
 const uint16_t* TamaCache::background(int index) const {

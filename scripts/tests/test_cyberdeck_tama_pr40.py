@@ -68,7 +68,7 @@ PR40_TEST = textwrap.dedent(
                shop::kFeedTab[1] == Category::kSnack && shop::kFeedTab[2] == Category::kSupp);
         assert(shop::IsConsumable(Category::kFood) && shop::IsConsumable(Category::kSnack) &&
                shop::IsConsumable(Category::kSupp));
-        assert(!shop::IsConsumable(Category::kBg) && !shop::IsConsumable(Category::kAcc));
+        assert(!shop::IsConsumable(Category::kBg) && !shop::IsConsumable(Category::kFurn));
         // Every free and purchasable consumable resolves to a food icon.
         for (Category c : shop::kFeedTab) {
             for (int id = 0; id < shop::ItemCount(c); id++) {
@@ -88,7 +88,7 @@ PR40_TEST = textwrap.dedent(
         assert(shop::FeedItems(Category::kFood, none, ids, 64) == 1 && ids[0] == 0);
         assert(shop::FeedItems(Category::kSnack, none, ids, 64) == 0);
         assert(shop::FeedItems(Category::kSupp, none, ids, 64) == 0);
-        assert(shop::FeedItems(Category::kBg, none, ids, 64) == 0 && shop::FeedItems(Category::kAcc, none, ids, 64) == 0);
+        assert(shop::FeedItems(Category::kBg, none, ids, 64) == 0 && shop::FeedItems(Category::kFurn, none, ids, 64) == 0);
         // Stocked items (count > 0) only, free first then id order; 0-count paid items never.
         shop::Stock st;
         st.meal[5] = 2;
@@ -151,46 +151,43 @@ PR40_TEST = textwrap.dedent(
 
     static void HomeTests() {
         assert(shop::kHomeTabs == 3 && shop::HomeCategory(shop::HomeTab::kBg) == Category::kBg &&
-               shop::HomeCategory(shop::HomeTab::kAcc) == Category::kAcc &&
+               shop::HomeCategory(shop::HomeTab::kFurn) == Category::kFurn &&
                shop::HomeCategory(shop::HomeTab::kCare) == Category::kCount);
         int ids[64];
         shop::Owned o;  // a new pet: room 0 only
         int n = shop::HomeItems(shop::HomeTab::kBg, o, ids, 64);
         assert(n == 2 && ids[0] == shop::kHomeAuto && ids[1] == 0);
-        n = shop::HomeItems(shop::HomeTab::kAcc, o, ids, 64);
+        n = shop::HomeItems(shop::HomeTab::kFurn, o, ids, 64);
         assert(n == 1 && ids[0] == shop::kHomeNone);
         assert(shop::HomeItems(shop::HomeTab::kCare, o, ids, 64) == 0);  // ANYA CARE: no grid
         o.bg |= (1u << 3) | (1u << (kBackgrounds + 0));  // a room + the festival room
-        o.wear |= 1u << 4;
-        o.acc |= 1u << 0;                                  // Santa Hat
+        o.furn |= (1u << 0) | (1u << 7);                   // Mini Fireplace + Potted Plant
         n = shop::HomeItems(shop::HomeTab::kBg, o, ids, 64);
         assert(n == 4 && ids[0] == shop::kHomeAuto && ids[1] == 0 && ids[2] == 3 && ids[3] == kBackgrounds);
-        n = shop::HomeItems(shop::HomeTab::kAcc, o, ids, 64);
-        assert(n == 3 && ids[0] == shop::kHomeNone && ids[1] == 4 && ids[2] == kWearables);
+        n = shop::HomeItems(shop::HomeTab::kFurn, o, ids, 64);
+        assert(n == 3 && ids[0] == shop::kHomeNone && ids[1] == 0 && ids[2] == 7);
         // Unowned gear never appears in HOME; every tile has art (or is AUTO / NONE).
-        for (shop::HomeTab t : {shop::HomeTab::kBg, shop::HomeTab::kAcc}) {
+        for (shop::HomeTab t : {shop::HomeTab::kBg, shop::HomeTab::kFurn}) {
             const Category c = shop::HomeCategory(t);
             n = shop::HomeItems(t, o, ids, 64);
             for (int i = 1; i < n; i++) {
-                assert(c == Category::kBg ? shop::OwnsRoom(o, ids[i]) : shop::OwnsAcc(o, ids[i]));
+                assert(c == Category::kBg ? shop::OwnsRoom(o, ids[i]) : shop::OwnsFurn(o, ids[i]));
                 assert(shop::ItemIconOf(c, ids[i]).kind != shop::IconKind::kNone);
             }
         }
-        // Everything owned: AUTO + 16 rooms, NONE + every ACC item.
+        // Everything owned: AUTO + 16 rooms, NONE + every furniture piece.
         shop::Owned all;
         all.bg = 0xFFFF;
-        all.wear = (1u << kWearables) - 1;
-        all.acc = static_cast<uint16_t>((1u << kAccessories) - 1);
+        all.furn = static_cast<uint16_t>((1u << kFurniture) - 1);
         assert(shop::HomeItems(shop::HomeTab::kBg, all, ids, 64) == kRooms + 1);
-        assert(shop::HomeItems(shop::HomeTab::kAcc, all, ids, 64) == kAccItems + 1);
+        assert(shop::HomeItems(shop::HomeTab::kFurn, all, ids, 64) == kFurniture + 1);
     }
 
     static void ShopTests() {
-        // Owned BG / ACC never reach the shelf; at most 5 a day; consumables keep 5.
+        // Owned BG / FURN never reach the shelf; at most 5 a day; consumables keep 5.
         shop::Owned o;
         o.bg |= 0x00F6;   // rooms 1, 2, 4..7
-        o.wear = 0x15555;
-        o.acc = 0x0003;   // Santa Hat + the next accessory
+        o.furn = 0x0043;  // the Christmas + New Year pieces and the Mini Arcade
         for (int32_t d = 0; d < 400; d++) {
             const int32_t date = 20260101 + (d / 31) * 100 + d % 28;
             const season::Festival fest = season::FestivalOn(date);
@@ -201,19 +198,19 @@ PR40_TEST = textwrap.dedent(
                 if (shop::IsConsumable(c)) assert(sh.count == shop::kShelfSize);
                 for (int i = 0; i < sh.count; i++) {
                     if (c == Category::kBg) assert(!shop::OwnsRoom(o, sh.item[i]));
-                    if (c == Category::kAcc) assert(!shop::OwnsAcc(o, sh.item[i]));
+                    if (c == Category::kFurn) assert(!shop::OwnsFurn(o, sh.item[i]));
                 }
             }
         }
-        // Buying the Santa Hat frees its slot: another unowned item fills the shelf.
+        // Buying the Christmas piece frees its slot: another unowned item fills the shelf.
         shop::Owned fresh;
         const int32_t xmas = 20261220;
-        const shop::Shelf before = shop::ShelfFor(Category::kAcc, shop::SeedDay(xmas, 0), season::FestivalOn(xmas), fresh);
-        assert(before.featured == kWearables && before.count == shop::kShelfSize);
-        fresh.acc = 1;
-        const shop::Shelf after = shop::ShelfFor(Category::kAcc, shop::SeedDay(xmas, 0), season::FestivalOn(xmas), fresh);
+        const shop::Shelf before = shop::ShelfFor(Category::kFurn, shop::SeedDay(xmas, 0), season::FestivalOn(xmas), fresh);
+        assert(before.featured == 0 && before.count == shop::kShelfSize);
+        fresh.furn = 1;
+        const shop::Shelf after = shop::ShelfFor(Category::kFurn, shop::SeedDay(xmas, 0), season::FestivalOn(xmas), fresh);
         assert(after.featured == -1 && after.count == shop::kShelfSize);
-        for (int i = 0; i < after.count; i++) assert(after.item[i] != kWearables);
+        for (int i = 0; i < after.count; i++) assert(after.item[i] != 0);
         // The festival room the same way.
         shop::Owned room_owner;
         room_owner.bg |= 1u << kBackgrounds;
@@ -223,12 +220,11 @@ PR40_TEST = textwrap.dedent(
         // Everything owned: an empty (all-owned) shelf, never a stale item.
         shop::Owned all;
         all.bg = 0xFFFF;
-        all.wear = (1u << kWearables) - 1;
-        all.acc = static_cast<uint16_t>((1u << kAccessories) - 1);
+        all.furn = static_cast<uint16_t>((1u << kFurniture) - 1);
         for (int32_t date : {20260601, xmas, 20261031}) {
             const season::Festival fest = season::FestivalOn(date);
             assert(shop::ShelfFor(Category::kBg, shop::SeedDay(date, 0), fest, all).count == 0);
-            assert(shop::ShelfFor(Category::kAcc, shop::SeedDay(date, 0), fest, all).count == 0);
+            assert(shop::ShelfFor(Category::kFurn, shop::SeedDay(date, 0), fest, all).count == 0);
             assert(shop::ShelfFor(Category::kFood, shop::SeedDay(date, 0), fest, all).count == shop::kShelfSize);
         }
         // Engine: a bought room leaves the shelf and shows up in HOME.
@@ -477,7 +473,7 @@ class TamaPr40WiringTest(unittest.TestCase):
 
     def test_home_tabs(self):
         care = _body(self.page, "void TamaPage::BuildCare() {", "// ===")
-        self.assertIn("ui_icons::kShopBg, ui_icons::kShopAcc", care)
+        self.assertIn("ui_icons::kShopBg, ui_icons::kShopFurn", care)
         self.assertIn("ui_icons::kCare", care)
         self.assertIn("AddCatTabs(kHomeIcons, shop::kHomeTabs, tab, kActHomeTab)", care)
         self.assertIn("BuildHomeGrid()", care)
@@ -493,17 +489,17 @@ class TamaPr40WiringTest(unittest.TestCase):
         self.assertIn("case GridView::kHome:", go)
         self.assertIn("kActRoomAuto", go)
         self.assertIn("kActEquipBg", go)
-        self.assertIn("kActEquipWear", go)
+        self.assertIn("kActPlaceFurn", go)
 
     def test_shop_sale_only(self):
         self.assertNotIn("item_shop_", self.page + self.page_h)
         self.assertNotIn("kActItemMode", self.page)
         self.assertNotIn("BuildOwned", self.page + self.page_h)
         self.assertNotIn("kSlotOwned", self.page + self.page_h)
-        shelf = _body(self.page, "void TamaPage::BuildShopShelf() {", "// HOME > BG / ACC")
+        shelf = _body(self.page, "void TamaPage::BuildShopShelf() {", "// HOME > BG / FURN")
         self.assertNotIn('"OWN"', shelf)
         self.assertIn("All rooms are yours", shelf)
-        self.assertIn("All accessories are yours", shelf)
+        self.assertIn("All furniture is yours", shelf)
         go = _body(self.page, "bool TamaPage::ShopGoAction", "// One button for the selected slot")
         shop_case = _body(go, "case GridView::kShop:", "case GridView::kFeed:")
         self.assertNotIn("Equip", shop_case)

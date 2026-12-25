@@ -16,7 +16,7 @@
 #include "ui_icons.h"
 
 // [ TAMA ] tab (640 x 150 viewport):
-//   habitat 400 x 116 (room, roaming pet + wearable, poop, alerts) | screen panel 232 x 150
+//   habitat 400 x 116 (room, furniture, roaming pet, poop, alerts) | screen panel 232 x 150
 //   9 x 44 pixel-icon bar: status, feed, toilet, alert, explore, items, love,
 //   day care, battle (ui_icons.h); a light / WAKE icon button sits in the
 //   habitat's top-right corner (bulb: lights off, moon: lights on, sun: WAKE)
@@ -95,7 +95,7 @@ private:
     enum : uint8_t { kSlotSeason = 1, kSlotEquipped = 4, kSlotDim = 8 };
     static constexpr int kSelNothing = -100;                  // nothing selected
     static constexpr int kSelAuto = tama::shop::kHomeAuto;    // HOME > BG: AUTO
-    static constexpr int kSelNone = tama::shop::kHomeNone;    // HOME > ACC: take it off
+    static constexpr int kSelNone = tama::shop::kHomeNone;    // HOME > FURN: empty room
     // Which grid the open screen shows: ITEM = SHOP (for sale), FEED = the
     // stocked consumables, CARE = HOME (owned rooms / accessories + ANYA CARE).
     enum class GridView : uint8_t { kShop, kFeed, kHome };
@@ -138,9 +138,8 @@ private:
     // Set by PetFrame / FoeFrame: the frame they returned faces left.
     mutable bool pet_art_left_ = false;
     mutable bool foe_art_left_ = false;
-    // Set by PetFrame: the frame came from an SD frame set (its head is
-    // measured for the wearable), or is a healthy frame of a sick pet
-    // (distress tint + wobble).
+    // Set by PetFrame: the frame came from an SD frame set, or is a healthy
+    // frame of a sick pet (distress tint + wobble).
     mutable bool pet_from_frames_ = false;
     mutable bool pet_distress_ = false;
     lv_obj_t* AddText(const char* text, uint32_t color);
@@ -157,8 +156,15 @@ private:
     void UpdateRoaming();
     void Render();
     void RenderSleeper(int x, bool in_bed);
+    // PR #42: the placed furniture piece, behind the pet (DrawFurnitureLayer),
+    // and its lit pixels again after the night tint where nothing covers them.
+    void DrawFurnitureLayer();
+    void RelightFurniture();
     void ShowLog(const char* text, bool ok);
     const char* Money() const { return yen_glyph_ ? "\xC2\xA5" : "CR "; }
+    // 44 px grid tiles (PR #42): "¥120" fits, "CR 120" does not, so a font
+    // without the yen glyph shows the bare number (the title has the wallet).
+    const char* TileMoney() const { return yen_glyph_ ? "\xC2\xA5" : ""; }
 
     static void OnIconClicked(lv_event_t* e);
     static void OnSleepClicked(lv_event_t* e);
@@ -197,7 +203,8 @@ private:
     uint16_t* frame_ = nullptr;      // 400 x 116 composited frame
     uint16_t* room_ = nullptr;       // 400 x 116 background cache
     uint16_t* pet_[2] = {};          // 32 x 32 frames
-    uint16_t* wear_ = nullptr;       // 32 x 32 overlay
+    uint16_t* furn_ = nullptr;       // kFurnW x kFurnH placed furniture (PR #42)
+    uint16_t* furn_glow_ = nullptr;  // kFurnW x kFurnH: its lit pixels (kKey elsewhere)
     uint16_t* scratch_ = nullptr;    // 32 x 32 (white flash)
     uint16_t* eggs_ = nullptr;       // kEggTypes x 2 frames x 32 x 32 (egg choice)
     uint16_t* foe_[2] = {};          // 32 x 32 built-in foe frames
@@ -218,7 +225,15 @@ private:
     tama::PetState st_ = {};
     tama::Screen screen_ = tama::Screen::kStatus;
     int feed_tab_ = 0;               // FEED: FOOD / SNACK / SUPP (shop::kFeedTab)
-    int home_tab_ = static_cast<int>(tama::shop::HomeTab::kCare);  // HOME: BG / ACC / ANYA CARE
+    int home_tab_ = static_cast<int>(tama::shop::HomeTab::kCare);  // HOME: BG / FURN / ANYA CARE
+    int love_sel_ = -1;              // RELATIONS: selected character (-1 none)
+    bool love_scroll_bar_ = false;   // after a selection: scroll the MATE bar into view
+    lv_obj_t* love_bar_ = nullptr;   // the MATE bar (rebuilt with the panel)
+    // RELATIONS heart pips: 10 x 10 RGB565 on kBg, [0] filled, [1] empty.
+    uint16_t love_heart_px_[2][tama::art::kIconSize * tama::art::kIconSize] = {};
+    lv_image_dsc_t love_heart_dsc_[2] = {};
+    bool love_hearts_ready_ = false;
+    const lv_image_dsc_t* LoveHeart(bool full);
     int shop_sel_ = kSelNothing;     // selected grid slot's item id (EXPLORE: the place)
     lv_obj_t* outing_time_lbl_ = nullptr;   // EXPLORE card (rebuilt with the panel)
     lv_obj_t* outing_time_fill_ = nullptr;
@@ -227,9 +242,11 @@ private:
     int outing_cd_seen_ = -1;      // explore_cd last seen (for the seconds between minute ticks)
     bool outing_phase_known_ = false;
     uint32_t outing_cd_ms_ = 0;    // lv_tick when explore_cd last changed
-    // Item thumbnails on kBg (RGB565, PSRAM): rooms 36 x 24, ACC items 24 x 24.
-    static constexpr int kThumbW = 36, kThumbH = 24, kWearThumb = 24;
-    static constexpr int kThumbCells = tama::kRooms + tama::kAccItems;
+    // Item thumbnails on kBg (RGB565, PSRAM): rooms 36 x 24, furniture 32 x 26
+    // (its own art at 1x, never on a head; the cell holds 36 x 24 = 864 px).
+    static constexpr int kThumbW = 36, kThumbH = 24;
+    static_assert(tama::art::kFurnW * tama::art::kFurnH <= kThumbW * kThumbH, "furniture thumb fits a cell");
+    static constexpr int kThumbCells = tama::kRooms + tama::kFurniture;
     uint16_t* thumb_px_ = nullptr;
     bool thumb_ready_[kThumbCells] = {};
     lv_image_dsc_t thumb_dsc_[kThumbCells] = {};
@@ -245,13 +262,11 @@ private:
 
     // Loaded asset keys (-1: none yet)
     int asset_species_ = -1;
-    int asset_wear_ = -2;
+    int furn_drawn_ = -2;            // piece in furn_ / furn_glow_ (-1 none)
     int asset_bg_ = -1;
     bool asset_accent_ = false;
     bool asset_sick_ = false;
-    bool wear_from_sd_ = false;
     bool pet_from_sd_ = false;       // pet_[] came from /sdcard/tama/pet (no sick variant)
-    tama::art::Anchor wear_anchor_ = {-1, -1, -1};  // head the wear_ overlay was drawn for
     bool cache_seen_ = false;        // TamaCache (SD art in PSRAM) was ready at the last load
     bool scrolling_ = false;
     std::function<void()> scroll_hook_;

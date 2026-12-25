@@ -4,7 +4,6 @@
 Writes the microSD layout the firmware loads (see tama_art.h):
 
     <out>/tama/pet/pet_<egg>_<local:02>.bin   64 x 32  (walk frame 0 | frame 1)
-    <out>/tama/wear/wear_01.bin .. wear_30.bin 32 x 32  wearable overlay
     <out>/tama/bg/bg_01.bin .. bg_10.bin       400 x 116 room backgrounds
     <out>/tama/food/meal_01..10.bin, snack_01..10.bin  20 x 20 food icons
 
@@ -38,7 +37,6 @@ KEY = 0xF81F
 SPRITE = 32
 HAB_W, HAB_H = 400, 116
 FLOOR_Y = 106
-WEAR_ANCHOR = (16, 14, 7)  # must match tama::art::kWearAnchor
 
 BOARD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "main", "boards", "waveshare",
                          "esp32-s3-touch-lcd-3.49-v2-cyberdeck")
@@ -46,9 +44,6 @@ DATA_H = os.path.join(BOARD_DIR, "tama_data.h")
 ART_CC = os.path.join(BOARD_DIR, "tama_art.cc")  # food icon op table
 FOOD = 20
 
-WEAR_KINDS = ["visor", "cyber_ears", "halo", "scarf", "wings", "holo_badge", "crown", "headphones", "mask",
-              "antenna"]
-WEAR_COLORS = [0xFF2E97, 0x00F0FF, 0xFFD23F]
 
 
 # ------------------------------------------------------------------ colour helpers
@@ -595,62 +590,8 @@ def draw_pet(sp, egg, frame, sick=False):
     return c
 
 
-# ------------------------------------------------------------------ wearables
-
-def draw_wear(index):
-    c = Canvas(SPRITE, SPRITE)
-    hx, hy, hr = WEAR_ANCHOR
-    col = WEAR_COLORS[index % 3]
-    k, kd, kl = col, scale(col, 60), scale(col, 150)
-    top = hy - hr
-    kind = WEAR_KINDS[index // 3]
-    if kind == "visor":
-        c.rect(hx - hr, hy - 2, hx + hr, hy, k)
-        c.rect(hx - hr + 1, hy - 2, hx - hr + 3, hy - 2, 0xFFFFFF)
-        c.rect(hx - hr, hy, hx + hr, hy, kd)
-    elif kind == "cyber_ears":
-        for ex in (hx - hr + 1, hx + hr - 1):
-            c.tri(ex, top - 6, 2, top + 1, kd)
-            c.tri(ex, top - 4, 1, top, k)
-    elif kind == "halo":
-        c.ring(hx, top - 4, hr, 1.6, k)
-        c.ring(hx, top - 4, hr - 1, 1.0, kl)
-    elif kind == "scarf":
-        c.rect(hx - hr + 1, hy + hr - 1, hx + hr - 1, hy + hr + 1, k)
-        c.rect(hx - hr + 1, hy + hr + 2, hx - hr + 3, hy + hr + 6, kd)
-        for x in range(hx - hr + 2, hx + hr - 1, 3):
-            c.set(x, hy + hr, kl)
-    elif kind == "wings":
-        c.tri(hx - hr - 3, hy + 1, 3, hy + 7, k)
-        c.tri(hx + hr + 3, hy + 1, 3, hy + 7, k)
-        c.set(hx - hr - 3, hy + 4, kl)
-        c.set(hx + hr + 3, hy + 4, kl)
-    elif kind == "holo_badge":
-        bx, by = hx - 3, min(28, hy + hr + 4)
-        c.tri(bx, by - 2, 2, by, k)
-        c.rect(bx - 1, by + 1, bx + 1, by + 1, kd)
-        c.set(bx, by - 1, 0xFFFFFF)
-    elif kind == "crown":
-        c.rect(hx - 4, top - 2, hx + 4, top, k)
-        for x in (hx - 4, hx, hx + 4):
-            c.tri(x, top - 5, 1, top - 2, k)
-        c.set(hx, top - 1, 0xFF2E97)
-    elif kind == "headphones":
-        for x in range(hx - hr, hx + hr + 1):
-            dx = x - hx
-            c.set(x, top - 1 + dx * dx // (hr + 3) - hr // 3, kd)
-        c.rect(hx - hr - 2, hy - 2, hx - hr, hy + 2, k)
-        c.rect(hx + hr, hy - 2, hx + hr + 2, hy + 2, k)
-    elif kind == "mask":
-        c.rect(hx - hr + 1, hy + 1, hx + hr - 1, hy + hr - 1, kd)
-        c.rect(hx - 2, hy + 2, hx + 2, hy + 2, k)
-    elif kind == "antenna":
-        c.line(hx - 3, top, hx - 5, top - 6, kd)
-        c.line(hx + 3, top, hx + 5, top - 6, kd)
-        c.rect(hx - 6, top - 8, hx - 5, top - 7, k)
-        c.rect(hx + 5, top - 8, hx + 6, top - 7, k)
-    c.outline()
-    return c
+# PR #42: no head wearables any more (the firmware places house furniture,
+# drawn procedurally, so there are no SD files for it).
 
 
 # ------------------------------------------------------------------ food icons
@@ -908,7 +849,7 @@ def from_png(src, dst):
     print("wrote %s (%dx%d)" % (dst, w, h))
 
 
-def preview(path, pets, wears, bgs, foods, wear_base):
+def preview(path, pets, bgs, foods):
     try:
         from PIL import Image
     except ImportError:
@@ -929,10 +870,6 @@ def preview(path, pets, wears, bgs, foods, wear_base):
     for n, (a, b) in enumerate(pets):
         paste(a, 4 + (n % 12) * 68, 4 + (n // 12) * 36, 1)
         paste(b, 38 + (n % 12) * 68, 4 + (n // 12) * 36, 1)
-    for n, w in enumerate(wears):  # each wearable on a sample chibi
-        x0, y0 = 4 + (n % 15) * 54, 120 + off + (n // 15) * 54
-        paste(wear_base, x0, y0, 1)
-        paste(w, x0, y0, 1)
     for n, bg in enumerate(bgs):
         paste(bg, (n % 2) * 410, 240 + off + (n // 2) * 120, 1)
     for n, fd in enumerate(foods):
@@ -971,11 +908,6 @@ def main():
         for y in range(SPRITE):
             sheet += a[y * SPRITE:(y + 1) * SPRITE] + b[y * SPRITE:(y + 1) * SPRITE]
         write_bin(os.path.join(root, "pet", "pet_%d_%02d.bin" % (egg, local)), SPRITE * 2, SPRITE, sheet)
-    wears = []
-    for i in range(30):
-        w = draw_wear(i)
-        wears.append(w)
-        write_bin(os.path.join(root, "wear", "wear_%02d.bin" % (i + 1)), SPRITE, SPRITE, w.to_rgb565())
     bgs = []
     for i in range(10):
         bg = draw_bg(i)
@@ -987,11 +919,9 @@ def main():
         foods.append(fd)
         name = "meal_%02d.bin" % (i + 1) if i < 10 else "snack_%02d.bin" % (i - 9)
         write_bin(os.path.join(root, "food", name), FOOD, FOOD, fd.to_rgb565())
-    print("wrote %d pet sheets, %d wearables, %d backgrounds, %d food icons under %s" %
-          (len(pets), len(wears), len(bgs), len(foods), root))
+    print("wrote %d pet sheets, %d backgrounds, %d food icons under %s" % (len(pets), len(bgs), len(foods), root))
     if args.preview:
-        # Wearables are drawn around WEAR_ANCHOR, the standard chibi head: preview them on Micro-Bot.
-        preview(args.preview, pets, wears, bgs, foods, pets[LOCALS + 1][0])
+        preview(args.preview, pets, bgs, foods)
 
 
 if __name__ == "__main__":

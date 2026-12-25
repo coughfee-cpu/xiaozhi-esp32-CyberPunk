@@ -6,7 +6,8 @@ namespace tama::shop {
 
 namespace {
 
-constexpr int kMaxCandidates = kAccItems;  // the largest category
+constexpr int Max(int a, int b) { return a > b ? a : b; }
+constexpr int kMaxCandidates = Max(Max(kRooms, kFurniture), Max(Max(kMeals, kAllSnacks), kSupps));  // the largest category
 
 uint32_t Mix(uint32_t x) {
     x ^= x >> 16;
@@ -25,7 +26,7 @@ const char* CategoryName(Category c) {
         case Category::kFood: return "FOOD";
         case Category::kSnack: return "SNACK";
         case Category::kSupp: return "SUPP";
-        case Category::kAcc: return "ACC";
+        case Category::kFurn: return "FURN";
         default: return "?";
     }
 }
@@ -40,21 +41,7 @@ int32_t SeedDay(int32_t yyyymmdd, uint32_t age_min) {
 
 bool OwnsRoom(const Owned& o, int room) { return room >= 0 && room < kRooms && ((o.bg >> room) & 1u); }
 
-bool OwnsAcc(const Owned& o, int item) {
-    if (item >= 0 && item < kWearables) return (o.wear >> item) & 1u;
-    if (IsAccessory(item)) return (o.acc >> (item - kWearables)) & 1u;
-    return false;
-}
-
-void AccItemName(int item, char* out, size_t size) {
-    if (IsAccessory(item)) {
-        snprintf(out, size, "%s", kAccTable[item - kWearables].name);
-    } else if (item >= 0 && item < kWearables) {
-        snprintf(out, size, "%s %s", kWearColorNames[item % 3], kWearKindNames[item / 3]);
-    } else {
-        snprintf(out, size, "?");
-    }
-}
+bool OwnsFurn(const Owned& o, int piece) { return IsFurniturePiece(piece) && ((o.furn >> piece) & 1u); }
 
 Shelf ShelfFor(Category c, int32_t seed_day, season::Festival fest, const Owned& owned) {
     Shelf shelf;
@@ -77,18 +64,18 @@ Shelf ShelfFor(Category c, int32_t seed_day, season::Festival fest, const Owned&
         case Category::kSupp:
             for (int s = 0; s < kSupps; s++) cand[n++] = s;
             break;
-        case Category::kAcc:
-            shelf.featured = FestivalAccessory(f);
-            for (int i = 0; i < kAccItems; i++) {
-                if (IsAccessory(i) && kAccTable[i - kWearables].festival != 0) continue;  // seasonal only
-                if (!OwnsAcc(owned, i)) cand[n++] = i;
+        case Category::kFurn:
+            shelf.featured = FestivalFurniture(f);
+            for (int k = 0; k < kFurniture; k++) {
+                if (kFurnTable[k].festival != 0) continue;  // seasonal pieces only in season, as featured
+                if (!OwnsFurn(owned, k)) cand[n++] = k;
             }
             break;
         default:
             return shelf;
     }
     if (shelf.featured >= 0 &&
-        (c == Category::kBg ? OwnsRoom(owned, shelf.featured) : OwnsAcc(owned, shelf.featured))) {
+        (c == Category::kBg ? OwnsRoom(owned, shelf.featured) : OwnsFurn(owned, shelf.featured))) {
         shelf.featured = -1;  // bought: it lives under HOME now (PR #40)
     }
     if (shelf.featured >= 0) {
@@ -117,9 +104,7 @@ ItemIcon ItemIconOf(Category c, int id) {
         case Category::kFood: ic = {IconKind::kFood, MealIcon(id)}; break;
         case Category::kSnack: ic = {IconKind::kFood, SnackIcon(id)}; break;
         case Category::kSupp: ic = {IconKind::kFood, kSuppTable[id].icon}; break;
-        case Category::kAcc:
-            ic = IsAccessory(id) ? ItemIcon{IconKind::kAcc, id - kWearables} : ItemIcon{IconKind::kWear, id};
-            break;
+        case Category::kFurn: ic = {IconKind::kFurn, id}; break;
         case Category::kCount: break;
     }
     return ic;
@@ -131,7 +116,7 @@ int ItemCount(Category c) {
         case Category::kFood: return kMeals;
         case Category::kSnack: return kAllSnacks;
         case Category::kSupp: return kSupps;
-        case Category::kAcc: return kAccItems;
+        case Category::kFurn: return kFurniture;
         case Category::kCount: break;
     }
     return 0;
@@ -144,7 +129,7 @@ const char* ActionVerb(Category c, bool shop) {
         case Category::kFood:
         case Category::kSnack: return "EAT";
         case Category::kSupp: return "USE";
-        default: return "EQUIP";
+        default: return "PLACE";
     }
 }
 
@@ -176,7 +161,7 @@ int FeedItems(Category c, const Stock& stock, int* out, int max) {
 Category HomeCategory(HomeTab t) {
     switch (t) {
         case HomeTab::kBg: return Category::kBg;
-        case HomeTab::kAcc: return Category::kAcc;
+        case HomeTab::kFurn: return Category::kFurn;
         default: return Category::kCount;
     }
 }
@@ -189,10 +174,10 @@ int HomeItems(HomeTab t, const Owned& owned, int* out, int max) {
         for (int r = 0; r < kRooms && n < max; r++) {
             if (OwnsRoom(owned, r)) out[n++] = r;
         }
-    } else if (t == HomeTab::kAcc) {
+    } else if (t == HomeTab::kFurn) {
         out[n++] = kHomeNone;
-        for (int i = 0; i < kAccItems && n < max; i++) {
-            if (OwnsAcc(owned, i)) out[n++] = i;
+        for (int k = 0; k < kFurniture && n < max; k++) {
+            if (OwnsFurn(owned, k)) out[n++] = k;
         }
     }
     return n;

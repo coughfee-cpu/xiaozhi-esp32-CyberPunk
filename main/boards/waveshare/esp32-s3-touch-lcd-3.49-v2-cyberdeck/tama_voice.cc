@@ -83,28 +83,33 @@ int MatchSupp(const std::string& query) {
     return MatchBy(query, tama::kSupps, [](int i) { return tama::kSuppTable[i].name; });
 }
 
-int MatchAccessory(const std::string& query) {
+int MatchFurniture(const std::string& query) {
     const std::string q = Key(query);
-    if (q.size() < 3) {
+    if (q.empty()) {
         return -1;
     }
-    for (int k = 0; k < tama::kAccessories; k++) {
-        const std::string kk = Key(tama::kAccTable[k].name);
-        if (kk == q || kk.find(q) != std::string::npos || q.find(kk) != std::string::npos) {
-            return tama::kWearables + k;
+    if (q.size() >= 3) {
+        for (int k = 0; k < tama::kFurniture; k++) {
+            const std::string kk = Key(tama::kFurnTable[k].name);
+            if (kk == q || kk.find(q) != std::string::npos || q.find(kk) != std::string::npos) {
+                return k;
+            }
+        }
+        static const struct {
+            const char* word;
+            int piece;
+        } kAliases[] = {{"fireplace", 0}, {"fire", 0}, {"christmas", 0}, {"balloon", 1}, {"newyear", 1},
+                        {"lantern", 2}, {"pelita", 3}, {"raya", 3}, {"pumpkin", 4}, {"halloween", 4},
+                        {"diya", 5}, {"deepavali", 5}, {"arcade", 6}, {"plant", 7}, {"beanbag", 8},
+                        {"cushion", 8}, {"tv", 9}, {"television", 9}, {"lamp", 10}, {"book", 11}, {"shelf", 11}};
+        for (const auto& a : kAliases) {
+            if (q.find(a.word) != std::string::npos) {
+                return a.piece;
+            }
         }
     }
-    static const struct {
-        const char* word;
-        int acc;
-    } kAliases[] = {{"santa", 0}, {"christmas", 0}, {"party", 1}, {"lantern", 2}, {"witch", 4},
-                    {"marigold", 5}, {"garland", 5}, {"shades", 6}, {"glasses", 6}, {"ribbon", 8}};
-    for (const auto& a : kAliases) {
-        if (q.find(a.word) != std::string::npos) {
-            return tama::kWearables + a.acc;
-        }
-    }
-    return -1;
+    const int n = Number(query);
+    return n >= 1 && n <= tama::kFurniture ? n - 1 : -1;
 }
 
 int MatchDestination(const std::string& query) {
@@ -167,52 +172,6 @@ int MatchCup(const std::string& query) {
     }
     int n = Number(query);
     return n >= 1 && n <= tama::kCupsAll ? n - 1 : -1;
-}
-
-bool MatchWear(const std::string& query, int& kind, int& color) {
-    kind = -1;
-    color = -1;
-    const std::string q = Key(query);
-    if (q.empty()) {
-        return false;
-    }
-    std::string rest = q;
-    for (int c = 0; c < 3; c++) {
-        std::string ck = Key(tama::kWearColorNames[c]);
-        size_t p = rest.find(ck);
-        if (p != std::string::npos) {
-            color = c;
-            rest.erase(p, ck.size());
-            break;
-        }
-    }
-    if (!rest.empty()) {
-        // Spoken variants first, then the table ("cyber ears", "ears").
-        static const struct {
-            const char* word;
-            int kind;
-        } kAliases[] = {{"ears", 1}, {"badge", 5}, {"phones", 7}, {"headset", 7}, {"goggles", 0}};
-        for (int k = 0; k < tama::kWearKinds && kind < 0; k++) {
-            std::string kk = Key(tama::kWearKindNames[k]);
-            if (kk == rest || (rest.size() >= 3 && (kk.find(rest) != std::string::npos ||
-                                                    rest.find(kk) != std::string::npos))) {
-                kind = k;
-            }
-        }
-        for (const auto& a : kAliases) {
-            if (kind < 0 && rest.find(a.word) != std::string::npos) {
-                kind = a.kind;
-            }
-        }
-        if (kind < 0 && color < 0) {
-            int n = Number(query);
-            if (n >= 1 && n <= tama::kWearables) {
-                kind = (n - 1) / 3;
-                color = (n - 1) % 3;
-            }
-        }
-    }
-    return kind >= 0;
 }
 
 }  // namespace tama_voice

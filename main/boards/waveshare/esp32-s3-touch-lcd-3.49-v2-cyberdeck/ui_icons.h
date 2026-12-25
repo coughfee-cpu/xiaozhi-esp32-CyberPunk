@@ -32,7 +32,7 @@ enum Icon : uint8_t {
     kShopFood,   // rice bowl (shop: meals)
     kShopSnack,  // cupcake (shop: snacks)
     kShopSupp,   // bottle + sparkle (shop: supplements)
-    kShopAcc,    // crown (shop: wearables / accessories)
+    kShopFurn,   // armchair (shop / HOME: furniture, PR #42; was the ACC crown)
     kShopCart,   // cart (unused since PR #40: the SHOP has one view)
     kShopOwned,  // bag + check (unused since PR #40: owned gear is under HOME)
     // EXPLORE places (PR #41), in kDestinationNames order.
@@ -298,18 +298,18 @@ inline constexpr const char* kArt[kCount][kGrid] = {
         "..######....",
         "............",
     },
-    {   // kShopAcc
+    {   // kShopFurn
         "............",
-        "#....#....#.",
-        "##..###..##.",
-        "###.###.###.",
-        "###########.",
-        "###########.",
-        "##.##.##.##.",
-        "###########.",
-        "###########.",
-        "............",
-        "###########.",
+        "...######...",
+        "..########..",
+        "..##....##..",
+        "..##....##..",
+        "############",
+        "############",
+        "##.######.##",
+        "##........##",
+        "##........##",
+        ".#........#.",
         "............",
     },
     {   // kShopCart
