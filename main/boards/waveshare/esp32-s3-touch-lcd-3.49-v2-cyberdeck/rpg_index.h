@@ -52,7 +52,8 @@ inline bool ParseLine(const char* line, Entry& out) {
 }
 
 // Known ids: wpn_00..wpn_23, proj_00..proj_15, fx_exp_blue, fx_exp_org, the
-// NPC asset ids in rpg_data.h (npc_*), bird_00.
+// NPC asset ids in rpg_data.h (npc_*), bird_00, and (Phase 4B) the hero /
+// enemy ids below.
 constexpr int kMaxWeapons = 24;
 constexpr int kMaxProjectiles = 16;
 
@@ -65,6 +66,32 @@ inline int Numbered(const char* id, const char* prefix, int max) {
     }
     const int v = (id[p] - '0') * 10 + (id[p + 1] - '0');
     return v < max ? v : -1;
+}
+
+// Phase 4B hero / enemy art ids.
+//   hero_00            one strip for every job (11 x 32 frames, HeroPose order;
+//                      fewer frames repeat the last one)
+//   hero_<job>         a job's own strip (wins over hero_00)
+//   enemy_00..enemy_05 the 6 archetypes (Foe order), boss_00 / boss_01 the two
+//                      bosses: 3 x 32 frames (idle | step | telegraph)
+constexpr int kHeroAll = -2;
+inline constexpr const char* kHeroJobKeys[5] = {"merc", "decker", "techie", "medtech", "scav"};
+
+// Job index for hero_<job>, kHeroAll for hero_00, -1 for anything else.
+inline int HeroAssetJob(const char* id) {
+    if (strcmp(id, "hero_00") == 0) return kHeroAll;
+    if (strncmp(id, "hero_", 5) != 0) return -1;
+    for (int j = 0; j < 5; j++)
+        if (strcmp(id + 5, kHeroJobKeys[j]) == 0) return j;
+    return -1;
+}
+
+// Foe index (rpg_types.h order) for enemy_NN / boss_NN, else -1.
+inline int EnemyAssetFoe(const char* id) {
+    int n = Numbered(id, "enemy_", 6);
+    if (n >= 0) return n;
+    n = Numbered(id, "boss_", 2);
+    return n >= 0 ? 6 + n : -1;
 }
 
 }  // namespace rpg::index

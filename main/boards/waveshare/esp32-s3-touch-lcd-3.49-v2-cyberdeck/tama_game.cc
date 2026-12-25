@@ -217,6 +217,18 @@ bool TamaGame::GoodCare() const {
     return loaded_ && engine_.good_care();
 }
 
+TamaGame::RpgLink TamaGame::GetRpgLink() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    RpgLink l;
+    if (!loaded_) return l;
+    l.loaded = true;
+    l.good_care = engine_.good_care();
+    l.furniture = engine_.furniture_bits();
+    l.trophies = engine_.trophy_count();
+    l.earn_rpg = engine_.state().earn_rpg;
+    return l;
+}
+
 void TamaGame::FlushNow() {
     // Shutdown handlers may run while another task holds the lock: skip
     // rather than deadlock (the periodic save is at most 5 min old).

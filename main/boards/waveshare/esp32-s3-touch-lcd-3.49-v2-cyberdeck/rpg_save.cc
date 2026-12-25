@@ -39,16 +39,42 @@ SaveData NewSave() {
         it.cat = kEmpty;
     }
     s.hp = 0;  // 0 = full (the engine fills it)
+    InitV2(s);
     return s;
 }
 
+void InitV2(SaveData& s) {
+    for (auto& x : s.life_xp) x = 0;
+    s.age_s = 0;
+    s.age_epoch = 0;
+    s.chest_day = 0;
+    s.herbs = 0;
+    s.chips = 0;
+    s.plans = 0;
+    s.chest_bits = 0;
+    s.train_slot = static_cast<uint8_t>(LifeSkill::kCrafting);
+    for (auto& p : s.safehouse) p = kNoPiece;
+    s.chests_total = 0;
+    memset(s.reserved2, 0, sizeof(s.reserved2));
+    s.version = kSaveVersion;
+    s.size = sizeof(SaveData);
+}
+
 bool ParseSave(const void* blob, size_t len, SaveData& out) {
-    if (blob == nullptr || len != sizeof(SaveData)) {
-        return false;  // v1 is the only layout so far
-    }
+    if (blob == nullptr) return false;
     SaveData s;
-    memcpy(&s, blob, sizeof(s));
-    if (s.magic != kSaveMagic || s.version != kSaveVersion || s.size != sizeof(SaveData)) {
+    if (len == sizeof(SaveDataV1)) {
+        // v1 (Phase 4A): copy the frozen base byte for byte, then the v2 defaults.
+        SaveDataV1 v1;
+        memcpy(&v1, blob, sizeof(v1));
+        if (v1.magic != kSaveMagic || v1.version != 1 || v1.size != sizeof(SaveDataV1)) return false;
+        memset(&s, 0, sizeof(s));
+        memcpy(static_cast<SaveDataV1*>(&s), &v1, sizeof(v1));
+        InitV2(s);
+    } else if (len == sizeof(SaveData)) {
+        memcpy(&s, blob, sizeof(s));
+        if (s.magic != kSaveMagic || s.version != kSaveVersion || s.size != sizeof(SaveData)) return false;
+    } else {
         return false;
     }
     s.level = static_cast<uint8_t>(std::clamp<int>(s.level, 1, kMaxLevel));
@@ -71,6 +97,18 @@ bool ParseSave(const void* blob, size_t len, SaveData& out) {
     };
     if (bad_equip(s.weapon, LootCat::kWeapon)) s.weapon = kEmpty;
     if (bad_equip(s.cyber, LootCat::kCyberware)) s.cyber = kEmpty;
+    // v2 fields.
+    s.herbs = static_cast<uint16_t>(std::min<int>(s.herbs, kMaxHerbs));
+    s.chips = static_cast<uint16_t>(std::min<int>(s.chips, kMaxChips));
+    s.plans &= static_cast<uint16_t>((1u << 12) - 1);  // tama::kFurniture pieces
+    s.chest_bits &= static_cast<uint8_t>((1u << kChests) - 1);
+    if (s.train_slot == 0 || s.train_slot >= kLifeSkills) s.train_slot = static_cast<uint8_t>(LifeSkill::kCrafting);
+    for (auto& p : s.safehouse) {
+        if (p < kNoPiece || p >= 12) p = kNoPiece;
+    }
+    for (int i = 0; i < kSafeSlots; i++)  // one piece per spot, never the same piece twice
+        for (int k = 0; k < i; k++)
+            if (s.safehouse[i] != kNoPiece && s.safehouse[i] == s.safehouse[k]) s.safehouse[i] = kNoPiece;
     out = s;
     return true;
 }

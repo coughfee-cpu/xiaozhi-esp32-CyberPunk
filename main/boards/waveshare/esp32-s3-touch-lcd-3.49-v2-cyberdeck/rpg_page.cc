@@ -11,6 +11,7 @@
 #include "rpg_cache.h"
 #include "rpg_data.h"
 #include "rpg_game.h"
+#include "tama_data.h"
 
 #define TAG "RpgPage"
 
@@ -44,6 +45,8 @@ constexpr int kIconPx = art::kWeaponIcon * art::kWeaponIcon;
 // Drawer.
 constexpr int kDrawerListY = 34, kDrawerListH = 82, kDrawerBarY = 118;
 constexpr int kTileW = 44, kTileH = 40;
+constexpr int kTabW = 70;  // 5 tabs + the 46 px X fit the 430 px lane
+static_assert(4 + 5 * (kTabW + 2) <= art::kLaneW - 50, "drawer tabs clear the close button");
 
 void Plain(lv_obj_t* obj, uint32_t bg) {
     lv_obj_remove_style_all(obj);
@@ -215,6 +218,18 @@ void RpgPage::Build(lv_obj_t* parent) {
     }
     lv_obj_t* menu = MakeButton(page_, kMenuX, 2, kMenuW, kHudH, "MENU", kMagenta);
     lv_obj_add_event_cb(menu, OnMenu, LV_EVENT_CLICKED, this);
+    // Step-chest badge: a small overlay inside MENU (the hitbox stays the button's).
+    chest_badge_ = lv_obj_create(menu);
+    Plain(chest_badge_, kYellow);
+    lv_obj_remove_flag(chest_badge_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(chest_badge_, 14, 14);
+    lv_obj_set_style_radius(chest_badge_, 7, 0);
+    lv_obj_align(chest_badge_, LV_ALIGN_TOP_RIGHT, -2, 2);
+    chest_count_ = lv_label_create(chest_badge_);
+    lv_obj_set_style_text_color(chest_count_, lv_color_hex(kBg), 0);
+    lv_label_set_text(chest_count_, "1");
+    lv_obj_center(chest_count_);
+    lv_obj_add_flag(chest_badge_, LV_OBJ_FLAG_HIDDEN);
 
     // 4 thumb buttons, 2 x 2, 2 px apart: never overlapping hitboxes.
     static constexpr const char* kNames[4] = {"ATK", "SK1", "SK2", "DASH"};
@@ -249,7 +264,7 @@ void RpgPage::Build(lv_obj_t* parent) {
 }
 
 void RpgPage::BuildIcons() {
-    // Slots: weapons 0..7, cyberware 8..11, plans 12..14, snacks 15..17, scrap 18.
+    // Slots: weapons 0..7, cyberware 8..11, plans 12..17, snacks 18..20, scrap 21.
     static_assert(kIconSlots == kWeaponKinds + kCyberKinds + kBlueprintKinds + kSnackKinds + 1, "icon slots");
     uint16_t* tmp = static_cast<uint16_t*>(heap_caps_malloc(kIconPx * 2, MALLOC_CAP_SPIRAM));
     if (tmp == nullptr) return;
@@ -310,8 +325,20 @@ void RpgPage::ApplyCacheArt() {
         if (c.projectile(k).ok()) assets_.proj[k] = FromCache(c.projectile(k), 0, art::kProjectile);
     }
     if (c.map(art_zone_).ok()) assets_.mid = FromCache(c.map(art_zone_), 0, c.map(art_zone_).w);
+    for (int k = 0; k < kFoeKinds; k++) {
+        if (!c.enemy(k).ok()) continue;
+        for (int f = 0; f < 3; f++) assets_.foe[k][f] = FromCache(c.enemy(k), f, art::kCell);
+    }
+    ApplyHeroArt(art_job_);
     BuildIcons();
     if (drawer_open_) dirty_ = true;
+}
+
+// SD hero strip for a job (after every procedural RebuildHero).
+void RpgPage::ApplyHeroArt(int job) {
+    auto& c = RpgCache::GetInstance();
+    if (!c.ready() || !c.hero(job).ok()) return;
+    for (int p = 0; p < art::kHeroPoses; p++) assets_.hero[p] = FromCache(c.hero(job), p, art::kCell);
 }
 
 // ================================================================= input
@@ -417,6 +444,32 @@ void RpgPage::OnDrawer(lv_event_t* e) {
         case kActJob:
             RpgGame::GetInstance().Run([&](Engine& eng) { eng.SetJob(static_cast<Job>(arg)); });
             break;
+        case kActCraft:
+            RpgGame::GetInstance().Run([&](Engine& eng) { eng.Craft(arg); });
+            if (arg >= 0 && arg < kInvSlots) {
+                bool gone = false;
+                RpgGame::GetInstance().Run([&](Engine& eng) { gone = eng.save().inv[arg].cat == kEmpty; });
+                if (gone) self->sel_ = -1;  // a plan was built
+            }
+            break;
+        case kActPromote:
+            RpgGame::GetInstance().Run([](Engine& eng) { eng.Promote(); });
+            break;
+        case kActClaim:
+            RpgGame::GetInstance().Run([](Engine& eng) { eng.ClaimChests(); });
+            break;
+        case kActTrain:
+            RpgGame::GetInstance().Run([&](Engine& eng) { eng.SetTrainSlot(static_cast<LifeSkill>(arg)); });
+            break;
+        case kActCook:
+            RpgGame::GetInstance().Run([&](Engine& eng) { eng.Cook(arg); });
+            break;
+        case kActSpot:
+            RpgGame::GetInstance().Run([&](Engine& eng) { eng.PlaceSafehouse(arg, eng.NextSafehousePiece(arg)); });
+            break;
+        case kActRest:
+            RpgGame::GetInstance().Run([](Engine& eng) { eng.Rest(); });
+            break;
         default:
             break;
     }
@@ -452,23 +505,32 @@ lv_obj_t* RpgPage::DrawerRow(const char* text, uint32_t color, uint8_t action, i
 void RpgPage::RebuildDrawer() {
     lv_obj_clean(drawer_);
     lv_obj_remove_flag(drawer_, LV_OBJ_FLAG_HIDDEN);
-    static constexpr const char* kTabs[3] = {"GEAR", "ZONE", "JOB"};
-    for (int t = 0; t < 3; t++) {
+    static constexpr const char* kTabNames[kTabs] = {"GEAR", "ZONE", "JOB", "SKILL", "HOME"};
+    int chests = 0;
+    bool promote = false;
+    RpgGame::GetInstance().Run([&](Engine& eng) {
+        chests = eng.chests_ready_count();
+        promote = eng.CanPromote();
+    });
+    for (int t = 0; t < kTabs; t++) {
         const bool on = static_cast<int>(tab_) == t;
-        lv_obj_t* b = MakeButton(drawer_, 4 + t * 90, 2, 86, 30, kTabs[t], on ? kYellow : kDim);
+        lv_obj_t* b = MakeButton(drawer_, 4 + t * (kTabW + 2), 2, kTabW, 30, kTabNames[t], on ? kYellow : kDim);
         if (on) lv_obj_set_style_bg_color(b, lv_color_hex(0x1A2238), 0);
         lv_obj_set_user_data(b, reinterpret_cast<void*>(Pack(kActTab, t)));
         lv_obj_add_event_cb(b, OnDrawer, LV_EVENT_CLICKED, this);
+        // Something to do there: a small dot (SKILL: chests, JOB: promotion).
+        if ((t == static_cast<int>(Tab::kSkill) && chests > 0) || (t == static_cast<int>(Tab::kJob) && promote)) {
+            lv_obj_t* dot = lv_obj_create(b);
+            Plain(dot, kYellow);
+            lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_size(dot, 6, 6);
+            lv_obj_set_style_radius(dot, 3, 0);
+            lv_obj_align(dot, LV_ALIGN_TOP_RIGHT, -3, 3);
+        }
     }
     lv_obj_t* close = MakeButton(drawer_, art::kLaneW - 50, 2, 46, 30, "X", kRed);
     lv_obj_set_user_data(close, reinterpret_cast<void*>(Pack(kActClose, 0)));
     lv_obj_add_event_cb(close, OnDrawer, LV_EVENT_CLICKED, this);
-    char wallet[24];
-    snprintf(wallet, sizeof(wallet), yen_ ? "\xC2\xA5%lu" : "%lu CR", static_cast<unsigned long>(wallet_));
-    lv_obj_t* w = lv_label_create(drawer_);
-    lv_label_set_text(w, wallet);
-    lv_obj_set_style_text_color(w, lv_color_hex(kGreen), 0);
-    lv_obj_set_pos(w, 278, 8);
 
     drawer_list_ = lv_obj_create(drawer_);
     Plain(drawer_list_, kPanel);
@@ -484,6 +546,8 @@ void RpgPage::RebuildDrawer() {
         case Tab::kGear: BuildGear(); break;
         case Tab::kZone: BuildZone(); break;
         case Tab::kJob: BuildJob(); break;
+        case Tab::kSkill: BuildSkill(); break;
+        case Tab::kHome: BuildHome(); break;
     }
 }
 
@@ -535,18 +599,35 @@ void RpgPage::BuildGear() {
                           it.cat == static_cast<uint8_t>(LootCat::kCyberware);
         const bool on = s.weapon == sel_ || s.cyber == sel_;
         snprintf(text, sizeof(text), "%s  %s", snack ? "GIVE ANYA" : on ? "UNEQUIP" : gear ? "EQUIP" : "KEEP", name);
-        lv_obj_t* go = MakeButton(drawer_, 4, kDrawerBarY, 280, 30, text, gear || snack ? kCyan : kDim);
+        lv_obj_t* go = MakeButton(drawer_, 4, kDrawerBarY, 188, 30, text, gear || snack ? kCyan : kDim);
         lv_label_set_long_mode(lv_obj_get_child(go, 0), LV_LABEL_LONG_CLIP);
-        lv_obj_set_width(lv_obj_get_child(go, 0), 268);
+        lv_obj_set_width(lv_obj_get_child(go, 0), 176);
         if (gear || snack) {
             lv_obj_set_user_data(go, reinterpret_cast<void*>(Pack(kActGo, sel_)));
             lv_obj_add_event_cb(go, OnDrawer, LV_EVENT_CLICKED, this);
         }
+        // Crafting / Tech-Modding: +1 power (scrap / chips) or build a plan.
+        int cost = -1;
+        bool chips = false;
+        RpgGame::GetInstance().Run([&](Engine& eng) { cost = eng.CraftCost(sel_, &chips); });
+        const bool plan = it.cat == static_cast<uint8_t>(LootCat::kBlueprint);
+        if (cost >= 0) {
+            snprintf(text, sizeof(text), "%s %d%s", plan ? "BUILD" : "+1", cost, chips ? "C" : "S");
+        } else {
+            snprintf(text, sizeof(text), "%s", plan ? "BUILT" : gear ? "MAXED" : "-");
+        }
+        lv_obj_t* craft = MakeButton(drawer_, 194, kDrawerBarY, 92, 30, text, cost >= 0 ? kGreen : kDim);
+        if (cost >= 0) {
+            lv_obj_set_user_data(craft, reinterpret_cast<void*>(Pack(kActCraft, sel_)));
+            lv_obj_add_event_cb(craft, OnDrawer, LV_EVENT_CLICKED, this);
+        }
     } else {
-        snprintf(text, sizeof(text), "%d/%d  SCRAP %u  PITY %d", count, kInvSlots, static_cast<unsigned>(s.scrap),
-                 kRelicPity - s.pity);
+        snprintf(text, sizeof(text), "%d/%d  SCRAP %u  CHIP %u  PITY %d", count, kInvSlots, static_cast<unsigned>(s.scrap),
+                 static_cast<unsigned>(s.chips), kRelicPity - s.pity);
         lv_obj_t* l = lv_label_create(drawer_);
         lv_label_set_text(l, text);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+        lv_obj_set_width(l, 276);
         lv_obj_set_style_text_color(l, lv_color_hex(kDim), 0);
         lv_obj_set_pos(l, 8, kDrawerBarY + 6);
     }
@@ -578,21 +659,130 @@ void RpgPage::BuildZone() {
 }
 
 void RpgPage::BuildJob() {
-    int level = 1, job = 0;
-    bool combat = false;
+    int job = 0, tier = 0, level = 1, prestige = 0;
+    bool combat = false, can = false;
+    char why[32] = "";
+    int tiers[kJobs] = {};
     RpgGame::GetInstance().Run([&](Engine& eng) {
-        level = eng.level();
         job = static_cast<int>(eng.job());
+        tier = eng.tier();
+        level = eng.level();
         combat = eng.in_combat();
+        can = eng.CanPromote(why, sizeof(why));
+        prestige = eng.prestige_atk();
+        for (int j = 0; j < kJobs; j++) tiers[j] = eng.tier_of(static_cast<Job>(j));
     });
     char text[96];
+    const JobInfo& cur = kJobTable[job];
+    // Promotion row first (also reached from Fixer Mama-V).
+    if (tier + 1 < kTiers) {
+        if (can) {
+            snprintf(text, sizeof(text), "PROMOTE -> %s  (+%d HP +%d ATK, skills %s)", cur.tiers[tier + 1],
+                     kTierHp[tier + 1] - kTierHp[tier], kTierAtk[tier + 1] - kTierAtk[tier], kTierSkillSuffix[tier + 1]);
+        } else {
+            snprintf(text, sizeof(text), "NEXT %s at Lv %d  (%s)", cur.tiers[tier + 1], kTierLevel[tier + 1],
+                     why[0] ? why : "not yet");
+        }
+        DrawerRow(text, can ? kYellow : kDim, kActPromote, 0, can);
+    } else {
+        snprintf(text, sizeof(text), "%s: top tier  (trophy prestige +%d ATK)", cur.tiers[tier], prestige);
+        DrawerRow(text, kGreen, 0, 0, false);
+    }
     for (int j = 0; j < kJobs; j++) {
         const JobInfo& ji = kJobTable[j];
-        snprintf(text, sizeof(text), "%s%s  %s / %s   T2 %s Lv%d", j == job ? "> " : "", ji.tiers[0], ji.skill[0].name,
-                 ji.skill[1].name, ji.tiers[1], kTierLevel[1]);
+        snprintf(text, sizeof(text), "%sT%d %s  %s%s / %s%s", j == job ? "> " : "", tiers[j] + 1, ji.tiers[tiers[j]],
+                 ji.skill[0].name, kTierSkillSuffix[tiers[j]], ji.skill[1].name, kTierSkillSuffix[tiers[j]]);
         DrawerRow(text, j == job ? kYellow : kCyan, kActJob, j, !combat);
     }
     (void)level;
+}
+
+void RpgPage::BuildSkill() {
+    SaveData s;
+    int chests = 0, lv[kLifeSkills] = {}, cook_ok[kRecipes] = {}, dash_trim = 0;
+    uint8_t ready = 0;
+    RpgGame::GetInstance().Run([&](Engine& eng) {
+        s = eng.save();
+        chests = eng.chests_ready_count();
+        ready = eng.chests_ready();
+        for (int k = 0; k < kLifeSkills; k++) lv[k] = eng.life_level(static_cast<LifeSkill>(k));
+        for (int r = 0; r < kRecipes; r++) cook_ok[r] = eng.CanCook(r) ? 1 : 0;
+        dash_trim = kDashCooldownMs - eng.dash_cooldown_max();
+    });
+    char text[96];
+    // Daily step chests (1k / 3k / 5k): claim row, or today's progress.
+    if (chests > 0) {
+        snprintf(text, sizeof(text), "CLAIM %d STEP CHEST%s  (%lu steps today)", chests, chests == 1 ? "" : "S",
+                 static_cast<unsigned long>(s.last_rpg_steps));
+    } else {
+        char marks[3][8];
+        for (int i = 0; i < kChests; i++) {
+            const bool got = (s.chest_bits >> i) & 1;
+            snprintf(marks[i], sizeof(marks[i]), "%dk%s", kChestSteps[i] / 1000, got ? "+" : ((ready >> i) & 1) ? "!" : "-");
+        }
+        snprintf(text, sizeof(text), "CHESTS %s %s %s  (%lu steps today)", marks[0], marks[1], marks[2],
+                 static_cast<unsigned long>(s.last_rpg_steps));
+    }
+    DrawerRow(text, chests > 0 ? kYellow : kDim, kActClaim, 0, chests > 0);
+    snprintf(text, sizeof(text), "HERBS %u  CHIPS %u  SCRAP %u", static_cast<unsigned>(s.herbs),
+             static_cast<unsigned>(s.chips), static_cast<unsigned>(s.scrap));
+    DrawerRow(text, kGreen, 0, 0, false);
+    // Life skills: tap one to make the pedometer train it (Athletics always trains).
+    for (int k = 0; k < kLifeSkills; k++) {
+        const bool train = k == s.train_slot;
+        if (k == static_cast<int>(LifeSkill::kAthletics)) {
+            snprintf(text, sizeof(text), "%s Lv %d  (steps: max HP, DASH -%d ms)", kLifeSkillNames[k], lv[k], dash_trim);
+        } else {
+            snprintf(text, sizeof(text), "%s%s Lv %d%s", train ? "> " : "", kLifeSkillNames[k], lv[k],
+                     train ? "  [STEP TRAINING]" : "");
+        }
+        DrawerRow(text, train ? kYellow : kCyan, k == 0 ? 0 : kActTrain, k, k != 0);
+    }
+    // Cooking (Neon Alley): halal dishes straight into TAMA FEED.
+    for (int r = 0; r < kRecipes; r++) {
+        const Recipe& rc = kRecipeTable[r];
+        const char* name = rc.snack ? tama::SnackInfo(rc.id).name : tama::MealInfo(rc.id).name;
+        snprintf(text, sizeof(text), "COOK %s  %dH %dS  Cook Lv %d", name, rc.herbs, rc.scrap, rc.min_level);
+        DrawerRow(text, cook_ok[r] ? kMagenta : kDim, kActCook, r, true);  // refusals explain in the log
+    }
+}
+
+void RpgPage::BuildHome() {
+    int8_t spot[kSafeSpots] = {kNoPiece, kNoPiece, kNoPiece};
+    uint16_t avail = 0;
+    int rest = 0, pieces = 0;
+    bool hub = false;
+    RpgGame::GetInstance().Run([&](Engine& eng) {
+        for (int i = 0; i < kSafeSpots; i++) spot[i] = eng.save().safehouse[i];
+        avail = eng.furniture_available();
+        rest = eng.rest_buff_ms();
+        pieces = eng.safehouse_pieces();
+        hub = eng.zone() == Zone::kNeonAlley && !eng.in_combat();
+    });
+    char text[96];
+    int owned = 0;
+    for (int p = 0; p < tama::kFurniture; p++) owned += (avail >> p) & 1;
+    snprintf(text, sizeof(text), "SAFEHOUSE  %d FURN pieces (TAMA HOME + built plans)", owned);
+    DrawerRow(text, kGreen, 0, 0, false);
+    for (int i = 0; i < kSafeSpots; i++) {
+        const int p = spot[i];
+        snprintf(text, sizeof(text), "%s: %s  (tap: next)", kSafeSpotNames[i], p < 0 ? "empty" : tama::FurnName(p));
+        lv_obj_t* row = DrawerRow(text, p < 0 ? kDim : kCyan, kActSpot, i, owned > 0);
+        if (p >= 0) {  // the piece's own colour as a swatch
+            lv_obj_t* sw = lv_obj_create(row);
+            Plain(sw, tama::kFurnTable[p].color);
+            lv_obj_remove_flag(sw, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_size(sw, 10, 10);
+            lv_obj_align(sw, LV_ALIGN_RIGHT_MID, 0, 0);
+        }
+    }
+    if (rest > 0) {
+        snprintf(text, sizeof(text), "RESTED  %d s left", rest / 1000);
+    } else {
+        snprintf(text, sizeof(text), "REST  HP full, +%d ATK for 3 min%s", kRestAtkPerPiece * pieces + 1,
+                 hub ? "" : "  (Neon Alley)");
+    }
+    DrawerRow(text, hub && rest == 0 ? kYellow : kDim, kActRest, 0, hub);
 }
 
 // ================================================================= tick
@@ -602,7 +792,7 @@ void RpgPage::OnShown() { last_us_ = 0; }
 void RpgPage::UpdateHud() {
     int hp = 0, max = 1, lv = 1, zone = 0, job = 0, buff = 0;
     uint32_t exp = 0;
-    int cd[3] = {0, 0, 0}, cdmax[3] = {1, 1, kDashCooldownMs};
+    int cd[3] = {0, 0, 0}, cdmax[3] = {1, 1, kDashCooldownMs}, chests = 0, tier = 0;
     RpgGame::GetInstance().Run([&](Engine& eng) {
         hp = eng.hp();
         max = std::max(1, eng.max_hp());
@@ -616,6 +806,9 @@ void RpgPage::UpdateHud() {
             cdmax[i] = std::max(1, eng.skill_cooldown_max(i));
         }
         cd[2] = eng.dash_cooldown();
+        cdmax[2] = std::max(1, eng.dash_cooldown_max());
+        chests = eng.chests_ready_count();
+        tier = eng.tier();
     });
     char buf[48];
     if (zone != hud_zone_) {
@@ -646,14 +839,26 @@ void RpgPage::UpdateHud() {
             lv_obj_add_flag(buff_dot_, LV_OBJ_FLAG_HIDDEN);
         }
     }
-    if (job != hud_job_) {
-        hud_job_ = job;
+    if (job * 4 + tier != hud_job_) {
+        hud_job_ = job * 4 + tier;
         for (int i = 0; i < 2; i++) {
-            // Short skill names fit 100 px; the first word only.
+            // Short skill names fit 100 px; the first word + the tier mark.
             char name[16];
             snprintf(name, sizeof(name), "%s", kJobTable[job].skill[i].name);
             if (char* sp = strchr(name, ' ')) *sp = 0;
-            lv_label_set_text(btn_label_[1 + i], name);
+            char shown[20];
+            snprintf(shown, sizeof(shown), "%s%s", name, kTierSkillSuffix[tier]);
+            lv_label_set_text(btn_label_[1 + i], shown);
+        }
+    }
+    if (chests != hud_chests_) {
+        hud_chests_ = chests;
+        if (chests > 0) {
+            snprintf(buf, sizeof(buf), "%d", chests);
+            lv_label_set_text(chest_count_, buf);
+            lv_obj_remove_flag(chest_badge_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(chest_badge_, LV_OBJ_FLAG_HIDDEN);
         }
     }
     if (wallet_ != hud_wallet_) {
@@ -686,7 +891,9 @@ void RpgPage::Tick() {
         RebuildDrawer();
     }
     UiRequest req = UiRequest::kNone;
-    int zone = 0, job = 0;
+    int zone = 0, job = 0, tier = 0, wpn = -1, rar = 0;
+    int8_t safe[3] = {kNoPiece, kNoPiece, kNoPiece};
+    uint32_t accent = 0;
     uint32_t seq = 0;
     char msg[64] = {};
     RpgGame::GetInstance().Run([&](Engine& eng) {
@@ -707,18 +914,35 @@ void RpgPage::Tick() {
                 case EventType::kLoot: sfx_(Sfx::kLoot); break;
                 case EventType::kLevelUp: sfx_(Sfx::kLevel); break;
                 case EventType::kDefeat: sfx_(Sfx::kDefeat); break;
+                case EventType::kWorld: sfx_(Sfx::kWorld); break;
+                case EventType::kChest: sfx_(Sfx::kChest); break;
+                case EventType::kPromote: sfx_(Sfx::kPromote); break;
                 default: break;
             }
         }
         req = eng.TakeUiRequest();
         zone = static_cast<int>(eng.zone());
         job = static_cast<int>(eng.job());
+        tier = eng.tier();
+        wpn = eng.weapon_kind();
+        rar = eng.weapon_rarity();
+        const uint16_t avail = eng.furniture_available();
+        for (int i = 0; i < 3; i++) {
+            const int p = eng.save().safehouse[i];
+            safe[i] = static_cast<int8_t>(p >= 0 && ((avail >> p) & 1) ? p : kNoPiece);
+        }
+        accent = eng.safehouse_accent();
         seq = eng.message_seq();
         if (seq != msg_seq_) snprintf(msg, sizeof(msg), "%s", eng.message());
     });
     if (req != UiRequest::kNone && !drawer_open_) {
-        SetDrawer(true, req == UiRequest::kZone ? Tab::kZone : req == UiRequest::kJob ? Tab::kJob : Tab::kGear);
+        SetDrawer(true, req == UiRequest::kZone    ? Tab::kZone
+                        : req == UiRequest::kJob   ? Tab::kJob
+                        : req == UiRequest::kHome  ? Tab::kHome
+                        : req == UiRequest::kSkill ? Tab::kSkill
+                                                   : Tab::kGear);
     }
+    accent_ = accent;
     if (zone != art_zone_) {
         art_zone_ = zone;
         render::RebuildZone(pool_, static_cast<Zone>(zone), assets_);
@@ -726,9 +950,17 @@ void RpgPage::Tick() {
             assets_.mid = FromCache(RpgCache::GetInstance().map(zone), 0, RpgCache::GetInstance().map(zone).w);
         }
     }
-    if (job != art_job_) {
+    if (job != art_job_ || tier != art_tier_ || wpn != art_wpn_ || rar != art_rar_) {
         art_job_ = job;
-        render::RebuildHero(pool_, static_cast<Job>(job), assets_);
+        art_tier_ = tier;
+        art_wpn_ = wpn;
+        art_rar_ = rar;
+        render::RebuildHero(pool_, static_cast<Job>(job), tier, wpn, rar, assets_);
+        ApplyHeroArt(job);
+    }
+    if (memcmp(safe, art_safe_, sizeof(safe)) != 0) {
+        memcpy(art_safe_, safe, sizeof(safe));
+        render::RebuildSafehouse(pool_, safe, assets_);
     }
     if (seq != msg_seq_) {
         msg_seq_ = seq;

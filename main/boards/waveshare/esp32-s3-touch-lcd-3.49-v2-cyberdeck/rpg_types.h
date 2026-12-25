@@ -15,7 +15,7 @@ constexpr int kZones = static_cast<int>(Zone::kCount);
 
 enum class Job : uint8_t { kMerc = 0, kDecker, kTechie, kMedtech, kScav, kCount };
 constexpr int kJobs = static_cast<int>(Job::kCount);
-constexpr int kTiers = 3;  // Tier 1 in 4A; Tier 2 at Lv 10, Tier 3 at Lv 25 (data only)
+constexpr int kTiers = 3;  // Tier 1; Tier 2 at Lv 10, Tier 3 at Lv 25 (Phase 4B promotions)
 
 enum class Rarity : uint8_t { kSalvage = 0, kMilSpec, kPrototype, kBlackMarket, kRelic, kCount };
 constexpr int kRarities = static_cast<int>(Rarity::kCount);
@@ -51,7 +51,7 @@ enum class Thing : uint8_t {
 };
 
 enum class Npc : uint8_t {
-    kSafeRoom = 0,  // Safehouse door (Phase 4B; HOME > FURN for now)
+    kSafeRoom = 0,  // Safehouse door: 3 FURN spots, Rest, Cooking (Phase 4B)
     kRamenStall,    // free halal veggie ramen: HP full
     kModDoc,        // Mod-Doc K: equips the best cyberware
     kFixer,         // Fixer Mama-V: jobs (JOB drawer)
@@ -85,6 +85,9 @@ enum class EventType : uint8_t {
     kHeal,       // a = HP restored
     kSkill,      // a = skill 1 / 2
     kMessage,    // see Engine::message()
+    kWorld,      // Phase 4B: a = WorldEvent started (chime)
+    kChest,      // Phase 4B: a = chests claimed
+    kPromote,    // Phase 4B: a = new tier (0..2)
 };
 
 }  // namespace rpg

@@ -31,12 +31,18 @@ PURE = ["rpg_engine.cc", "rpg_save.cc", "rpg_art.cc", "rpg_render.cc", "save_for
 
 RPG_TEST = textwrap.dedent(
     r"""
+    #include <algorithm>
     #include <cassert>
+    #include <cctype>
     #include <cstddef>
     #include <cstdio>
     #include <cstring>
+    #include <string>
     #include <vector>
+    #include "rpg_art.h"
     #include "rpg_engine.h"
+    #include "sprite_facing.h"
+    #include "tama_data.h"
     #include "rpg_index.h"
     #include "rpg_render.h"
     #include "rpg_save.h"
@@ -341,6 +347,12 @@ RPG_TEST = textwrap.dedent(
         assert(!index::ParseLine("x=weapons/a.png", e) && !index::ParseLine("bad id=a.bin", e));
         assert(index::Numbered("wpn_07", "wpn_", 24) == 7 && index::Numbered("wpn_24", "wpn_", 24) == -1);
         assert(index::Numbered("proj_1", "proj_", 16) == -1);
+        // Phase 4B hero / enemy ids.
+        assert(index::HeroAssetJob("hero_00") == index::kHeroAll && index::HeroAssetJob("hero_decker") == 1);
+        assert(index::HeroAssetJob("hero_scav") == 4 && index::HeroAssetJob("hero_x") == -1 && index::HeroAssetJob("wpn_00") == -1);
+        assert(index::EnemyAssetFoe("enemy_00") == 0 && index::EnemyAssetFoe("enemy_05") == 5);
+        assert(index::EnemyAssetFoe("enemy_06") == -1 && index::EnemyAssetFoe("boss_01") == static_cast<int>(Foe::kDeadGridWarden));
+        assert(index::EnemyAssetFoe("boss_00") == static_cast<int>(Foe::kScrapGoliath) && index::EnemyAssetFoe("boss_02") == -1);
         for (int n = 0; n < kNpcKinds; n++) {
             if (kNpcTable[n].asset[0] == 0) continue;  // the Safehouse door has no NPC art
             index::Entry a;
@@ -372,7 +384,418 @@ RPG_TEST = textwrap.dedent(
         }
     }
 
+    static int Opaque(const std::vector<uint16_t>& c) {
+        int n = 0;
+        for (uint16_t p : c) n += p != art::kKey;
+        return n;
+    }
+
+    static void HeroArt() {
+        const uint16_t ink = art::Rgb(art::kHeroOutline);
+        std::vector<uint16_t> guard(1024 + 64, 0x1234), a(1024), b(1024);
+        for (int j = 0; j < kJobs; j++) {
+            for (int t = 0; t < 3; t++) {
+                std::vector<uint16_t> walk[4];
+                for (int p = 0; p < art::kHeroPoses; p++) {
+                    for (int r = 0; r < kRarities; r++) {
+                        // Bounded: the 64 guard pixels after the 32 x 32 cell stay untouched.
+                        std::fill(guard.begin(), guard.end(), 0x1234);
+                        art::DrawHeroPose(guard.data(), static_cast<Job>(j), t, static_cast<art::HeroPose>(p), r % 2 ? -1 : 2 * r, r);
+                        for (int g = 1024; g < 1088; g++) assert(guard[g] == 0x1234);
+                    }
+                    std::vector<uint16_t> c(1024);
+                    art::DrawHeroPose(c.data(), static_cast<Job>(j), t, static_cast<art::HeroPose>(p), -1, 0);
+                    assert(Opaque(c) >= 150 && Opaque(c) <= 800);  // a figure, never a block
+                    assert(c[0] == art::kKey && c[31] == art::kKey);  // corners stay clear
+                    // Outlined: the edge pixels of the silhouette are the 1 px ink.
+                    if (p != static_cast<int>(art::HeroPose::kAttack1)) {
+                        int edge = 0, inked = 0;
+                        for (int y = 0; y < 32; y++)
+                            for (int x = 0; x < 32; x++) {
+                                if (c[y * 32 + x] == art::kKey) continue;
+                                const bool e = x == 0 || y == 0 || x == 31 || y == 31 || c[y * 32 + x - 1] == art::kKey ||
+                                               c[y * 32 + x + 1] == art::kKey || c[(y - 1) * 32 + x] == art::kKey ||
+                                               c[(y + 1) * 32 + x] == art::kKey;
+                                if (!e) continue;
+                                edge++;
+                                inked += c[y * 32 + x] == ink;
+                            }
+                        assert(edge > 20 && inked * 100 >= edge * 75);
+                    }
+                    // >= 3 tones per material: a body of many colours.
+                    std::vector<bool> seen(65536, false);
+                    int colours = 0;
+                    for (uint16_t px : c) if (px != art::kKey && !seen[px]) { seen[px] = true; colours++; }
+                    assert(colours >= 8);
+                    if (p >= static_cast<int>(art::HeroPose::kWalk0) && p <= static_cast<int>(art::HeroPose::kWalk3))
+                        walk[p - static_cast<int>(art::HeroPose::kWalk0)] = c;
+                }
+                for (int x = 0; x < 4; x++)
+                    for (int y = x + 1; y < 4; y++) assert(walk[x] != walk[y]);  // 4 distinct walk frames
+            }
+            // Tier 1 and Tier 3 look different (trim, cape, emissive core).
+            art::DrawHeroPose(a.data(), static_cast<Job>(j), 0, art::HeroPose::kIdle0, -1, 0);
+            art::DrawHeroPose(b.data(), static_cast<Job>(j), 2, art::HeroPose::kIdle0, -1, 0);
+            int diff = 0;
+            for (int i = 0; i < 1024; i++) diff += a[i] != b[i];
+            assert(diff >= 30);
+            // Five distinct silhouettes.
+            for (int k = 0; k < j; k++) {
+                std::vector<uint16_t> o(1024);
+                art::DrawHeroPose(o.data(), static_cast<Job>(k), 0, art::HeroPose::kIdle0, -1, 0);
+                int sil = 0;
+                for (int i = 0; i < 1024; i++) sil += (o[i] == art::kKey) != (a[i] == art::kKey);
+                assert(sil >= 20);
+            }
+        }
+        // Pose choice: idle when still, walk cycles, dash wins over walking.
+        Engine e = At(3, Zone::kNeonAlley);
+        assert(render::PickHeroPose(e, 0) == art::HeroPose::kIdle0 && render::PickHeroPose(e, 12) == art::HeroPose::kIdle1);
+        e.Walk(1);
+        e.Update(20);
+        const art::HeroPose w0 = render::PickHeroPose(e, 0), w1 = render::PickHeroPose(e, 3);
+        assert(w0 == art::HeroPose::kWalk0 && w1 == art::HeroPose::kWalk1);
+        e.Press(Input::kDash);
+        e.Update(20);
+        assert(e.dash_ms() > 0 && render::PickHeroPose(e, 0) == art::HeroPose::kDash0);
+        // Mirroring: built-in hero art faces right, so facing left mirrors it.
+        assert(tama::MirrorFor(true, false) && !tama::MirrorFor(false, false) && tama::MirrorFor(false, true));
+        // Rendering every pose into the lane stays inside the frame (no crash, guard intact).
+        std::vector<uint16_t> pool(render::kProceduralPixels), frame(art::kLaneW * art::kLaneH + 64, 0x1234);
+        render::LaneAssets la;
+        render::FxList fx;
+        fx.Clear();
+        render::BuildProcedural(pool.data(), e.zone(), e.job(), la);
+        for (int t = 0; t < 3; t++) {
+            render::RebuildHero(pool.data(), Job::kDecker, t, 4, t + 2, la);
+            for (int p = 0; p < art::kHeroPoses; p++) assert(la.hero[p].ok());
+            for (uint32_t tick = 0; tick < 40; tick++) render::ComposeLane(frame.data(), e, la, fx, tick);
+        }
+        for (int g = 0; g < 64; g++) assert(frame[art::kLaneW * art::kLaneH + g] == 0x1234);
+    }
+
+    static void Promotions() {
+        Engine e = At(9, Zone::kNeonAlley);
+        char why[32];
+        assert(!e.CanPromote(why, sizeof(why)) && strstr(why, "Lv 10") != nullptr && !e.Promote());
+        SaveData s = NewSave();
+        s.level = 10;
+        s.scrap = 77;
+        s.inv[0] = {static_cast<uint8_t>(LootCat::kWeapon), static_cast<uint8_t>(Rarity::kPrototype), 3, 9};
+        s.weapon = 0;
+        Engine p;
+        p.Load(s);
+        Drain(p);
+        const int hp0 = p.max_hp(), atk0 = p.atk();
+        const Skill base = kJobTable[0].skill[0];
+        assert(p.tier() == 0 && p.CanPromote() && p.Promote());
+        assert(p.tier() == 1 && strcmp(p.job_title(), kJobTable[0].tiers[1]) == 0);
+        assert(p.max_hp() == hp0 + kTierHp[1] && p.atk() == atk0 + kTierAtk[1]);
+        assert(p.level() == 10 && p.save().scrap == 77 && p.save().weapon == 0 && p.save().inv[0].power == 9);
+        assert(p.SkillOf(0).mult_pct == base.mult_pct * kTierSkillMultPct[1] / 100);
+        assert(p.SkillOf(0).cooldown_ms < base.cooldown_ms);
+        char name[32];
+        p.SkillName(0, name, sizeof(name));
+        assert(name[strlen(name) - 1] == '+');
+        assert(p.save_wanted());
+        std::vector<Event> evs;
+        Drain(p, &evs);
+        bool promo = false;
+        for (const Event& ev : evs) promo |= ev.type == EventType::kPromote;
+        assert(promo);
+        assert(!p.Promote());  // Tier 3 needs Lv 25
+        // Trophy prestige applies from Tier 2 on, capped.
+        p.SetPrestige(99);
+        assert(p.prestige_atk() == kPrestigeMax);
+        Engine q = At(25, Zone::kNeonAlley);
+        assert(q.prestige_atk() == 0 || q.tier() >= 1);
+        assert(q.Promote() && q.Promote() && q.tier() == 2 && !q.Promote() && !q.CanPromote(why, sizeof(why)));
+        // Switching job keeps each job's own tier.
+        q.SetJob(Job::kScav);
+        assert(q.tier() == 0 && q.tier_of(Job::kMerc) == 2);
+    }
+
+    static void LifeSkills() {
+        assert(LifeLevel(0) == 1 && LifeLevel(24) == 1 && LifeLevel(25) == 2 && LifeLevel(LifeXpFor(50)) == 50);
+        assert(LifeLevel(0xFFFFFFFFu) == kLifeMaxLevel);
+        Engine e;
+        assert(e.train_slot() == LifeSkill::kCrafting);
+        assert(!e.SetTrainSlot(LifeSkill::kAthletics) && e.SetTrainSlot(LifeSkill::kCooking));
+        assert(e.FeedSteps(1000, 20261225) == 100);
+        assert(e.life_xp(LifeSkill::kAthletics) == 100);
+        // +5 XP per 100 steps into the training slot (+25 % while Youth).
+        assert(e.life_xp(LifeSkill::kCooking) == 50u + 50u * kAgeLifeXpPct[0] / 100u);
+        assert(e.dash_cooldown_max() <= kDashCooldownMs);
+        SaveData s = NewSave();
+        s.athletics_xp = LifeXpFor(50);
+        Engine f;
+        f.Load(s);
+        assert(f.dash_cooldown_max() == kDashCooldownMs - kDashTrimMaxMs);
+        // Herb planters in combat zones feed Bio-Botany.
+        Engine g = At(5, Zone::kAkibaGrid);
+        int herb = -1;
+        for (int i = 0; i < g.things(); i++)
+            if (g.thing(i).thing == Thing::kNode && g.thing(i).sub == kNodeHerb) herb = i;
+        assert(herb >= 0);
+        g.TapLane(g.thing(herb).x);
+        for (int t = 0; t < 60000 && g.save().herbs == 0; t += 20) {
+            if (g.telegraph_slot() >= 0) g.Press(Input::kDash);
+            g.Press(Input::kAttack);
+            g.Update(20);
+            Drain(g);
+            if (!g.walking() && !g.in_combat() && g.save().herbs == 0) g.TapLane(g.thing(herb).x);
+        }
+        assert(g.save().herbs > 0 && g.life_xp(LifeSkill::kBioBotany) > 0);
+    }
+
+    static void Cooking() {
+        static const char* kBad[] = {"pork", "ham", "bacon", "gelatin", "lard", "wine", "beer", "rum", "sake"};
+        for (int r = 0; r < kRecipes; r++) {
+            const Recipe& rc = kRecipeTable[r];
+            if (rc.snack) {
+                assert(rc.id < tama::kAllSnacks);
+            } else {
+                assert(rc.id >= 1 && rc.id < tama::kMeals);  // never the free ration
+            }
+            std::string n = rc.snack ? tama::SnackInfo(rc.id).name : tama::MealInfo(rc.id).name;
+            for (char& ch : n) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+            for (const char* b : kBad) {
+                const size_t at = n.find(b);
+                assert(at == std::string::npos || (at > 0 && isalpha(static_cast<unsigned char>(n[at - 1]))));
+            }
+        }
+        Engine away = At(3, Zone::kAkibaGrid);
+        assert(!away.CanCook(0));
+        SaveData s = NewSave();
+        s.herbs = 50;
+        s.scrap = 50;
+        Engine e;
+        e.Load(s);
+        assert(e.CanCook(0) && !e.CanCook(kRecipes - 1));  // the last one needs Cooking levels
+        assert(e.Cook(0) && e.save().herbs == 50 - kRecipeTable[0].herbs && e.save_wanted());
+        FoodGift gift;
+        assert(e.TakeFoodGift(gift) && gift.snack == kRecipeTable[0].snack && gift.id == kRecipeTable[0].id);
+        assert(!e.TakeFoodGift(gift));
+        // The dish lands in the pet's FEED stock, no coins.
+        tama::Engine pet;
+        pet.ChooseEgg(0);
+        const uint32_t cr = pet.state().credits;
+        const int before = gift.snack ? pet.snack_count(gift.id) : pet.meal_count(gift.id);
+        assert(pet.GiveFood(gift.snack != 0, gift.id));
+        assert((gift.snack ? pet.snack_count(gift.id) : pet.meal_count(gift.id)) == before + 1);
+        assert(pet.state().credits == cr && !pet.GiveFood(false, 0));  // the free ration is never stocked
+        assert(e.TakePendingCoins() == 0);
+    }
+
+    static void WeatherEvents() {
+        int count[kWeathers] = {};
+        for (int d = 1; d <= 365; d++) {
+            const int32_t date = 20260000 + ((d - 1) / 28 + 1) * 100 + (d - 1) % 28 + 1;
+            for (int m = 0; m < 1440; m += kWeatherBlockMin) {
+                const Weather w = WeatherAt(date, m);
+                assert(w == WeatherAt(date, m) && w == WeatherAt(date, m + kWeatherBlockMin - 1));  // deterministic blocks
+                count[static_cast<int>(w)]++;
+            }
+        }
+        for (int w = 0; w < kWeathers; w++) assert(count[w] > 100);
+        assert(WeatherAt(0, 600) == Weather::kClear);  // no clock: clear
+        Engine e = At(3, Zone::kNeonAlley);
+        e.SetClock(20261225, 600, 0);
+        assert(!e.clock_synced() && e.weather() == WeatherAt(20261225, 600));
+        // Event timers only run inside Update (tab shown, screen awake) and never mid-fight.
+        const int cd = e.next_event_ms();
+        e.SetClock(20261225, 601, 0);
+        assert(e.next_event_ms() == cd);
+        // Festival crossover first on a festival day, once.
+        for (int t = 0; t < kEventFirstMs + 40; t += 20) e.Update(20);
+        assert(e.active_event() == WorldEvent::kFestival);
+        std::vector<Event> evs;
+        Drain(e, &evs);
+        bool chime = false;
+        for (const Event& ev : evs) chime |= ev.type == EventType::kWorld;
+        assert(chime);
+        // Merchant sale doubles scrap sales.
+        Engine m = At(3, Zone::kNeonAlley);
+        SaveData s = m.save();
+        s.scrap = 40;
+        m.Load(s);
+        assert(m.SellScrap() && m.TakePendingCoins() == kScrapSaleCoins);
+        m.ForceEvent(WorldEvent::kMerchantSale);
+        assert(m.active_event() == WorldEvent::kMerchantSale && m.SellScrap() && m.TakePendingCoins() == 2 * kScrapSaleCoins);
+        // Bounty: an elite Overload Rogue worth extra coins; courier: a tappable bird.
+        Engine b = At(12, Zone::kAkibaGrid);
+        b.ForceEvent(WorldEvent::kBounty);
+        b.ForceEvent(WorldEvent::kCourier);
+        bool bounty = false, courier = false;
+        for (int i = 0; i < b.things(); i++) {
+            const Actor& a = b.thing(i);
+            if (a.thing == Thing::kEnemy && (a.flags & kFlagBounty) && a.sub == static_cast<uint8_t>(Foe::kOverloadRogue)) bounty = true;
+            if (a.thing == Thing::kBird && a.sub == kBirdCourier) courier = true;
+        }
+        assert(bounty && courier);
+        // Acid Smog: +EXP; Data Storm: foes hit harder (checked via the tables).
+        assert(kSmogExpPct > 0 && kStormFoeAtkPct > 0 && kRainDropBonusPct > 0);
+    }
+
+    static void Aging() {
+        Engine e;
+        e.SetClock(20261225, 0, 0);  // not synced: no aging at all
+        e.SetClock(20261226, 0, 1000);
+        assert(e.age_days() == 0 && e.age_stage() == AgeStage::kYouth && !e.clock_synced());
+        const uint32_t t0 = kMinValidEpoch + 1000;
+        e.SetClock(20260101, 0, t0);
+        assert(e.clock_synced() && e.save().age_epoch == t0 && e.age_days() == 0);
+        e.SetClock(20260201, 0, t0 + 40u * 86400u);  // bounded catch-up: 7 days at most
+        assert(e.age_days() == 7 && e.age_stage() == AgeStage::kPrime);
+        e.SetClock(20260101, 0, t0);  // clock went back: no change, new reference
+        assert(e.age_days() == 7 && e.save().age_epoch == t0);
+        for (int w = 0; w < 20; w++) e.SetClock(20260101, 0, t0 + static_cast<uint32_t>(w + 1) * 7u * 86400u);
+        assert(e.age_stage() == AgeStage::kLegend && e.hp() > 0);  // no permadeath, just perks
+        assert(e.max_hp() >= Engine().max_hp() + kAgeHp[static_cast<int>(AgeStage::kLegend)]);
+        Engine l;
+        l.Load(e.save());
+        assert(l.age_days() == e.age_days());
+    }
+
+    static void Chests() {
+        Engine e;
+        e.FeedSteps(999, 20261225);
+        assert(e.chests_ready() == 0 && e.ClaimChests() == 0);
+        e.FeedSteps(3100, 20261225);
+        assert(e.chests_ready() == 3 && e.chests_ready_count() == 2);
+        const uint16_t scrap = e.save().scrap;
+        assert(e.ClaimChests() == 2 && e.save().chest_bits == 3 && e.save().scrap >= scrap + 8);
+        assert(e.TakePendingCoins() == 0);  // chests never pay coins (TAMA keeps the step coins)
+        assert(e.ClaimChests() == 0 && e.chests_ready() == 0 && e.save_wanted());
+        e.FeedSteps(5200, 20261225);
+        assert(e.chests_ready() == 4 && e.ClaimChests() == 1 && e.save().chest_bits == 7);
+        e.FeedSteps(5300, 20261225);
+        assert(e.chests_ready() == 0);  // once a day each
+        e.FeedSteps(1200, 20261226);    // new day
+        assert(e.chests_ready() == 1 && e.save().chest_bits == 0);
+        // A reboot mid-day keeps the claimed bits.
+        Engine r;
+        SaveData s = e.save();
+        s.chest_bits = 1;
+        r.Load(s);
+        r.FeedSteps(1300, 20261226);
+        assert(r.chests_ready() == 0);
+        // The 3k / 5k chests roll Mil-Spec+ / Prototype+ gear.
+        for (uint32_t seed = 1; seed < 30; seed++) {
+            Engine c;
+            c.Seed(seed);
+            c.FeedSteps(6000, 20261227);
+            c.ClaimChests();
+            int best = -1;
+            for (const Item& it : c.save().inv)
+                if (it.cat == static_cast<uint8_t>(LootCat::kWeapon) || it.cat == static_cast<uint8_t>(LootCat::kCyberware))
+                    best = std::max(best, static_cast<int>(it.rarity));
+            assert(best >= static_cast<int>(Rarity::kPrototype));
+        }
+    }
+
+    static void Safehouse() {
+        Engine e = At(5, Zone::kNeonAlley);
+        e.SetOwnedFurniture(0b101);  // TAMA owns pieces 0 and 2
+        assert(!e.PlaceSafehouse(0, 1) && e.PlaceSafehouse(0, 0) && e.save().safehouse[0] == 0);
+        assert(e.PlaceSafehouse(1, 0) && e.save().safehouse[0] == kNoPiece && e.save().safehouse[1] == 0);  // moves
+        assert(e.NextSafehousePiece(2) == 0 && e.PlaceSafehouse(2, 2) && e.safehouse_pieces() == 2);
+        assert(e.NextSafehousePiece(2) == kNoPiece);  // cycles back to empty
+        assert(e.safehouse_accent() == tama::kFurnTable[0].color);  // the back piece sets the theme
+        assert(e.save_wanted());
+        // Losing a piece in TAMA hides it (the slot stays, nothing breaks).
+        e.SetOwnedFurniture(0b100);
+        assert(e.safehouse_pieces() == 1 && e.safehouse_accent() == tama::kFurnTable[2].color);
+        // Rest: Neon Alley only, HP full + ATK buff.
+        const int atk = e.atk();
+        assert(e.Rest() && e.rest_buff_ms() == kRestBuffMs && e.atk() == atk + e.rest_atk() && e.rest_atk() > 0);
+        Engine far = At(5, Zone::kAkibaGrid);
+        assert(!far.Rest());
+        // A blueprint becomes a buildable plan (no TAMA purchase needed), never a duplicate catalogue.
+        SaveData s = NewSave();
+        s.scrap = 40;
+        s.inv[0] = {static_cast<uint8_t>(LootCat::kBlueprint), 1, 0, 1};
+        Engine b;
+        b.Load(s);
+        const int piece = kBlueprintFurn[0];
+        assert(piece >= 0 && piece < tama::kFurniture && b.CraftCost(0) == 12 && b.Craft(0));
+        assert((b.save().plans >> piece) & 1 && b.save().inv[0].cat == kEmpty);
+        assert(b.PlaceSafehouse(1, piece) && b.safehouse_pieces() == 1);
+        for (int k = 0; k < kBlueprintKinds; k++) assert(kBlueprintFurn[k] < tama::kFurniture);
+        // Crafting: weapons +1 for scrap, capped.
+        SaveData w = NewSave();
+        w.scrap = 500;
+        w.inv[0] = {static_cast<uint8_t>(LootCat::kWeapon), 0, 1, 1};
+        Engine c;
+        c.Load(w);
+        int ups = 0;
+        while (c.Craft(0)) ups++;
+        assert(ups == kRarityPower[0] + 10 - 1 && c.save().inv[0].power == kRarityPower[0] + 10);
+    }
+
+    static void SaveV2() {
+        // v1 (Phase 4A, 184 bytes) -> v2 with every field kept, through NVS (raw) and the SD frame.
+        SaveData full = NewSave();
+        full.level = 23;
+        full.exp = 17;
+        full.zone = static_cast<uint8_t>(Zone::kChromeDocks);
+        full.job = static_cast<uint8_t>(Job::kMedtech);
+        full.bosses = 3;
+        full.unlocked = 0x1F;
+        full.scrap = 321;
+        full.pity = 12;
+        full.athletics_xp = 4567;
+        full.last_rpg_steps = 2345;
+        full.steps_day = 20261225;
+        full.kills = 999;
+        full.inv[5] = {static_cast<uint8_t>(LootCat::kCyberware), 3, 2, 14};
+        full.cyber = 5;
+        SaveDataV1 v1;
+        memcpy(&v1, static_cast<const SaveDataV1*>(&full), sizeof(v1));
+        v1.version = 1;
+        v1.size = sizeof(SaveDataV1);
+        assert(sizeof(SaveDataV1) == 184 && sizeof(SaveData) == 256 && kSaveVersion == 2);
+        SaveData nvs;
+        assert(ParseSave(&v1, sizeof(v1), nvs));
+        std::vector<uint8_t> framed = save_format::FrameBlob(&v1, sizeof(v1), save_format::kRpgBlobMagic);
+        SaveData sd;
+        assert(UnframeSave(framed.data(), framed.size(), sd));
+        for (const SaveData* m : {&nvs, &sd}) {
+            assert(memcmp(reinterpret_cast<const uint8_t*>(m) + 8, reinterpret_cast<const uint8_t*>(&full) + 8,
+                          sizeof(SaveDataV1) - 8) == 0);  // every v1 field after the header
+            assert(m->version == 2 && m->size == sizeof(SaveData) && m->train_slot == static_cast<uint8_t>(LifeSkill::kCrafting));
+            for (int i = 0; i < kSafeSlots; i++) assert(m->safehouse[i] == kNoPiece);
+            assert(m->herbs == 0 && m->chest_bits == 0 && m->age_s == 0);
+            Engine e;
+            e.Load(*m);
+            assert(e.level() == 23 && e.job() == Job::kMedtech && e.zone() == Zone::kChromeDocks && e.save().cyber == 5);
+        }
+        // A v1 header with a v2 size (or the reverse) is refused.
+        v1.version = 2;
+        assert(!ParseSave(&v1, sizeof(v1), nvs));
+        // v2 round trip keeps the new fields; bad values are clamped.
+        SaveData v2 = NewSave();
+        v2.herbs = 60000;
+        v2.safehouse[0] = 3;
+        v2.safehouse[1] = 3;
+        v2.train_slot = 0;
+        v2.chest_bits = 0xFF;
+        SaveData back;
+        assert(ParseSave(&v2, sizeof(v2), back));
+        assert(back.herbs == kMaxHerbs && back.safehouse[0] == 3 && back.safehouse[1] == kNoPiece);
+        assert(back.train_slot == static_cast<uint8_t>(LifeSkill::kCrafting) && back.chest_bits == 7);
+    }
+
     int main() {
+        HeroArt();
+        Promotions();
+        LifeSkills();
+        Cooking();
+        WeatherEvents();
+        Aging();
+        Chests();
+        Safehouse();
+        SaveV2();
         LaneBounds();
         ZoneGates();
         Telegraph();
@@ -598,10 +1021,48 @@ class RpgConverterTest(unittest.TestCase):
 
     def test_presets(self):
         self.assertEqual(set(self.conv.PRESETS), {"weapons_scifi", "weapons_fantasy", "weapons_compact",
-                                                  "weapons_scrap", "npcs_town", "npcs_civilians", "npcs_union"})
+                                                  "weapons_scrap", "npcs_town", "npcs_civilians", "npcs_union",
+                                                  "heroes", "enemies"})
+        known = set(self.conv.NPC_IDS) | set(self.conv.HERO_IDS) | set(self.conv.ENEMY_IDS)
         for p in self.conv.PRESETS.values():
             for ident in p.get("ids", ()):
-                self.assertIn(ident, self.conv.NPC_IDS)
+                self.assertIn(ident, known)
+
+    def test_hero_and_enemy_presets(self):
+        # A row of 11 poses -> one 352 x 32 hero strip (feet on the bottom row, full
+        # height kept); two rows of 3 -> two 96 x 32 enemy strips; index merged.
+        w, h = 11 * 20 + 10, 2 * 40 + 10
+        px = _sheet(w, h, (40, 160, 200))
+        for i in range(11):
+            _figure(px, w, 4 + i * 20, 4, (60 + 15 * i, 80, 200))
+        for i in range(3):
+            _figure(px, w, 4 + i * 20, 46, (200, 60 + 30 * i, 90))
+        with tempfile.TemporaryDirectory() as out:
+            conv = self.conv.Converter(out)
+            self.conv.convert_auto(w, h, px, self.conv.PRESETS["heroes"], conv, ids=["hero_merc"])
+            conv.save_index()
+            hw, hh, hpx = _decode(Path(out) / "rpg_assets" / "hero" / "hero_merc.bin")
+            self.assertEqual((hw, hh), (11 * 32, 32))
+            for f in range(11):
+                fw, fh = _fill_box(hw, hpx, f * 32, 0, 32, 32)
+                self.assertGreaterEqual(fh, 20)
+                self.assertTrue(any(hpx[31 * hw + x] != 0xF81F for x in range(f * 32, f * 32 + 32)))
+            conv2 = self.conv.Converter(out)
+            self.conv.convert_auto(w, h, px, self.conv.PRESETS["enemies"], conv2)
+            conv2.save_index()
+            idx = (Path(out) / "rpg_assets" / "index.txt").read_text()
+            self.assertIn("hero_merc=hero/hero_merc.bin", idx)
+            self.assertIn("enemy_00=enemies/enemy_00.bin", idx)
+            self.assertIn("enemy_01=enemies/enemy_01.bin", idx)
+            ew, eh, _ = _decode(Path(out) / "rpg_assets" / "enemies" / "enemy_01.bin")
+            self.assertEqual((ew, eh), (96, 32))
+            # Manifest ids route to the same folders.
+            man = {"preset": "heroes", "items": [{"id": "hero_00", "frames": [[4, 4, 10, 20], [24, 4, 10, 20]]},
+                                                 {"id": "boss_01", "frames": [[4, 46, 10, 20]]}]}
+            conv3 = self.conv.Converter(out)
+            self.conv.convert_manifest(w, h, px, self.conv.PRESETS["heroes"], conv3, man)
+            self.assertEqual(_decode(Path(out) / "rpg_assets" / "hero" / "hero_00.bin")[:2], (64, 32))
+            self.assertEqual(_decode(Path(out) / "rpg_assets" / "enemies" / "boss_01.bin")[:2], (96, 32))
 
 
 def _decode(path):
@@ -873,6 +1334,76 @@ class RpgWiringTest(unittest.TestCase):
         self.assertEqual(self.board.count('"self.screen.set_brightness"'), 0)
 
 
+class RpgPhase4BWiringTest(unittest.TestCase):
+    def setUp(self):
+        self.display = (BOARD / "cyberdeck_display.cc").read_text(encoding="utf-8")
+        self.board = (BOARD / "cyberdeck_board.cc").read_text(encoding="utf-8")
+        self.page = (BOARD / "rpg_page.cc").read_text(encoding="utf-8")
+        self.game = (BOARD / "rpg_game.cc").read_text(encoding="utf-8")
+        self.cache = (BOARD / "rpg_cache.cc").read_text(encoding="utf-8")
+        self.tama_game = (BOARD / "tama_game.cc").read_text(encoding="utf-8")
+        self.save = (BOARD / "rpg_save.h").read_text(encoding="utf-8")
+
+    def test_mcp_actions(self):
+        for tool, fn in (("self.rpg.claim_chests", "RegisterRpgChestTool"), ("self.rpg.action", "RegisterRpgActionTool")):
+            self.assertIn('"%s"' % tool, self.board)
+            self.assertIn("__attribute__((noinline)) void %s(McpServer& mcp)" % fn, self.board)
+            self.assertIn("%s(mcp);" % fn, self.board)
+        action = _body(self.game, "bool RpgGame::Action(", "\n}\n")
+        for verb in ("claim_chests", "travel", "rest", "salvage", "promote", "cook"):
+            self.assertIn('"%s"' % verb, action)
+        for field in ("tier", "age_stage", "weather", "active_event", "chests_ready", "life_skills", "safehouse_slots",
+                      "pity", "care_buff_active", "assets_loaded", "credits_today", "hero", "enemy"):
+            self.assertIn('"%s"' % field, self.game)
+        self.assertEqual(self.board.count('"self.screen.set_brightness"'), 0)
+
+    def test_service_glue(self):
+        service = _body(self.game, "int RpgGame::Service(", "\nbool RpgGame::Action(")
+        # TAMA's lock is read first and never nested inside the RPG lock.
+        self.assertLess(service.index("GetRpgLink()"), service.index("std::lock_guard"))
+        for call in ("SetOwnedFurniture(", "SetPrestige(", "SetClock(", "FeedSteps(", "TakeFoodGift(", "GiveFood("):
+            self.assertIn(call, service)
+        # A dish goes into FEED: never through Earn (no double pay).
+        give = service[service.index("GiveFood"):service.index("if (coins > 0)")]
+        self.assertNotIn("Earn(", give)
+        self.assertIn("RpgLink TamaGame::GetRpgLink() const", self.tama_game)
+
+    def test_drawer_and_badges(self):
+        self.assertIn('{"GEAR", "ZONE", "JOB", "SKILL", "HOME"}', self.page)
+        for fn in ("void RpgPage::BuildSkill()", "void RpgPage::BuildHome()"):
+            self.assertIn(fn, self.page)
+        self.assertIn("chest_badge_", self.page)
+        self.assertIn("lv_obj_remove_flag(chest_badge_, LV_OBJ_FLAG_CLICKABLE);", self.page)
+        self.assertIn("constexpr int kBtnW = 100, kBtnH = 44;", self.page)  # the thumb buttons never shrink
+        self.assertIn("render::RebuildHero(pool_, static_cast<Job>(job), tier, wpn, rar, assets_);", self.page)
+        self.assertIn("render::RebuildSafehouse(pool_, safe, assets_);", self.page)
+        on_drawer = _body(self.page, "void RpgPage::OnDrawer(lv_event_t* e) {", "\n}\n")
+        self.assertNotIn("RebuildDrawer()", on_drawer)
+        for banned in ("fopen", "nvs_", "fread"):
+            self.assertNotIn(banned, self.page)
+
+    def test_sfx_gate_and_accent(self):
+        sfx = _body(self.display, "rpg_page_.SetSfx(", "\n    });\n")
+        for gate in ("StateAllowsSfx", "music_audible", "SdVoice::GetInstance().IsPlaying()", ".dnd"):
+            self.assertIn(gate, sfx)
+        for kind in ("kWorld", "kChest", "kPromote"):
+            self.assertIn("RpgPage::Sfx::%s" % kind, sfx)
+        self.assertIn("eng.safehouse_accent()", self.display)
+        self.assertIn("anya_hud_", self.display)
+
+    def test_sd_art(self):
+        self.assertIn("HeroAssetJob(", self.cache)
+        self.assertIn("EnemyAssetFoe(", self.cache)
+        self.assertIn("SetAssetCounts(", self.cache)
+        self.assertIn("MALLOC_CAP_SPIRAM", self.cache)
+        self.assertIn("ApplyHeroArt(", self.page)
+
+    def test_save_layout(self):
+        self.assertIn("struct SaveData : SaveDataV1", self.save)
+        self.assertIn("static_assert(sizeof(SaveDataV1) == 184", self.save)
+        self.assertIn("kSaveVersion = 2", self.save)
+
+
 # Terms that must not appear anywhere (built from fragments so this file
 # holds none of them itself).
 _BANNED = ["Ara" + "saka", "Net" + "runner", "Ripper" + "doc", "Black" + "wall", "Sande" + "vistan",
@@ -897,7 +1428,8 @@ class RpgContentTest(unittest.TestCase):
                 self.assertTrue(term.lower() not in low, "%s mentions a franchise term (%s...)" % (p.name, term[:3]))
 
     def test_rpg_food_halal(self):
-        for p in [BOARD / "rpg_data.h", BOARD / "rpg_engine.cc"]:
+        for p in [BOARD / "rpg_data.h", BOARD / "rpg_engine.cc", BOARD / "rpg_page.cc", BOARD / "rpg_game.cc",
+                  BOARD / "rpg_hero_art.h"]:
             # Item / dialogue strings only (the header comment states the rule).
             text = "\n".join(re.sub(r"//.*", "", ln) for ln in p.read_text(encoding="utf-8").lower().splitlines())
             for pat in _HALAL:

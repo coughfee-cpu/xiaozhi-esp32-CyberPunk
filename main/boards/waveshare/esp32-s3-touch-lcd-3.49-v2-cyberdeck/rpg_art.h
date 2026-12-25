@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include "rpg_hero_art.h"
 #include "rpg_types.h"
 
 // [ RPG ] built-in procedural pixel art (Phase 4A), used whenever
@@ -49,7 +50,10 @@ constexpr uint16_t Rgb(uint32_t c) {
 }
 
 // 32 x 32 characters, facing right, feet on row 31. frame 0 idle / 1 step.
-void DrawHero(uint16_t* out, Job job, int frame, bool attacking);
+void DrawHero(uint16_t* out, Job job, int frame, bool attacking);  // Phase 4A shim -> DrawHeroPose
+// Phase 4B hero (rpg_hero_art.h): job x tier (0..2) x pose, the held weapon
+// (kind, -1 = the job's default) tinted by its rarity.
+void DrawHeroPose(uint16_t* out, Job job, int tier, HeroPose pose, int weapon_kind, int rarity);
 void DrawNpc(uint16_t* out, Npc npc, int frame);
 void DrawFoe(uint16_t* out, Foe foe, int frame, bool telegraph);
 
@@ -66,6 +70,7 @@ constexpr int kCrateW = 20, kCrateH = 16;
 void DrawCrate(uint16_t* out, bool opened);
 constexpr int kNodeW = 24, kNodeH = 14;
 void DrawNode(uint16_t* out, bool used);
+void DrawHerbNode(uint16_t* out, bool used);           // Bio-Botany planter (same size)
 constexpr int kBirdW = 12, kBirdH = 10;
 void DrawBird(uint16_t* out, int frame);               // frame 2/3: wings up (flying)
 constexpr int kDoorW = 28, kDoorH = 46;

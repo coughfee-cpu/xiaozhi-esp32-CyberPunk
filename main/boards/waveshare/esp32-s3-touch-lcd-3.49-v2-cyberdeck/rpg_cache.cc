@@ -87,6 +87,34 @@ void RpgCache::Load() {
             slot = &fx_[e.id[7] == 'b' ? 0 : 1];
             need_h = rpg::art::kFxCell;
             max_w = rpg::art::kFxCell * rpg::art::kFxFrames;
+        } else if ((n = rpg::index::HeroAssetJob(e.id)) != -1) {
+            slot = n == rpg::index::kHeroAll ? &hero_all_ : &heroes_[n];
+            need_h = rpg::art::kCell;
+            max_w = rpg::art::kCell * rpg::art::kHeroPoses;
+            if (!slot->ok()) {
+                char full[128];
+                snprintf(full, sizeof(full), "%s/%.63s", kRoot, e.path);
+                if (LoadImage(full, *slot, max_w, need_h, 0, need_h) && slot->w % rpg::art::kCell == 0) {
+                    slot->faces_left = e.facing == rpg::index::Facing::kLeft;
+                    files_++;
+                    hero_files_++;
+                }
+            }
+            continue;
+        } else if ((n = rpg::index::EnemyAssetFoe(e.id)) >= 0) {
+            slot = &enemies_[n];
+            need_w = max_w = rpg::art::kNpcStripW;
+            need_h = rpg::art::kCell;
+            if (!slot->ok()) {
+                char full[128];
+                snprintf(full, sizeof(full), "%s/%.63s", kRoot, e.path);
+                if (LoadImage(full, *slot, max_w, need_h, need_w, need_h)) {
+                    slot->faces_left = e.facing == rpg::index::Facing::kLeft;
+                    files_++;
+                    enemy_files_++;
+                }
+            }
+            continue;
         } else if (strcmp(e.id, "bird_00") == 0) {
             slot = &bird_;
             need_w = max_w = rpg::art::kNpcStripW;
@@ -134,7 +162,12 @@ void RpgCache::Load() {
         }
     }
     ESP_LOGI(TAG, "RPG art: %d SD file(s) in PSRAM%s", files_, files_ == 0 ? " (built-in art)" : "");
+    for (int j = 0; j < rpg::kJobs; j++) {
+        if (!heroes_[j].ok() && hero_all_.ok()) heroes_[j] = hero_all_;  // hero_00 covers the rest
+    }
+    ESP_LOGI(TAG, "RPG hero strips: %d, enemy strips: %d", hero_files_, enemy_files_);
     RpgGame::GetInstance().SetAssetsLoaded(files_ > 0);
+    RpgGame::GetInstance().SetAssetCounts(hero_files_, enemy_files_);
     ready_.store(true, std::memory_order_release);
 }
 
@@ -149,6 +182,10 @@ const RpgCache::Image& RpgCache::npc(int npc) const {
     return npc >= 0 && npc < rpg::kNpcKinds ? npcs_[npc] : empty_;
 }
 const RpgCache::Image& RpgCache::bird() const { return bird_; }
+const RpgCache::Image& RpgCache::hero(int job) const { return job >= 0 && job < rpg::kJobs ? heroes_[job] : empty_; }
+const RpgCache::Image& RpgCache::enemy(int foe) const {
+    return foe >= 0 && foe < rpg::kFoeKinds ? enemies_[foe] : empty_;
+}
 const RpgCache::Image& RpgCache::map(int zone) const {
     return zone >= 0 && zone < rpg::kZones ? maps_[zone] : empty_;
 }

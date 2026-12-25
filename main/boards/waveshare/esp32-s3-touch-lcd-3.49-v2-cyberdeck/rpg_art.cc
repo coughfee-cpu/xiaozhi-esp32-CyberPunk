@@ -5,12 +5,13 @@
 #include <cstring>
 
 #include "rpg_data.h"
+#include "rpg_hero_art.h"
 
 namespace rpg::art {
 
 namespace {
 
-constexpr uint32_t kInk = 0x0A0A16;  // outline
+constexpr uint32_t kInk = kHeroOutline;  // 1 px outline (#0E101A), heroes and foes alike
 constexpr int kMaxOutlinePx = 4096;
 
 uint32_t Scale(uint32_t c, int pct) {
@@ -217,18 +218,184 @@ void DrawHumanoid(uint16_t* out, const Look& L, int frame, bool attacking) {
     p.Outline();
 }
 
-const Look kHeroLook[kJobs] = {
-    {0xF0C8A0, 0x202030, 0xC81E3C, 0x23263A, 0x101018, 0xFFD23F, 0, Held::kBlade},           // Merc
-    {0xE8C098, 0x4A2A80, 0x5A3AA0, 0x202030, 0x101018, 0x00F0FF, kHood | kVisor, Held::kDeck},  // Decker
-    {0xD8A880, 0x3A2A20, 0xFF7A1C, 0x30384A, 0x202020, 0xFFD23F, kGoggles, Held::kWrench},   // Techie
-    {0xF0D0B0, 0x5AA8FF, 0xE8F7FF, 0x5A6A8A, 0x303040, 0x39FF88, kCoatLong | kCross, Held::kPistol},  // Medtech
-    {0xC89870, 0x6A4A2A, 0x8A6A3A, 0x3A3A2A, 0x2A2018, 0x9AF0FF, kGoggles | kCoatLong, Held::kSling},  // Scav
-};
+}  // namespace
+
+// ---------------------------------------------------------------- heroes (4B)
+
+namespace {
+
+// 2 px thick line (Bresenham, each point a 2 x 2 dab) in one colour.
+void ThickLine(P& p, int x0, int y0, int x1, int y1, uint32_t c, int thick) {
+    const int dx = std::abs(x1 - x0), dy = -std::abs(y1 - y0);
+    const int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    for (;;) {
+        p.Box(x0, y0, x0 + thick - 1, y0 + thick - 1, c);
+        if (x0 == x1 && y0 == y1) break;
+        const int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+// Weapon length (px) per kind and whether it fires (muzzle flash) or swings (smear).
+constexpr uint8_t kHeldLen[kWeaponKinds] = {4, 8, 9, 6, 0, 6, 7, 3};
+constexpr bool kHeldGun[kWeaponKinds] = {true, true, false, true, false, false, false, true};
+
+void DrawHeroWeapon(P& p, int kind, HeldAngle angle, int hx, int hy, uint32_t rarity, bool rare) {
+    kind = ((kind % kWeaponKinds) + kWeaponKinds) % kWeaponKinds;
+    int vx = 1, vy = 1;
+    switch (angle) {
+        case HeldAngle::kDown: vx = 1; vy = 1; break;
+        case HeldAngle::kUp: vx = 0; vy = -1; break;
+        case HeldAngle::kForward: vx = 1; vy = 0; break;
+        case HeldAngle::kBack: vx = -1; vy = 0; break;
+    }
+    if (kind == 4) {  // grenade: a ball in the fist, thrown ahead on the strike
+        const int bx = angle == HeldAngle::kForward ? hx + 6 : hx + 1, by = angle == HeldAngle::kForward ? hy - 2 : hy + 1;
+        p.Box(bx, by, bx + 2, by + 2, 0x3A6A3A);
+        p.Dot(bx, by, 0x7AB07A);
+        p.Dot(bx + 1, by - 1, rarity);
+        return;
+    }
+    const int len = kHeldLen[kind];
+    const uint32_t body = kind == 2 ? 0xC8F8FF : kind == 5 ? 0x9AA0A8 : kind == 6 ? 0x8A5A30 : 0x4A5468;
+    const uint32_t body_lo = kind == 2 ? 0x6AC8E8 : kind == 6 ? 0x5A3A1C : 0x2A3040;
+    // Grip.
+    p.Dot(hx + vx, hy + vy, 0x2A2018);
+    for (int i = 1; i <= len; i++) {
+        const int x = hx + vx * (i + 1), y = hy + vy * (i + 1);
+        p.Dot(x, y, i == len && kind == 2 ? 0xFFFFFF : body);
+        // Shadow side and a rarity edge / stripe.
+        if (vy == 0) {
+            p.Dot(x, y + 1, body_lo);
+            if (kind == 2 || i == len / 2 || (kind == 6 && i >= len - 2)) p.Dot(x, y - 1, rarity);
+        } else {
+            p.Dot(x + 1, y, body_lo);
+            if (kind == 2 || i == len / 2 || (kind == 6 && i >= len - 2)) p.Dot(x - 1, y, rarity);
+        }
+    }
+    if (kind == 5) {  // wrench jaw
+        const int x = hx + vx * (len + 1), y = hy + vy * (len + 1);
+        p.Box(x - 1, y - 1, x + 1, y + 1, body);
+        p.Dot(x + vx, y + vy, 0x101018);
+    }
+    if (kind == 6) {  // club head
+        const int x = hx + vx * len, y = hy + vy * len;
+        p.Box(x - 1, y - 1, x + 2, y + 2, 0x7A7068);
+        p.Dot(x, y, rarity);
+    }
+    if (kind == 3) {  // plasma coil
+        const int x = hx + vx * 3, y = hy + vy * 3;
+        p.Box(x - 1, y - 1, x + 1, y + 1, 0x5A3AA0);
+        p.Dot(x, y, rarity);
+    }
+    if (rare) p.Dot(hx + vx * (len + 2), hy + vy * (len + 2) - 1, 0xFFFFFF);  // Relic / Black-Market glint
+}
 
 }  // namespace
 
+void DrawHeroPose(uint16_t* out, Job job, int tier, HeroPose pose, int weapon_kind, int rarity) {
+    P p{out, kCell, kCell};
+    p.Clear();
+    const int j = static_cast<int>(job) % kJobs;
+    const int pi_idx = std::clamp(static_cast<int>(pose), 0, kHeroPoses - 1);
+    const PoseInfo& pi = kPoseInfo[pi_idx];
+    const bool hurt = static_cast<HeroPose>(pi_idx) == HeroPose::kHurt;
+    tier = std::clamp(tier, 0, kTiers - 1);
+    const HeroPalette& pal = kHeroPalette[j];
+    auto color = [&](uint8_t idx) -> uint32_t {
+        if (hurt && (idx == kPxGlow || idx == kPxGlowLo)) return idx == kPxGlow ? 0xFF3B3B : 0xA01818;
+        return pal.c[idx];
+    };
+    auto blit = [&](const char* const* rows, int h, int ox, int oy) {
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < kHeroArtW; x++) {
+                const uint8_t idx = HeroIndex(rows[y][x]);
+                if (idx != kPxClear) p.Dot(ox + x, oy + y, color(idx));
+            }
+    };
+    const int ux = kHeroArtX + pi.dx, uy = pi.dy;
+    const ShoulderInfo& sh = kHeroShoulder[j];
+    // Tier 3: a cape behind the shoulders, swaying with the pose.
+    if (tier >= 2) {
+        const int sway = pi_idx == static_cast<int>(HeroPose::kDash0) || pi_idx == static_cast<int>(HeroPose::kDash1)
+                             ? -4
+                             : (pi_idx >= static_cast<int>(HeroPose::kWalk0) && pi_idx <= static_cast<int>(HeroPose::kWalk3))
+                                   ? -1 - (pi_idx & 1)
+                                   : 0;
+        for (int y = 11; y <= 29; y++) {
+            const int t = y - 11;
+            const int x1 = ux + 9 - t / 6;
+            const int x0 = x1 - 3 - t / 3 + (t * sway) / 18;
+            for (int x = x0; x <= x1; x++) {
+                uint32_t c = x == x0 ? pal.c[kPxPriLo] : (x - x0) % 3 == 1 ? pal.c[kPxPri] : pal.c[kPxPriLo];
+                if (y == 29 || (y == 28 && (x & 1))) c = pal.c[kPxGlowLo];  // emissive hem
+                p.Dot(x, y + uy, c);
+            }
+        }
+    }
+    // Legs (and their hip row under the torso, so a bob never opens a gap).
+    const char* const* legs = kHeroLegArt[static_cast<int>(pi.legs)];
+    blit(legs, 1, kHeroArtX, kCell - kHeroLegsH - 1);
+    blit(legs, kHeroLegsH, kHeroArtX, kCell - kHeroLegsH);
+    blit(kHeroUpper[j], kHeroUpperH, ux, uy);
+    // Tier 2+: emissive trim on the shoulder line and the belt.
+    if (tier >= 1) {
+        constexpr int kTrimRow[kJobs] = {18, 16, 17, 16, 12};
+        const int ty = kTrimRow[j] + uy;
+        for (int x = 0; x < kCell; x++) {
+            if (p.Get(x, ty) == kKey) continue;
+            p.Dot(x, ty, (x & 1) ? pal.c[kPxGlow] : pal.c[kPxMetHi]);
+        }
+        const int py = sh.y + uy - 1;
+        for (int x = ux + sh.x - 4; x <= ux + sh.x; x++)
+            if (p.Get(x, py) != kKey) p.Dot(x, py, pal.c[kPxGlow]);
+    }
+    if (tier >= 2) {  // Tier 3: a glowing chest core
+        const int cx = ux + sh.x - 6, cy = sh.y + uy + 3;
+        p.Box(cx, cy, cx + 1, cy + 1, pal.c[kPxGlow]);
+        p.Dot(cx, cy, 0xFFFFFF);
+        p.Dot(cx - 1, cy + 1, pal.c[kPxGlowLo]);
+        p.Dot(cx + 2, cy, pal.c[kPxGlowLo]);
+    }
+    // Front arm + hand + weapon on the pose anchor.
+    const int sx = ux + sh.x, sy = uy + sh.y;
+    const int hx = sx + pi.hand_dx, hy = sy + pi.hand_dy;
+    ThickLine(p, sx, sy, hx, hy, pal.c[sh.sleeve], 2);
+    ThickLine(p, sx, sy, hx, hy, pal.c[sh.sleeve_hi], 1);
+    p.Dot(sx + 1, sy + 1, pal.c[sh.sleeve_lo]);
+    const int kind = weapon_kind >= 0 ? weapon_kind % kWeaponKinds : kHeroDefaultWeapon[j];
+    const uint32_t rcol = kRarityColor[std::clamp(rarity, 0, kRarities - 1)];
+    DrawHeroWeapon(p, kind, pi.held, hx, hy, rcol, rarity >= static_cast<int>(Rarity::kBlackMarket));
+    p.Box(hx, hy, hx + 1, hy + 1, pal.c[kPxSkin]);
+    p.Dot(hx, hy, pal.c[kPxSkinHi]);
+    p.Outline();
+    // Strike FX outside the outline: a swing smear or a muzzle flash.
+    if (static_cast<HeroPose>(pi_idx) == HeroPose::kAttack1) {
+        if (kHeldGun[kind]) {
+            const int mx = std::min(kCell - 3, hx + kHeldLen[kind] + 3), my = hy;
+            p.Dot(mx, my, 0xFFFFFF);
+            p.Dot(mx + 1, my, 0xFFF0A0);
+            p.Dot(mx + 2, my, rcol);
+            p.Dot(mx, my - 1, 0xFFD23F);
+            p.Dot(mx, my + 1, 0xFFD23F);
+            p.Dot(mx + 1, my - 2, rcol);
+            p.Dot(mx + 1, my + 2, rcol);
+        } else {
+            for (int a = 0; a < 9; a++) {  // quarter arc in front of the hand
+                const float t = -1.2f + a * 0.3f;
+                const float r = 8.f;
+                const int x = hx + static_cast<int>(std::cos(t) * r), y = hy + static_cast<int>(std::sin(t) * r);
+                if (p.Get(x, y) == kKey) p.Dot(x, y, a % 3 == 0 ? rcol : 0xFFFFFF);
+                if (p.Get(x - 1, y) == kKey) p.Dot(x - 1, y, rcol);
+            }
+        }
+    }
+}
+
 void DrawHero(uint16_t* out, Job job, int frame, bool attacking) {
-    DrawHumanoid(out, kHeroLook[static_cast<int>(job) % kJobs], frame & 1, attacking);
+    DrawHeroPose(out, job, 0, attacking ? HeroPose::kAttack1 : frame ? HeroPose::kWalk0 : HeroPose::kIdle0, -1, 0);
 }
 
 void DrawNpc(uint16_t* out, Npc npc, int frame) {
@@ -526,6 +693,28 @@ void DrawNode(uint16_t* out, bool used) {
         p.Dot(7, 6, 0x39FF14);
         p.Dot(15, 9, 0x00F0FF);
         p.Dot(11, 2, 0xFFD23F);
+    }
+    p.Outline();
+}
+
+void DrawHerbNode(uint16_t* out, bool used) {
+    P p{out, kNodeW, kNodeH};
+    p.Clear();
+    p.Box(3, 9, 20, 13, 0x4A3A2A);   // planter box
+    p.Box(3, 9, 20, 9, 0x6A5440);
+    p.Box(4, 12, 19, 12, 0x2E2418);
+    p.Box(5, 8, 18, 8, 0x2A1E14);    // soil
+    if (!used) {
+        const uint32_t leaf[3] = {0x7AFF6A, 0x39C850, 0x1E7A30};
+        for (int s = 0; s < 4; s++) {
+            const int x = 6 + s * 4;
+            p.Box(x, 3 + (s & 1), x, 7, leaf[1]);
+            p.Dot(x - 1, 4 + (s & 1), leaf[0]);
+            p.Dot(x + 1, 5 + (s & 1), leaf[2]);
+            p.Dot(x, 2 + (s & 1), s == 2 ? 0xFF2E97 : leaf[0]);  // a neon bud
+        }
+    } else {
+        for (int x = 6; x <= 18; x += 4) p.Dot(x, 7, 0x39C850);  // cut stems
     }
     p.Outline();
 }

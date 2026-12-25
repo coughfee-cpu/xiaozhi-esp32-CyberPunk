@@ -62,8 +62,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
      after each NVS flush, the pet after each NVS save but at most once a minute; never
      the blank engine before `TamaGame::loaded()`; `.tmp` + rename. PWR power-off calls
      `SaveMirror::FlushNow()` after `TamaGame::FlushNow()`.
-   - the `[ RPG ]` save (Phase 4A, rule 33) is its own namespace **`rpg`**, one blob `save`
-     (`rpg::SaveData`, magic "RPG1", `rpg::kSaveVersion` 1, <= 512 bytes), mirrored to
+   - the `[ RPG ]` save (Phase 4A, rule 33; v2 Phase 4B, rule 34) is its own namespace **`rpg`**,
+     one blob `save` (`rpg::SaveData`, magic "RPG1", `rpg::kSaveVersion` 2, 256 bytes; v1 = the
+     frozen 184-byte `SaveDataV1`, migrated on load), mirrored to
      `/sdcard/save/rpg.sav` ("RPSV" frame, same CRC format). Restored from the card only when
      NVS has none (`RpgGame::SetSdFallback`). Never inside `tama.sav`.
    - NVS keys are persistent API: do not rename them without a migration
@@ -975,8 +976,80 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `weapons/fx_exp_blue|org.bin` (32 px frames), `npcs/<id>.bin` 3 x 32 x 32 frames (feet on the
       bottom row), `npcs/bird_00.bin`; `/sdcard/maps/zone_N.bin` (h 96) replaces the far layer.
       Missing files fall back to procedural art.
-    - **MCP:** `self.cyberdeck.get_status.rpg` (summary) and read-only `self.rpg.get_status`
-      (registered in the noinline `RegisterRpgTools`). No voice actions yet.
+    - **MCP:** `self.cyberdeck.get_status.rpg` (summary) and `self.rpg.get_status`
+      (registered in the noinline `RegisterRpgTools`); voice actions since Phase 4B (rule 34).
+
+34. **[ RPG ] Phase 4B** (hero art, progression, living world, Safehouse). Original names only,
+    halal food (both host-grepped); no ripped PNGs or converted `.bin` files committed.
+    - **Hero art** (`rpg_hero_art.h`, pure constexpr): per job a 24 x 22 indexed upper body
+      (`kHeroUpper`, chars `.oSszAaqBbrMmnEeW` -> `kHeroPalette`), 8 leg bitmaps, `kPoseInfo`
+      (legs, bob, hand anchor, held angle) for 11 `HeroPose`s: idle 0-1, walk 0-3, attack 0-1,
+      dash 0-1, hurt. `art::DrawHeroPose(out, job, tier, pose, weapon_kind, rarity)` composes cape
+      (Tier 3) -> legs -> body -> trim (Tier 2+) / core (Tier 3) -> arm + weapon (rarity tint) ->
+      1 px `kHeroOutline` -> strike FX (smear / muzzle flash). `DrawHero` is a shim. The pool
+      holds 11 pose cells (`render::kProceduralPixels`); `render::PickHeroPose` (hurt > dash >
+      attack > walk > idle) is pure and tested; dash draws two after-images. A host test checks
+      every job x tier x pose: non-empty, bounded (guard pixels), >= 75 % of edge pixels inked,
+      >= 8 colours, 4 distinct walk frames, T1 != T3, distinct job silhouettes.
+    - **Promotions:** `Engine::Promote()` at `kTierLevel` 10 / 25 (`CanPromote(why)`, not in
+      combat): `job_tier[job]`++, HP refilled, `EventType::kPromote`, save; level, gear and bag are
+      untouched, each job keeps its tier. `kTierHp/Atk/Crit`, `SkillOf(i)` scales mult / heal / dot
+      / stun by `kTierSkillMultPct` and the cooldown by `kTierSkillCdPct` (names + `+` / `++`).
+      Trophy prestige: `SetPrestige(TamaGame trophy count)`, +1 ATK each up to `kPrestigeMax` 4,
+      from Tier 2 on (never a lock).
+    - **Life skills:** `LifeSkill` x 6, Lv 1-50 (`LifeLevel`: level n needs 25 (n-1)^2 XP).
+      Athletics = the v1 `athletics_xp` (100 steps = +10 XP; DASH -10 ms per level, max -300);
+      the others in `life_xp[5]`. The training slot (`train_slot`, never Athletics) gets +5 XP per
+      100 steps. Youth age +25 % life XP. Herb planters (`Thing::kNode` sub `kNodeHerb`) in combat
+      zones feed Bio-Botany; scrap nodes / crates Scavenging; drone / specter / Warden kills drop
+      chips (Tech/Modding). `Craft(slot)`: weapon +1 (scrap), cyberware +1 (chips), cap
+      `kRarityPower + 10`; a blueprint -> `plans` bit (12 scrap).
+    - **Cooking:** `kRecipeTable` (7 dishes, existing TAMA meal / snack ids, never the free
+      ration), Neon Alley only, herbs + scrap -> `FoodGift` queue; `RpgGame::Service` delivers it
+      with `tama::Engine::GiveFood` inside `TamaGame::Do` (FEED stock +1, never `Earn`).
+    - **Weather:** `WeatherAt(date, minute)` (pure hash, 3 h blocks, 45 / 25 / 15 / 15 %; date 0 =
+      Clear). Neon Rain +10 drop %, Acid Smog +15 % EXP and foes at 3/4 speed, Data Storm skills
+      recharge 25 % faster and foes +10 % ATK. Lane tint `render::WeatherOverlay` + a corner tag.
+    - **World events** (`StepWorld`, inside `Update` only, so they pause with the tab hidden or
+      the screen locked, and never count down mid-fight): first after 90 s, then 150-210 s;
+      merchant sale (60 s, double scrap CR), supply drop crate, courier bird (sub `kBirdCourier`,
+      doesn't flee, tap = a Data-Snack), Overload Rogue bounty (elite, `kFlagBounty`, +25 CR,
+      never in the hub), festival crossover (once per `tama::season` festival day, 60 s, +20 % EXP).
+      `EventType::kWorld` -> `RpgPage::Sfx::kWorld` through the TAMA SFX gate.
+    - **Aging:** `SetClock(date, minute, epoch)` from `Service`; only an epoch >= `kMinValidEpoch`
+      ages (`age_s` += min(gap, 7 days)); a clock going back only resets `age_epoch`. Youth / Prime
+      7 d / Veteran 30 d / Chromed Legend 90 d (`kAge*` perks). No permadeath.
+    - **Step chests:** `chest_day` + `chest_bits` in rpg.sav, reset when `FeedSteps`' day changes;
+      ready = today's paid steps >= 1k / 3k / 5k and not claimed. `ClaimChests()`: materials + EXP;
+      Mil-Spec+ item (30 % snack); Prototype+ item, Relic 5 % (8 % with the care buff), 25 %
+      blueprint. **Never coins** (TAMA keeps every step coin). Badge: a non-clickable 14 px dot
+      inside MENU (the 100 x 44 buttons are unchanged) + a dot on the SKILL tab.
+    - **Safehouse:** `safehouse[3]` piece ids (-1 empty) from `furniture_available()` = TAMA-owned
+      FURN bits (`TamaGame::GetRpgLink()`, read before the RPG lock) | built `plans` (blueprints
+      map to the same 12-piece `kFurnTable`, `kBlueprintFurn`). Drawn with `tama::art::
+      DrawFurniture` at 2x around the Neon Alley door (NPCs moved right). `Rest()`: Neon Alley, HP
+      full + `kRestAtkPerPiece` x pieces + 1 ATK for 3 min. `safehouse_accent()` (back piece colour)
+      tints the ANYA HUD border (`CyberdeckDisplay::anya_hud_`, polled every 2 s on the ANYA tab).
+    - **Save v2:** `struct SaveData : SaveDataV1` (frozen, 184 bytes) + `life_xp[5]`, `age_s`,
+      `age_epoch`, `chest_day`, `herbs`, `chips`, `plans`, `chest_bits`, `train_slot`,
+      `safehouse[3]`, `chests_total`, `reserved2[28]` = 256 bytes, no padding. `ParseSave`
+      dispatches on the length: v1 -> copy the base, `InitV2()`; v2 -> clamp. NVS and the SD
+      frame go through the same `ParseSave`; a test migrates a v1 blob both ways with every field
+      kept. `tama.sav` stays v8 (`GiveFood` / `furniture_bits` / `trophy_count` add no fields).
+    - **Page:** drawer tabs GEAR / ZONE / JOB / SKILL / HOME (70 px each + the 46 px X); JOB =
+      PROMOTE row + tier titles; SKILL = chests, materials, life skills (tap = training slot),
+      recipes; HOME = 3 spot rows (tap cycles owned pieces), REST; GEAR adds CRAFT next to EQUIP.
+      Hero art is rebuilt when job / tier / weapon / rarity change, Safehouse art when the placed
+      pieces change; all from `Tick()`, rebuilds via `dirty_`.
+    - **SD art:** `rpg_assets/hero/hero_00.bin` or `hero_<merc|decker|techie|medtech|scav>.bin`
+      (n x 32 strip, n <= 11, `HeroPose` order), `enemies/enemy_00..05.bin`, `boss_00/01.bin`
+      (96 x 32: idle | step | telegraph); `rpg_index::HeroAssetJob` / `EnemyAssetFoe` (pure,
+      tested); loaded by `RpgCache` into PSRAM, counts in status. Converter presets `heroes` /
+      `enemies` (PR #44 slicing kept; index.txt merged).
+    - **MCP:** `self.rpg.claim_chests` (`RegisterRpgChestTool`) and `self.rpg.action` (`action` =
+      travel / rest / salvage / promote / cook, `arg`; `RegisterRpgActionTool`), each noinline, via
+      `RpgGame::Action` (RPG lock only). Status adds tier, age_stage, weather, active_event,
+      chests_ready, life_skills, safehouse_slots, assets {hero, enemy}, credits_today "n/250".
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -1140,13 +1213,17 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   HOME FURN tabs, EXPLORE furniture finds, old ids mapped in save v8; MATE guards (sick,
   outing), egg picker right after mating, RELATIONS rows with full names and heart pips
   (§0.2 rule 32). On-device check pending.
-- **Phase 4A — RPG lane vertical slice (this PR):** the `[ RPG ]` tab: 5 zones with Metro gates,
+- **Phase 4A — RPG lane vertical slice (PR #43, converter fix PR #44):** the `[ RPG ]` tab: 5 zones with Metro gates,
   2 bosses + a mini-boss, 6 telegraphed archetypes, DASH counters, 5 Tier 1 jobs with 2 skills,
   5-tier loot + Relic pity + SALVAGE ALL, Anya Data-Snacks, shared TAMA wallet (`earn::kRpg`),
   pet-care buff, step Athletics XP, `rpg` NVS + `/sdcard/save/rpg.sav`, optional SD art from
   `scripts/convert_rpg_sprites.py` (§0.2 rule 33, §6). On-device check pending.
-- **Phase 4B — Planned:** Tier 2-3 jobs, 6 life skills, weather and random events, RTC aging,
-  daily step chests, multi-slot FURN Safehouse, plus unified HUD polish across all 5 tabs.
+- **Phase 4B — Complete in code (this PR); on-device check pending:** hand-pixelled heroes for
+  the 5 jobs (11 poses, tier trims / capes, rarity-tinted weapons), Tier 2 / 3 promotions with
+  trophy prestige, 6 life skills + halal cooking into TAMA FEED + crafting, deterministic weather
+  and world events, RTC aging, daily step chests, a 3-spot Safehouse of TAMA FURN pieces with REST
+  and an ANYA accent, optional SD hero / enemy strips + converter presets, `self.rpg.claim_chests`
+  / `self.rpg.action`, rpg.sav v2 (§0.2 rule 34). **Phase 4 is complete in code.**
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
@@ -1189,14 +1266,20 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     has counts but no browsable list yet
   - voice battles use the neutral shot meter (no timing skill); the new egg lines draw with
     the built-in chibi shapes until SD art is added
-- **RPG (Phase 4A):**
-  - Tier 2-3 jobs, life skills, weather, events, aging, step chests and the Safehouse are 4B
-  - balance (foe HP / damage, EXP curve, drop rates in play) is host-simulated only
-  - no voice actions (`self.rpg.get_status` is read-only); the drawer pauses the lane
-  - NPC SD art replaces the procedural figure only where `index.txt` names it; no SD art for
-    enemies, the hero or the kiosk yet
-  - progress made while the tab is hidden: none (the lane only runs while shown; steps and the
-    care buff still apply)
+- **RPG (Phases 4A + 4B):**
+  - nothing of Phase 4B has run on the panel yet: hero art at 2x, the 5-tab drawer, chest /
+    promotion / event chimes, Safehouse rendering + ANYA accent, SD hero / enemy strips, the
+    v1 -> v2 migration on real NVS / card, aging over real reboots and the voice actions
+  - balance (foe HP / damage, EXP curve, drop rates, life-skill XP, chest rewards) is
+    host-simulated only
+  - the drawer pauses the lane; events, weather effects and the rest buff only tick while the tab
+    is shown (aging, steps, chests and the care buff still apply)
+  - the kiosk has no SD art; enemy SD strips have 3 frames (no separate attack / hurt frames);
+    the 2x Safehouse pieces are fixed spots by the door (no free placement)
+  - cooked dishes reach TAMA only once the pet has loaded; weather and festivals need a valid
+    clock (Clear Night and no festivals without one)
+  - unified HUD polish across tabs is limited to the Safehouse accent on the ANYA HUD frame; the
+    other tabs keep their existing frames (no hitbox changes)
 - **microSD save mirror:**
   - restores only into an empty NVS (it never overrides newer NVS data), and the card must be
     in at boot (no hot-plug); the pet file can be up to a minute older than NVS
@@ -1293,6 +1376,7 @@ All settings persist across reboots in NVS (`cyberdeck_cfg` namespace):
   > `## 系统触发事件反应（重要）`
   > `- 当收到 [IDLE_BORED] 时：表示你被一个人留在暗暗的屏幕里太久啦！用委屈巴巴又带点撒娇的台湾腔抱怨被冷落、好无聊（例如：“蛤～主人怎么把我丢在这里发呆这么久啦，人家快长蘑菇了欸……”），然后主动找个轻松的话题，或问问用户的电子宠物和赛博 RPG 进度。`
   > `- 当收到 [PICKED_UP] 时：表示用户把你拿起来啦！开心地惊呼一声（例如：“哇！Coughfee 你终于回来找我玩了吗～”），表现出超级期待和粘人的开心情绪。`
+  > `- 赛博 RPG：可以用 self.rpg.get_status 看主人的跑者（职业阶级、天气、步数宝箱、生活技能、安全屋）；主人想开宝箱就用 self.rpg.claim_chests，想转职、休息、做菜、分解或搭地铁就用 self.rpg.action。步数宝箱准备好时可以撒娇提醒主人去开。`
   > `- 当收到 [DJ_START]、[DJ_NEXT] 或 [DJ_RADIO] 时：你正在主持深夜赛博电台节目！用台湾腔的深夜电台 DJ 口吻，说 1–2 句简短的开场或过场（可提到时间、电量、步数或一个音乐小知识，[DJ_NEXT] 要报出下一首歌名），说完就停，不要提问，让音乐接着播。`
   >
   > `## 语言风格`
@@ -1310,7 +1394,8 @@ All settings persist across reboots in NVS (`cyberdeck_cfg` namespace):
 
 ## 6. Component 3: Side-Scrolling Pixelated Cyberpunk RPG
 Lane RPG (one walkable street per zone, auto-engage melee, telegraphed enemy strikes). **Phase 4A**
-(the vertical slice, §0.2 rule 33) is implemented; **Phase 4B** items are marked *(4B)*. All names
+(the vertical slice, §0.2 rule 33) and **Phase 4B** (§0.2 rule 34; items marked *(4B)*) are
+implemented; on-device checks pending. All names
 are original; no commercial game / franchise names, art or tables in the repository.
 
 ### 6.1 Layout & Controls (`640 × CYBERDECK_VIEW_HEIGHT` = 640 × 150, touch-first)
@@ -1320,7 +1405,8 @@ are original; no commercial game / franchise names, art or tables in the reposit
   green care-buff dot), MENU, and 4 thumb buttons (100 × 44): `[ ATK ]`, `[ SK1 ]`, `[ SK2 ]`,
   `[ DASH ]`. Engagement auto-attacks; buttons add damage, skills and dodges.
 - **DASH during an enemy's 1.2 s telegraph** dodges the strike and counter-crits (250 % ATK, stun).
-- **Drawer** (MENU, Metro Kiosk, Fixer): GEAR / ZONE / JOB tabs over the lane; the lane pauses.
+- **Drawer** (MENU, Metro Kiosk, Fixer, Safehouse door, Ramen Stall): GEAR / ZONE / JOB / SKILL /
+  HOME tabs over the lane; the lane pauses. MENU shows a chest badge *(4B)*.
 
 ### 6.2 World Map (5 Zones + Metro Fast Travel)
 Travel by **Neon Metro Kiosks** only (level + boss gates). Optional parallax strips from `/sdcard/maps/zone_N.bin`;
@@ -1335,7 +1421,7 @@ procedural backdrops otherwise. Each zone maps to one TAMA EXPLORE place (`ZoneI
    **Gate Boss:** *Dead-Grid Warden MK-IV*.
 5. **Sky-Spire (Lv. 25–50, needs the Warden; the Dead-Grid Crater endgame is 4B):** elite-only patrols.
 
-### 6.3 Five Jobs (Tier 1 in 4A; Tier 2 at Lv. 10 / Tier 3 at Lv. 25 are data only, 4B)
+### 6.3 Five Jobs (Tier 1 in 4A; Tier 2 at Lv. 10 / Tier 3 at Lv. 25 promotions in 4B)
 1. **Merc** → **Chrome Solo** → **Cyber-Reaper** — Power Slash, Reflex Surge (3 hits + crit buff).
 2. **Decker** → **Grid Ghost** → **Dead-Grid Architect** — Short Circuit (stun), Daemon Swarm (AoE).
 3. **Techie** → **Cyber-Smith** → **Mech-Warden** — Auto-Turret, EMP Mine (AoE stun).
@@ -1348,7 +1434,7 @@ stun cancels it, a DASH counters it.
 - **Street Punk** (Pipe Lunge), **Rogue Drone** (Laser Sweep), **Mire Crawler** (Acid Spit),
   **Exo Trooper** (Shield Bash), **Net-Specter** (Signal Burst), **Overload Rogue** (mini-boss,
   Reflex Surge), bosses **Scrapyard Goliath** (Scrap Slam) and **Dead-Grid Warden MK-IV** (Purge Beam).
-- *(4B)*: shields (-70 % physical), acid pools, skill-lock auras, self-heal stims.
+- Not built yet: shields (-70 % physical), acid pools, skill-lock auras, self-heal stims.
 - Knock-out: back to Neon Alley at full HP, nothing lost.
 
 ### 6.5 Loot, Rarity Tiers & Inventory
@@ -1364,12 +1450,15 @@ stun cancels it, a DASH counters it.
 
 ### 6.6 Steps, Pet Care, Aging & Life Skills
 - **Steps (4A):** every 100 real steps = +10 Athletics XP (+1 max HP per 100 XP, cap +50).
-  *(4B)*: Background Training Slots, daily chests at 1k / 3k / 5k steps.
+  *(4B)*: a step training slot (+5 XP / 100 steps to one life skill), daily chests at 1k / 3k /
+  5k steps (materials, EXP, gear, blueprints; never coins).
 - **Pet care (4A):** a TAMA pet in good care (hatched, healthy, fed, ≤ 2 stage care mistakes) gives
   +10 % EXP and +5 % crit.
-- *(4B)*: RTC aging (Youth → Prime → Veteran → Chromed Legend), 6 life skills (Crafting, Fishing,
-  Cooking, Net-Mining, Scavenging, Bio-Botany), weather (`Clear Night`, `Acid Rain`, `Cyber-Fog`,
-  `Ion Storm`), random events, and a multi-slot Safehouse built on the TAMA FURN pieces.
+- *(4B, rule 34)*: RTC aging (Youth → Prime 7 d → Veteran 30 d → Chromed Legend 90 d, bounded
+  catch-up), 6 life skills (Athletics, Cooking, Bio-Botany, Crafting, Tech/Modding, Scavenging),
+  weather (`Clear Night`, `Neon Rain`, `Acid Smog`, `Data Storm`, 3 h blocks), world events
+  (merchant sale, supply drop, courier bird, Overload Rogue bounty, festival crossover), and a
+  3-spot Safehouse built on the TAMA FURN pieces (+ blueprints) with REST.
 
 ---
 

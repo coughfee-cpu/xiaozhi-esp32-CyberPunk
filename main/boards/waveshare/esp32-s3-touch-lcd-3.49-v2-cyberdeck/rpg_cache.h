@@ -7,7 +7,7 @@
 #include "rpg_index.h"
 #include "rpg_types.h"
 
-// Optional [ RPG ] SD art (Phase 4A): /sdcard/rpg_assets/ (index.txt, written
+// Optional [ RPG ] SD art (Phase 4A; hero / enemy strips Phase 4B): /sdcard/rpg_assets/ (index.txt, written
 // by scripts/convert_rpg_sprites.py) and /sdcard/maps/zone_<1..5>.bin are
 // read ONCE into PSRAM by a background task started after the SD mount. The
 // page only reads the published buffers after ready(); nothing here is ever
@@ -37,6 +37,12 @@ public:
     const Image& npc(int npc) const;          // 96 x 32 (idle | walk0 | walk1)
     const Image& bird() const;                // 96 x 32 strip, same layout
     const Image& map(int zone) const;         // w x kMapH mid layer
+    // Phase 4B: hero strip for a job (n x 32, HeroPose order), enemy strip
+    // (96 x 32: idle | step | telegraph). Empty: procedural art.
+    const Image& hero(int job) const;
+    const Image& enemy(int foe) const;
+    int hero_count() const { return hero_files_; }
+    int enemy_count() const { return enemy_files_; }
 
 private:
     RpgCache() = default;
@@ -52,6 +58,11 @@ private:
     Image npcs_[rpg::kNpcKinds];
     Image bird_;
     Image maps_[rpg::kZones];
+    Image heroes_[rpg::kJobs];
+    Image hero_all_;
+    Image enemies_[rpg::kFoeKinds];
+    int hero_files_ = 0;
+    int enemy_files_ = 0;
     Image empty_;
 };
 

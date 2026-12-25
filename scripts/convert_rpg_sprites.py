@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert your own pixel-art sheets into [ RPG ] SD art (Phase 4A).
+"""Convert your own pixel-art sheets into [ RPG ] SD art (Phase 4A / 4B).
 
 Local-only tool, like tools/convert_tama_sprites.py: it knows layouts, not
 any particular artist's sheet. Feed it sheets you made or have the rights to
@@ -17,6 +17,11 @@ Output (copy <out>/rpg_assets to the card root):
                                       the bottom row (npc_medic, npc_merchant,
                                       npc_hazmat, npc_agent, npc_guard,
                                       npc_elder, npc_worker, npc_citizen, bird_00)
+    rpg_assets/hero/<id>.bin          n x 32 hero strip (n <= 11 poses), hero_00
+                                      or hero_merc / hero_decker / hero_techie /
+                                      hero_medtech / hero_scav (Phase 4B)
+    rpg_assets/enemies/<id>.bin       96 x 32: idle | step | telegraph for
+                                      enemy_00..enemy_05, boss_00, boss_01
 Every .bin is "TMA1" + u16 w + u16 h (little-endian) + RGB565 LE pixels with
 0xF81F (magenta) transparent. index.txt is merged: running the tool once per
 sheet into the same --out accumulates ids (weapon numbers continue).
@@ -34,6 +39,14 @@ Layouts (--preset), each a starting point you can adjust with --exclude:
                       credit box skipped
     npcs_union        orange background with white divider boxes,
                       bottom-right credit box skipped
+    heroes            (Phase 4B) any flat / transparent background: each row of
+                      figures becomes one hero strip, up to 11 frames left to
+                      right in pose order (idle 0-1, walk 0-3, attack 0-1,
+                      dash 0-1, hurt) -> hero/hero_00.bin, or hero_<job>
+                      with --ids hero_merc,hero_decker,...
+    enemies           (Phase 4B) like NPCs: each row -> a 3-frame strip
+                      (idle | step | telegraph) for enemy_00..enemy_05 (the six
+                      archetypes) then boss_00 / boss_01 -> enemies/<id>.bin
 
 Slicing (default / --auto):
     Connected components of the foreground (8-connected). Pieces are joined
@@ -114,6 +127,9 @@ LARGE_AREA = 0.25   # ... or covers this share of the sheet (and > 64 px)
 MIN_FILL = 4        # outputs smaller than this (px) are not written
 WARN_FILL = 6       # ... and smaller than this get a warning
 
+HERO_POSES = 11
+HERO_IDS = ("hero_00",)
+ENEMY_IDS = ("enemy_00", "enemy_01", "enemy_02", "enemy_03", "enemy_04", "enemy_05", "boss_00", "boss_01")
 NPC_IDS = ("npc_medic", "npc_merchant", "npc_hazmat", "npc_agent", "npc_guard", "npc_elder", "npc_worker",
            "npc_citizen", "bird_00")
 
@@ -135,7 +151,10 @@ PRESETS = {
     "npcs_union": {"kind": "npcs", "bg": "corner", "corner": "tl", "tol": 40, "borders": True,
                    "exclude": [(0.64, 0.88, 1.0, 1.0)],
                    "ids": ("npc_guard", "npc_agent", "npc_hazmat", "npc_worker")},
+    "heroes": {"kind": "heroes", "bg": "corner", "corner": "tl", "tol": 40, "exclude": [], "ids": HERO_IDS},
+    "enemies": {"kind": "enemies", "bg": "corner", "corner": "tl", "tol": 40, "exclude": [], "ids": ENEMY_IDS},
 }
+FIGURE_KINDS = ("npcs", "heroes", "enemies")
 
 DEFAULT_OPTS = {"merge_gap": None, "grid": None, "cols": None, "gap": 0, "offset": (0, 0), "margin": 0,
                 "group": "auto", "allow_large": False}
@@ -500,7 +519,7 @@ def find_sprites(w, h, px, mask, preset, opts=None, skipped=None):
     opts = dict(DEFAULT_OPTS, **(opts or {}))
     skipped = skipped if skipped is not None else []
     merge = opts["merge_gap"] if opts["merge_gap"] is not None else preset.get("merge_gap", 0)
-    npcs = preset["kind"] == "npcs"
+    npcs = preset["kind"] in FIGURE_KINDS
     if opts["grid"] or opts["cols"]:
         tw, th = opts["grid"] or (None, None)
         if tw is None:
@@ -749,7 +768,25 @@ class Converter:
                   {"id": ident, "frames": [list(b[:4]) for b in boxes]}, scale, fill)
         return True
 
-    def npc(self, frames, ident, face=None, boxes=None):
+    def hero(self, frames, ident, boxes=None):
+        """Hero strip: up to HERO_POSES 32 x 32 frames (one shared scale, feet
+        on the bottom row) -> hero/<id>.bin."""
+        frames = frames[:HERO_POSES]
+        if not frames:
+            return False
+        boxes = (boxes or [(0, 0, len(f[0]), len(f)) for f in frames])[:HERO_POSES]
+        bw = max(len(f[0]) for f in frames)
+        bh = max(len(f) for f in frames)
+        up, down = scale_for(bw, bh, CELL, CELL)
+        sw, sh = bw * up // down, bh * up // down
+        if not self._fits(ident, boxes, sw, sh, need_h=True):
+            return False
+        cells = [place(f, CELL, CELL, up, down, bottom=True) for f in frames]
+        self._add(ident, "hero/%s.bin" % ident, CELL * len(cells), CELL, strip(cells, CELL, CELL), boxes,
+                  {"id": ident, "frames": [list(b[:4]) for b in boxes]}, (up, down), (sw, sh), self.face)
+        return True
+
+    def npc(self, frames, ident, face=None, boxes=None, folder="npcs"):
         if not frames:
             return False
         boxes = boxes or [(0, 0, len(f[0]), len(f)) for f in frames]
@@ -768,7 +805,7 @@ class Converter:
         item = {"id": ident, "frames": [list(b[:4]) for b in boxes]}
         if face:
             item["face"] = face
-        self._add(ident, "npcs/%s.bin" % ident, NPC_STRIP, CELL, strip(cells, CELL, CELL), boxes, item, (up, down),
+        self._add(ident, "%s/%s.bin" % (folder, ident), NPC_STRIP, CELL, strip(cells, CELL, CELL), boxes, item, (up, down),
                   (sw, sh), face or self.face)
         return True
 
@@ -802,9 +839,15 @@ def convert_auto(w, h, px, preset, conv, ids=None, extra_excl=(), opts=None):
         if i >= len(names):
             conv.skipped.extend((b, "unused") for b in figs)
             continue
+        if preset["kind"] == "heroes":
+            chosen = list(figs)[:HERO_POSES]
+            conv.skipped.extend((b, "unused") for b in figs if b not in chosen)
+            conv.hero([crop(w, px, mask, b) for b in chosen], names[i], boxes=chosen)
+            continue
         chosen = pick_frames(figs)
         conv.skipped.extend((b, "unused") for b in figs if b not in chosen)
-        conv.npc([crop(w, px, mask, b) for b in chosen], names[i], boxes=chosen)
+        conv.npc([crop(w, px, mask, b) for b in chosen], names[i], boxes=chosen,
+                 folder="enemies" if preset["kind"] == "enemies" else "npcs")
     return found
 
 
@@ -829,6 +872,10 @@ def convert_manifest(w, h, px, preset, conv, manifest):
             conv.projectile(frames[0], ident, boxes[0])
         elif ident.startswith("fx_exp_"):
             conv.explosion(frames, ident, boxes)
+        elif ident.startswith("hero_"):
+            conv.hero(frames, ident, boxes)
+        elif ident.startswith("enemy_") or ident.startswith("boss_"):
+            conv.npc(frames, ident, item.get("face"), boxes, folder="enemies")
         else:
             conv.npc(frames, ident, item.get("face"), boxes)
     return n
