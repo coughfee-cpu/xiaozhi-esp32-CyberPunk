@@ -469,7 +469,7 @@ constexpr int kWearables = 30;  // legacy id range; furniture ids start here
 constexpr int kBackgrounds = 10;
 inline constexpr const char* kBackgroundNames[kBackgrounds] = {
     "Neon Loft", "Rain Alley", "Synth Grid", "Akiba Night", "Chrome Lab",
-    "Sky-Spire", "Sewer Glow", "Arcade", "Server Garden", "Blackwall",
+    "Sky-Spire", "Sewer Glow", "Arcade", "Server Garden", "Dead-Grid",
 };
 inline uint16_t BackgroundPrice(int index) { return index == 0 ? 0 : static_cast<uint16_t>(80 + index * 20); }
 

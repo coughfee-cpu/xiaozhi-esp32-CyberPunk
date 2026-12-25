@@ -48,6 +48,8 @@
 #include "music_player.h"
 #include "sd_voice.h"
 #include "save_mirror.h"
+#include "rpg_cache.h"
+#include "rpg_game.h"
 #include "tama_cache.h"
 #include "tama_game.h"
 #include "wifi_board.h"
@@ -370,6 +372,7 @@ private:
         deck_backlight()->SetLevel(0);
         CyberdeckSettings::GetInstance().FlushNow();  // pending debounced writes
         TamaGame::GetInstance().FlushNow();           // pet + last simulated RTC minute
+        RpgGame::GetInstance().FlushNow();            // [ RPG ] character (NVS "rpg")
         SaveMirror::GetInstance().FlushNow();         // the same, onto /sdcard/save/
         g_pwr_off_magic = kPwrOffMagic;  // survives a brown-out reset, not a power loss
         // Holding PWR keeps the board powered through the button, so it only
@@ -585,8 +588,9 @@ private:
         mcp.AddTool(
             "self.cyberdeck.get_status",
             "Get the Cyberdeck status: active tab, battery percent and charging state, Work/DND "
-            "mode, Anya affection and boredom, Wi-Fi, daily steps, MP3 player and the [ TAMA ] "
-            "pet summary. The RPG field is a placeholder until that module ships.",
+            "mode, Anya affection and boredom, Wi-Fi, daily steps, MP3 player, the [ RPG ] lane "
+            "summary (zone, job, level, HP, weapon, relic pity, care buff, SD art) and the "
+            "[ TAMA ] pet summary.",
             PropertyList(), [this](const PropertyList&) -> ReturnValue {
                 static const char* tabs[] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
                 auto cfg = CyberdeckSettings::GetInstance().Get();
@@ -642,7 +646,7 @@ private:
                 if (int32_t t = behavior.temperature_deci_c(); t != AnyaBehaviorManager::kNoTemp) {
                     cJSON_AddNumberToObject(root, "board_temp_c", t / 10.0);
                 }
-                cJSON_AddStringToObject(root, "rpg", "not installed (Phase 4)");
+                cJSON_AddItemToObject(root, "rpg", RpgGame::GetInstance().SummaryJson());
                 cJSON_AddItemToObject(root, "tama", TamaGame::GetInstance().StatusJson());
                 return root;
             });
@@ -691,7 +695,24 @@ private:
 
         RegisterMusicTools(mcp);
         RegisterTamaTools(mcp);
+        RegisterRpgTools(mcp);
         RegisterAudioTools();
+    }
+
+    // self.rpg.get_status: read-only (Phase 4A). The lane is played by touch.
+    __attribute__((noinline)) void RegisterRpgTools(McpServer& mcp) {
+        mcp.AddTool(
+            "self.rpg.get_status",
+            "Get the [ RPG ] side-scrolling cyberpunk lane game status: zone, job, level, EXP, HP, "
+            "ATK, crit, equipped weapon and cyberware, scrap, kills, elite kills and the relic pity "
+            "counter, knockouts, athletics XP from real steps, coins paid into the shared wallet, "
+            "Data-Snacks given to Anya, whether good [ TAMA ] pet care is giving the +10% EXP / "
+            "rare-drop buff, which Metro zones are open (and what a locked one needs), the "
+            "inventory with rarities, whether optional SD art is loaded, and the date. Read-only: "
+            "the user plays it by touch.",
+            PropertyList(), [](const PropertyList&) -> ReturnValue {
+                return RpgGame::GetInstance().StatusJson();
+            });
     }
 
     // self.music.*: lets the assistant browse and drive the [ MP3 ] player.
@@ -1192,6 +1213,7 @@ private:
             }
         });
         TamaCache::GetInstance().StartPreload();  // SD art -> PSRAM, off the LVGL task
+        RpgCache::GetInstance().StartPreload();   // /sdcard/rpg_assets + /sdcard/maps -> PSRAM
         MusicPlayer::GetInstance().Start();  // scans the card; shows "NO SD" without one
         // Online radio / podcasts / music API / DJ (lookups on core 0).
         OnlineAudio::GetInstance().SetStatusProvider([this](int& battery, int& steps) {

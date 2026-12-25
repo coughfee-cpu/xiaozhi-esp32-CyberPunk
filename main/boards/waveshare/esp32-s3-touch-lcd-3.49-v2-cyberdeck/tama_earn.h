@@ -25,25 +25,32 @@ enum Source : uint8_t {
     kEvolve,      // one-off bonus on reaching a higher stage
     kOther,       // play tips
     kExplore,     // EXPLORE outing coin finds (capped; PR #41)
+    kRpg,         // [ RPG ] kills, bosses, SALVAGE ALL, scrap sales (capped; Phase 4A)
     kSources
 };
 // Sources the v7 save's earn_today[] array holds (kSteps..kOther). kExplore
 // (PR #41) is counted in PetState v8's earn_explore, so the v7 layout stays.
 constexpr int kV7Sources = 9;
 static_assert(kExplore == kV7Sources, "new sources go after the v7 ones");
+// kRpg (Phase 4A) lives in PetState v8's former reserved11 (earn_rpg): same
+// size, still save v8.
+static_assert(kRpg == kExplore + 1 && kSources == kV7Sources + 2, "v8 holds exactly two later sources");
 
 inline const char* SourceId(int s) {
     static const char* const kIds[kSources] = {"steps",     "step_bonus", "train", "spar", "adventure",
-                                               "colosseum", "care",       "evolve", "other", "explore"};
+                                               "colosseum", "care",       "evolve", "other", "explore", "rpg"};
     return s >= 0 && s < kSources ? kIds[s] : "?";
 }
 
 // EXPLORE coin finds (PR #41): at most this much a day.
 constexpr uint16_t kExploreDailyCapValue = 80;
+// [ RPG ] coins (Phase 4A): at most this much a day into the shared wallet.
+constexpr uint16_t kRpgDailyCapValue = 250;
 
 // Daily caps in credits (0: uncapped; those are limited by DP, cooldowns or
 // one-off events).
-inline constexpr uint16_t kDailyCap[kSources] = {0, 100, 150, 0, 0, 0, 40, 0, 0, kExploreDailyCapValue};
+inline constexpr uint16_t kDailyCap[kSources] = {0, 100, 150, 0, 0, 0, 40, 0, 0, kExploreDailyCapValue,
+                                                     kRpgDailyCapValue};
 
 // What is still payable today: min(want, cap - earned), never negative.
 inline int Capped(int want, int earned_today, int cap) {

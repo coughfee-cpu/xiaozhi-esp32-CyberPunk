@@ -207,6 +207,16 @@ void TamaGame::CatchUpLocked(time_t now) {
     }
 }
 
+uint32_t TamaGame::Credits() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return engine_.state().credits;
+}
+
+bool TamaGame::GoodCare() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return loaded_ && engine_.good_care();
+}
+
 void TamaGame::FlushNow() {
     // Shutdown handlers may run while another task holds the lock: skip
     // rather than deadlock (the periodic save is at most 5 min old).

@@ -1394,7 +1394,7 @@ void DrawBackground(uint16_t* out, int w, int h, int index) {
             Floor(c, 0x1A2A1A, 0x39FF88, false);
             break;
         }
-        case 9: {  // Blackwall: red glitch void
+        case 9: {  // Dead-Grid: red glitch void
             VGradient(c, 0, kFloorY, 0x000000, 0x2A0008);
             for (int i = 0; i < 40; i++) {
                 int y = static_cast<int>(r.Next(kFloorY)), x = static_cast<int>(r.Next(w));

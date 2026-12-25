@@ -13,8 +13,9 @@ A custom cyberpunk pocket AI cyberdeck built on the **Waveshare ESP32-S3-Touch-L
 
 ### 🐾 Offline Cyberpunk Tamagotchi & RPG
 * **SD-Backed Persistence:** Pet states, stats, and progression persist cleanly on the microSD card.
-* **Evolution & Customization:** Multiple evolution lines, high-detail sprite sheets, selectable SD-card backgrounds, and equippable wearables/items.
+* **Evolution & Customization:** Multiple evolution lines, optional SD-card sprite frames, procedural and festival rooms, and placeable house furniture.
 * **Interactive Care & Exploration:** Feed, play, tap-to-boost happiness, shop with earned currency, and send your companion on explorations.
+* **Side-Scrolling Lane RPG (Phase 4A):** Walk five neon zones, fight telegraphed enemies with ATK / two job skills / DASH counters, ride the Metro, collect five-tier loot, and spend the same wallet as the pet. Good pet care and real steps help your runner.
 
 ### 🎵 Standalone MP3 Player & Visualizers
 * **Local SD Playback:** Plays MP3 tracks directly from the microSD card with repeat modes and album art support.
@@ -45,10 +46,14 @@ Format your microSD card as **FAT32** and organize your media and game assets in
 
 ```text
 /sdcard/
-├── music/          # MP3 audio files and album cover art
-├── backgrounds/    # Custom Tamagotchi background images
-└── saves/          # Offline Tamagotchi & RPG save data
+├── music/          # MP3 / WAV files and album cover art
+├── save/           # Written by the firmware: settings.txt, tama.sav, rpg.sav (backups of NVS)
+├── tama/           # Optional pet / room / food art (tools/tama_assets.py)
+├── tama_sprites/   # Optional pet pose frames + rule tables (tools/convert_tama_sprites.py)
+├── rpg_assets/     # Optional RPG weapons, NPCs, effects (scripts/convert_rpg_sprites.py)
+└── maps/           # Optional RPG parallax strips zone_1.bin .. zone_5.bin
 ```
+Everything except `music/` is optional: without it the firmware draws procedural art. Convert only art you own or are licensed to use; the converters run on your PC and nothing they produce belongs in the repository.
 (Note: Keep Wi-Fi credentials and personal tokens configured locally via NVS/device setup—never commit secrets into the repository.)  
 
 🚀 Building & Flashing
@@ -95,9 +100,11 @@ Note on Wake Words: The assistant nickname in the console only changes how the A
 
 [x] Phase 2: SD-card MP3 player, DRIVE / MATRIX / CITY visualizers, album art, and audio optimization
 
-[x] Phase 3: Offline cyberpunk Tamagotchi, evolution trees, shop/inventory, wearables, and exploration
+[x] Phase 3: Offline cyberpunk Tamagotchi, evolution trees, battles, shop/inventory, house furniture, and exploration
 
-[ ] Phase 4: Cyberpunk RPG (combat encounters, stats/leveling, cyberware/gear loadouts, and shared economy)
+[x] Phase 4A: Side-scrolling lane RPG slice (5 zones, Metro, telegraphed combat, 5 jobs Tier 1, loot + Relic pity, shared wallet, rpg.sav)
+
+[ ] Phase 4B: Tier 2-3 jobs, life skills, weather & events, RTC aging, daily step chests, Safehouse builder
 
 🙏 Credits & Acknowledgements
 Built upon the open-source XiaoZhi ESP32 voice assistant framework.

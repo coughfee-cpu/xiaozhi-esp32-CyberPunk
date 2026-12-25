@@ -121,7 +121,7 @@ ES7210 reference channel. The Cyberdeck differences are:
   file is refreshed at most once a minute after a save, and on a PWR power-off.
 - `[ TAMA ]`: Cyberpunk virtual pet (see below). The TAMA tab label blinks red
   when the pet needs care.
-- `[ RPG ]`: placeholder for Phase 4.
+- `[ RPG ]`: side-scrolling lane RPG, Phase 4A (see "RPG" below).
 
 ### Responsiveness
 
@@ -463,7 +463,7 @@ ES7210 reference channel. The Cyberdeck differences are:
     Ultimate Cup (V+, 4), Mega Masters (VI+, 4). Rounds get harder; a loss
     ends the run. Winning gives a trophy, credits (150 / 300 / 500 / 1000)
     and, the first time, Neon Headphones / the Arcade room / a Gold Crown /
-    the Blackwall room + Gold Halo. Trophies are kept as ids (Mega Masters =
+    the Dead-Grid room + Gold Halo. Trophies are kept as ids (Mega Masters =
     4, needed for Super Ultimate). Two 2v2 **tag cups** (Tag Cup IV+, 3
     rounds; Tag Masters VI+, 4): the pet and a stage-matched CPU ally (left)
     face two foes (right); each team has one 30 HP pool bar, and a match
@@ -760,3 +760,58 @@ Each event picks the `_master` or `_coughfee` variant at random. A plain
   rise, or a reading above a full cell, as charging.
 - If touch comes out mirrored after the landscape rotation, change
   `DISPLAY_LANDSCAPE_ROTATION` to `LV_DISPLAY_ROTATION_270`.
+
+## RPG (Phase 4A)
+
+A lane RPG on the `[ RPG ]` tab (640 × 150). All names are original.
+
+**Screen.** The left 430 px is the street: tap the left / right edge to walk (hold to keep
+walking), tap an NPC, kiosk, crate, scrap node or enemy to go there and use it. The right
+panel shows the zone, HP, the shared `¥` wallet (the TAMA credits), level / EXP and a green
+dot while your pet's good care buffs you. Below it: **ATK**, **SK1**, **SK2** (job skills with
+cooldown bars) and **DASH**. MENU opens the drawer (GEAR / ZONE / JOB); the street pauses
+while it is open.
+
+**Fighting.** Enemies walk up and fight on their own; you auto-attack every 0.9 s. Every enemy
+strike is announced 1.2 s ahead with a red `!` and a filling bar: press **DASH** inside that
+window to dodge and counter-crit (250 % ATK + stun). A stun skill also cancels the strike.
+At 0 HP you wake up in Neon Alley at full HP; nothing is lost.
+
+**Zones and Metro.** Neon Alley (hub: ramen stall heals, Mod-Doc K fits your best cyberware,
+Fixer Mama-V changes jobs, the Merchant buys 10 scrap), Akiba Grid (boss: Scrapyard Goliath),
+Undercity Sewer (Lv 8 + the Goliath), Chrome Docks (Lv 15; boss: Dead-Grid Warden MK-IV),
+Sky-Spire (Lv 25 + the Warden). Travel at a Metro Kiosk; the end of a street starts a new
+patrol.
+
+**Jobs.** Merc, Decker, Techie, Medtech, Scav, two skills each (Tier 2 / 3 come in Phase 4B).
+
+**Loot.** Salvage 65 %, Mil-Spec 22 %, Prototype 9 %, Black-Market 3.2 %, Relic 0.8 %; the
+50th elite / boss kill without a Relic always drops one. GEAR: tap a tile, then EQUIP /
+UNEQUIP, or GIVE ANYA for a Data-Snack (+15 affection). SALVAGE ALL turns unequipped grey +
+green gear into scrap and credits.
+
+**Shared progress.** Credits go to the TAMA wallet (daily cap 250 from the RPG). A pet in good
+care gives +10 % EXP, +5 % crit and better drop odds; every 100 real steps give +10 Athletics XP
+(more max HP).
+
+**Saves.** NVS namespace `rpg`, mirrored to `/sdcard/save/rpg.sav`; restored from the card only
+if NVS has none (e.g. after a full flash). Saved on zone changes, level-ups, bosses, equips,
+salvage, the end of a fight and power-off.
+
+**Optional art** (`scripts/convert_rpg_sprites.py`, run on your PC with your own licensed
+sheets; never commit them or the output):
+
+```bash
+python3 scripts/convert_rpg_sprites.py --preset weapons_scifi my_weapons.png --out out_sd
+```
+
+Presets: `weapons_scifi`, `weapons_fantasy`, `weapons_compact`, `weapons_scrap`, `npcs_town`,
+`npcs_civilians`, `npcs_union` (each skips its sheet's credit / header area), or `--manifest
+boxes.json` for exact boxes and `--auto` for a plain grid. Copy `out_sd/rpg_assets/` to the card.
+It writes `index.txt` (`id=path [left|right]`), `weapons/wpn_NN.bin` (24 × 24),
+`weapons/proj_NN.bin` (16 × 16), `weapons/fx_exp_*.bin` and `npcs/<id>.bin` (three 32 × 32
+frames). `/sdcard/maps/zone_1.bin` .. `zone_5.bin` (TMA1, 96 px high) replace the far skyline.
+Anything missing is drawn procedurally.
+
+**MCP.** `self.cyberdeck.get_status` has an `rpg` summary; `self.rpg.get_status` returns the
+full state (zones, inventory, kills, pity, coins earned). Both are read-only.

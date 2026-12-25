@@ -11,6 +11,7 @@
 #include <esp_timer.h>
 #include <wifi_manager.h>
 
+#include "rpg_game.h"
 #include "application.h"
 #include "battery_monitor.h"
 #include "config.h"
@@ -68,6 +69,7 @@ void AnyaBehaviorManager::Start(CyberdeckDisplay* display, Qmi8658* imu, Battery
     }
     LoadSteps();
     TamaGame::GetInstance().Load();  // NVS "tama" + offline catch-up from the RTC
+    RpgGame::GetInstance().Load();   // NVS "rpg" (or /sdcard/save/rpg.sav after a full flash)
     bored_threshold_min_ = RandomBoredThreshold();
     last_interaction_us_ = esp_timer_get_time();
     if (xTaskCreate([](void* arg) { static_cast<AnyaBehaviorManager*>(arg)->Task(); },
@@ -381,6 +383,14 @@ void AnyaBehaviorManager::TickSecond() {
         tama_due_ = false;
         // [ TAMA ] care ticks (RTC minutes), steps -> credits, throttled NVS save.
         TamaGame::GetInstance().Tick(static_cast<uint32_t>(daily_steps_.load()), Today());
+    }
+    if (slow_due) {
+        // [ RPG ]: steps -> Athletics XP, coins -> the shared wallet, the care
+        // buff, the throttled NVS save; Data-Snacks given in GEAR cheer Anya up.
+        if (int gift = RpgGame::GetInstance().Service(static_cast<uint32_t>(daily_steps_.load()), Today()); gift > 0) {
+            AddAffection(gift);
+            SetMood(Mood::kHappy, 8);
+        }
     }
     // The temperature is only shown on the top bar: not read while locked.
     if (imu_ != nullptr && !low_power_ && ++temp_ticks_ >= kTempPollSeconds) {

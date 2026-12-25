@@ -12,6 +12,8 @@
 //                 that line; anything malformed / out of range is dropped
 //   tama.sav      "TMSV" + u32 length + u32 CRC-32 + the raw PetState blob
 //                 (exactly what NVS "tama"/"pet" holds; Engine::Load checks it)
+//   rpg.sav       "RPSV" + u32 length + u32 CRC-32 + the rpg::SaveData blob
+//                 (NVS "rpg"/"save"; rpg::ParseSave checks it, Phase 4A)
 namespace save_format {
 
 struct SettingsMirror {
@@ -34,11 +36,13 @@ std::string FormatSettings(const SettingsMirror& s);
 bool ParseSettings(const char* text, size_t len, SettingsMirror& out);
 
 constexpr uint32_t kBlobMagic = 0x56534D54;  // "TMSV" little-endian
+constexpr uint32_t kRpgBlobMagic = 0x56535052;  // "RPSV" little-endian
 constexpr size_t kBlobHeader = 12;
 constexpr size_t kMaxBlob = 4096;
-std::vector<uint8_t> FrameBlob(const void* payload, size_t len);
+std::vector<uint8_t> FrameBlob(const void* payload, size_t len, uint32_t magic = kBlobMagic);
 // false: wrong magic, length or CRC. On success `payload` points into `data`.
-bool UnframeBlob(const uint8_t* data, size_t size, const uint8_t** payload, size_t* len);
+bool UnframeBlob(const uint8_t* data, size_t size, const uint8_t** payload, size_t* len,
+                 uint32_t magic = kBlobMagic);
 
 }  // namespace save_format
 

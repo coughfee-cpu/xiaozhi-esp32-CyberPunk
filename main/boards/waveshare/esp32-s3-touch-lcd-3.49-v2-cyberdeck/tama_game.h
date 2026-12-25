@@ -47,6 +47,10 @@ public:
 
     tama::Result Do(const std::function<tama::Result(tama::Engine&)>& action);
     tama::PetState Snapshot() const;
+    // Cheap reads for the [ RPG ] tab (Phase 4A): the shared wallet and the
+    // pet's care quality (tama::Engine::good_care; false until loaded).
+    uint32_t Credits() const;
+    bool GoodCare() const;
     // Copy of the engine for read-only queries (alert(), species(), ...).
     tama::Engine EngineCopy() const;
     // Local date as yyyymmdd, 0 while the clock is unknown (festival rooms,

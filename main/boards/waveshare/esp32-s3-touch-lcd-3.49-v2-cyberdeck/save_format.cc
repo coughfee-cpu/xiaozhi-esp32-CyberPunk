@@ -159,9 +159,9 @@ bool ParseSettings(const char* text, size_t len, SettingsMirror& out) {
     return true;
 }
 
-std::vector<uint8_t> FrameBlob(const void* payload, size_t len) {
+std::vector<uint8_t> FrameBlob(const void* payload, size_t len, uint32_t magic) {
     std::vector<uint8_t> out(kBlobHeader + len);
-    PutU32(out.data(), kBlobMagic);
+    PutU32(out.data(), magic);
     PutU32(out.data() + 4, static_cast<uint32_t>(len));
     PutU32(out.data() + 8, Crc32(static_cast<const uint8_t*>(payload), len));
     if (len > 0) {
@@ -170,8 +170,8 @@ std::vector<uint8_t> FrameBlob(const void* payload, size_t len) {
     return out;
 }
 
-bool UnframeBlob(const uint8_t* data, size_t size, const uint8_t** payload, size_t* len) {
-    if (data == nullptr || size < kBlobHeader || GetU32(data) != kBlobMagic) {
+bool UnframeBlob(const uint8_t* data, size_t size, const uint8_t** payload, size_t* len, uint32_t magic) {
+    if (data == nullptr || size < kBlobHeader || GetU32(data) != magic) {
         return false;
     }
     const uint32_t n = GetU32(data + 4);

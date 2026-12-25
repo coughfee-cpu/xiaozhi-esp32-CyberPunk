@@ -15,6 +15,7 @@
 
 #include "config.h"
 #include "cyberdeck_settings.h"
+#include "rpg_game.h"
 #include "save_format.h"
 #include "tama_game.h"
 
@@ -25,6 +26,7 @@ namespace {
 constexpr const char* kDir = SD_MOUNT_POINT "/save";
 constexpr const char* kSettingsPath = SD_MOUNT_POINT "/save/settings.txt";
 constexpr const char* kTamaPath = SD_MOUNT_POINT "/save/tama.sav";
+constexpr const char* kRpgPath = SD_MOUNT_POINT "/save/rpg.sav";
 constexpr size_t kMaxSettingsFile = 2048;
 constexpr uint32_t kTaskStack = 5120;  // FATFS write path + a PetState copy
 constexpr UBaseType_t kTaskPriority = 1;
@@ -113,6 +115,10 @@ void SaveMirror::RestoreAndStart(bool sd_mounted, const std::function<void(int v
         save_format::UnframeBlob(data.data(), data.size(), &payload, &len)) {
         TamaGame::GetInstance().SetSdFallback(payload, len);
     }
+    // The [ RPG ] character: RpgGame uses it only if NVS "rpg" has none.
+    if (ReadFile(kRpgPath, data, save_format::kBlobHeader + save_format::kMaxBlob)) {
+        RpgGame::GetInstance().SetSdFallback(data.data(), data.size());
+    }
     ready_.store(true);
     if (xTaskCreatePinnedToCore([](void* arg) { static_cast<SaveMirror*>(arg)->Task(); }, "save_mirror",
                                 kTaskStack, this, kTaskPriority, &task_, 0) != pdPASS) {
@@ -141,6 +147,13 @@ void SaveMirror::RequestTama() {
     }
 }
 
+void SaveMirror::RequestRpg() {
+    want_rpg_.store(true);
+    if (TaskHandle_t t = task_; t != nullptr) {
+        xTaskNotifyGive(t);
+    }
+}
+
 void SaveMirror::Task() {
     for (;;) {
         // Wake on a request, or after a minute to retry a rate-limited pet write.
@@ -163,6 +176,9 @@ void SaveMirror::WritePending(bool force_tama) {
     }
     if (want_settings_.exchange(false) && !WriteSettings()) {
         want_settings_.store(true);  // retried on the next request / minute
+    }
+    if (want_rpg_.exchange(false) && !WriteRpg() && RpgGame::GetInstance().loaded()) {
+        want_rpg_.store(true);
     }
     if (want_tama_.load()) {
         const int64_t now = esp_timer_get_time();
@@ -204,5 +220,19 @@ bool SaveMirror::WriteTama() {
         return false;
     }
     ESP_LOGI(TAG, "Pet mirrored to %s", kTamaPath);
+    return true;
+}
+
+bool SaveMirror::WriteRpg() {
+    auto& game = RpgGame::GetInstance();
+    if (!game.loaded()) {
+        return false;  // never back up a blank character before the save loaded
+    }
+    const rpg::SaveData st = game.Snapshot();
+    const std::vector<uint8_t> framed = rpg::FrameSave(st);
+    if (!WriteFileAtomic(kRpgPath, framed.data(), framed.size())) {
+        return false;
+    }
+    ESP_LOGI(TAG, "RPG mirrored to %s", kRpgPath);
     return true;
 }

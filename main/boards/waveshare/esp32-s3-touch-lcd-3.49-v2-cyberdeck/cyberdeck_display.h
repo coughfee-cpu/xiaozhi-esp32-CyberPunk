@@ -11,6 +11,7 @@
 #include "lock_gesture.h"
 #include "lcd_display.h"
 #include "mp3_page.h"
+#include "rpg_page.h"
 #include "tama_page.h"
 
 class CyberdeckBacklight;
@@ -94,7 +95,6 @@ private:
     void BuildStatusBar(lv_obj_t* screen);
     void BuildAnyaPage(lv_obj_t* page);
     void BuildSetPage(lv_obj_t* page);
-    void BuildPlaceholderPage(lv_obj_t* page, const char* title, const char* subtitle);
     void RefreshSettingsWidgets();
     void UpdateBatteryWidgets();
     void UpdateTempAndSteps();  // LVGL lock held
@@ -103,10 +103,14 @@ private:
     void OnSleepCheck();   // 500 ms, LVGL task
     void OnMp3Tick();      // 66 ms (15 FPS cap), LVGL task
     void OnTamaTick();     // 125 ms (8 FPS; 40 ms during a TAMA battle), LVGL task
+    void OnRpgTick();      // 40 ms (25 FPS lane), LVGL task
     // Run the MP3 / visualizer and TAMA habitat timers only while their tab is
     // shown and the screen is awake (LVGL lock held).
     void UpdateMp3TimerLocked();
     void UpdateTamaTimerLocked();
+    // [ RPG ] lane timer: runs only while the RPG tab is shown and the screen
+    // is awake (called from UpdateMp3TimerLocked, like the TAMA timer).
+    void UpdateRpgTimerLocked();
     // Touch pressed or a scroll in progress (LVGL task); also stored in ui_busy_.
     bool RefreshUiBusyLocked();
     // Apply a volume off the LVGL task (coalesced); `commit` also saves it.
@@ -132,6 +136,7 @@ private:
     AnyaSprite sprite_;
     Mp3Page mp3_page_;
     TamaPage tama_page_;
+    RpgPage rpg_page_;
     int64_t last_mp3_tick_us_ = 0;
 
     Tab active_tab_ = kTabAnya;
@@ -187,6 +192,8 @@ private:
     lv_timer_t* tama_timer_ = nullptr;
     bool tama_timer_running_ = true;  // lv_timer_create() starts it running
     uint32_t tama_period_ms_ = TamaPage::kTickMs;
+    lv_timer_t* rpg_timer_ = nullptr;
+    bool rpg_timer_running_ = true;
     lv_draw_buf_t draw_bufs_[2] = {};
     std::atomic<bool> ui_busy_{false};             // read by UpdateStatusBar (main task)
     std::atomic<bool> status_deferred_{false};

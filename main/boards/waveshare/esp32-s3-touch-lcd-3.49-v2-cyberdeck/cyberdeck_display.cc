@@ -31,6 +31,8 @@
 #include "cyberdeck_settings.h"
 #include "lvgl_theme.h"
 #include "music_player.h"
+#include "rpg_game.h"
+#include "tama_game.h"
 #include "sd_voice.h"
 
 #define TAG "CyberdeckDisplay"
@@ -475,6 +477,9 @@ CyberdeckDisplay::~CyberdeckDisplay() {
     if (tama_timer_ != nullptr) {
         lv_timer_delete(tama_timer_);
     }
+    if (rpg_timer_ != nullptr) {
+        lv_timer_delete(rpg_timer_);
+    }
 }
 
 // ============================================================== layout
@@ -559,7 +564,45 @@ void CyberdeckDisplay::SetupUI() {
         }
         app.Schedule([sound]() { Application::GetInstance().PlaySound(sound); });
     });
-    BuildPlaceholderPage(pages_[kTabRpg], "[ RPG ]", "Neon Slums map loads in Phase 4");
+    rpg_page_.Build(pages_[kTabRpg]);
+    rpg_page_.SetSfx([](RpgPage::Sfx sfx) {
+        // Same gate as TAMA: speaker free (idle / starting / pairing, never a
+        // voice session or the wake word's listening), no music, no SD clip,
+        // DND off; the global volume applies (Application::PlaySound).
+        auto& app = Application::GetInstance();
+        auto& music = MusicPlayer::GetInstance();
+        bool music_audible = music.state() == MusicPlayer::State::kPlaying && !music.held();
+        if (!cyberdeck::StateAllowsSfx(app.GetDeviceState()) || music_audible ||
+            SdVoice::GetInstance().IsPlaying() || CyberdeckSettings::GetInstance().Get().dnd) {
+            return;
+        }
+        static int64_t last_us = 0;
+        const int64_t now = esp_timer_get_time();
+        const bool minor = sfx == RpgPage::Sfx::kButton || sfx == RpgPage::Sfx::kHit;
+        if (minor && now - last_us < static_cast<int64_t>(TAMA_SFX_MIN_GAP_MS) * 1000) {
+            return;
+        }
+        last_us = now;
+        std::string_view sound = Lang::Sounds::OGG_POPUP;
+        switch (sfx) {
+            case RpgPage::Sfx::kCrit:
+            case RpgPage::Sfx::kCounter:
+            case RpgPage::Sfx::kDodge:
+                sound = Lang::Sounds::OGG_EXCLAMATION;
+                break;
+            case RpgPage::Sfx::kHurt:
+            case RpgPage::Sfx::kDefeat:
+                sound = Lang::Sounds::OGG_VIBRATION;
+                break;
+            case RpgPage::Sfx::kLoot:
+            case RpgPage::Sfx::kLevel:
+                sound = Lang::Sounds::OGG_SUCCESS;
+                break;
+            default:
+                break;
+        }
+        app.Schedule([sound]() { Application::GetInstance().PlaySound(sound); });
+    });
     mp3_page_.Build(pages_[kTabMp3]);
     BuildSetPage(pages_[kTabSet]);
 
@@ -596,6 +639,10 @@ void CyberdeckDisplay::SetupUI() {
     tama_timer_ = lv_timer_create([](lv_timer_t* t) {
         static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnTamaTick();
     }, TamaPage::kTickMs, this);
+    // RPG lane: 25 FPS, same pause rule.
+    rpg_timer_ = lv_timer_create([](lv_timer_t* t) {
+        static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnRpgTick();
+    }, RpgPage::kTickMs, this);
     UpdateMp3TimerLocked();
 }
 
@@ -790,21 +837,6 @@ void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
     lv_obj_add_event_cb(chip, OnBatteryChipClicked, LV_EVENT_CLICKED, this);
 }
 
-void CyberdeckDisplay::BuildPlaceholderPage(lv_obj_t* page, const char* title,
-                                            const char* subtitle) {
-    lv_obj_t* frame = lv_obj_create(page);
-    StylePlain(frame, kColorPanel);
-    lv_obj_set_size(frame, 628, CYBERDECK_VIEW_HEIGHT - 12);
-    lv_obj_center(frame);
-    lv_obj_set_style_border_color(frame, lv_color_hex(kColorMagenta), 0);
-    lv_obj_set_style_border_width(frame, 1, 0);
-    lv_obj_set_style_radius(frame, 4, 0);
-    lv_obj_t* t = MakeLabel(frame, title, kColorMagenta);
-    lv_obj_align(t, LV_ALIGN_CENTER, 0, -14);
-    lv_obj_t* s = MakeLabel(frame, subtitle, kColorDim);
-    lv_obj_align(s, LV_ALIGN_CENTER, 0, 14);
-}
-
 void CyberdeckDisplay::BuildSetPage(lv_obj_t* page) {
     // Row 1: brightness + volume sliders
     brightness_label_ = MakeLabel(page, "BRIGHT", kColorCyan);
@@ -971,8 +1003,27 @@ void CyberdeckDisplay::UpdateTamaTimerLocked() {
     }
 }
 
+void CyberdeckDisplay::UpdateRpgTimerLocked() {
+    if (rpg_timer_ == nullptr) {
+        return;
+    }
+    bool run = !asleep_ && active_tab_ == kTabRpg;
+    if (run == rpg_timer_running_) {
+        return;
+    }
+    rpg_timer_running_ = run;
+    if (run) {
+        rpg_page_.OnShown();
+        lv_timer_resume(rpg_timer_);
+        lv_timer_ready(rpg_timer_);
+    } else {
+        lv_timer_pause(rpg_timer_);
+    }
+}
+
 void CyberdeckDisplay::UpdateMp3TimerLocked() {
     UpdateTamaTimerLocked();
+    UpdateRpgTimerLocked();
     if (mp3_timer_ == nullptr) {
         return;
     }
@@ -1657,6 +1708,20 @@ void CyberdeckDisplay::OnTamaTick() {
         tama_period_ms_ = period;
         lv_timer_set_period(tama_timer_, period);
     }
+}
+
+void CyberdeckDisplay::OnRpgTick() {
+    if (asleep_ || active_tab_ != kTabRpg) {
+        return;
+    }
+    // The shared wallet: a cheap read under TamaGame's own lock (never the RPG lock).
+    static int64_t last_wallet_us = 0;
+    const int64_t now = esp_timer_get_time();
+    if (now - last_wallet_us > 500 * 1000) {
+        last_wallet_us = now;
+        rpg_page_.SetWallet(TamaGame::GetInstance().Credits());
+    }
+    rpg_page_.Tick();
 }
 
 void CyberdeckDisplay::OnSleepCheck() {
