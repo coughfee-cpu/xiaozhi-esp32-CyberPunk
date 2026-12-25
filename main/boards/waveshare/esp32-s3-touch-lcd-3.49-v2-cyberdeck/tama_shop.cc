@@ -87,6 +87,10 @@ Shelf ShelfFor(Category c, int32_t seed_day, season::Festival fest, const Owned&
         default:
             return shelf;
     }
+    if (shelf.featured >= 0 &&
+        (c == Category::kBg ? OwnsRoom(owned, shelf.featured) : OwnsAcc(owned, shelf.featured))) {
+        shelf.featured = -1;  // bought: it lives under HOME now (PR #40)
+    }
     if (shelf.featured >= 0) {
         shelf.item[shelf.count++] = shelf.featured;
     }
@@ -142,6 +146,56 @@ const char* ActionVerb(Category c, bool shop) {
         case Category::kSupp: return "USE";
         default: return "EQUIP";
     }
+}
+
+bool IsConsumable(Category c) { return c == Category::kFood || c == Category::kSnack || c == Category::kSupp; }
+
+bool FreeItem(Category c, int id) {
+    switch (c) {
+        case Category::kFood: return id >= 0 && id < kMeals && MealInfo(id).price == 0;
+        case Category::kSnack: return id >= 0 && id < kAllSnacks && SnackInfo(id).price == 0;
+        case Category::kSupp: return id >= 0 && id < kSupps && kSuppTable[id].price == 0;
+        default: return false;
+    }
+}
+
+int FeedItems(Category c, const Stock& stock, int* out, int max) {
+    if (!IsConsumable(c) || out == nullptr) return 0;
+    const int count = ItemCount(c);
+    const int* have = c == Category::kFood ? stock.meal : c == Category::kSnack ? stock.snack : stock.supp;
+    int n = 0;
+    for (int pass = 0; pass < 2; pass++) {  // free basics first, then the stocked items
+        for (int id = 0; id < count && n < max; id++) {
+            const bool free = FreeItem(c, id);
+            if (pass == 0 ? free : (!free && have[id] > 0)) out[n++] = id;
+        }
+    }
+    return n;
+}
+
+Category HomeCategory(HomeTab t) {
+    switch (t) {
+        case HomeTab::kBg: return Category::kBg;
+        case HomeTab::kAcc: return Category::kAcc;
+        default: return Category::kCount;
+    }
+}
+
+int HomeItems(HomeTab t, const Owned& owned, int* out, int max) {
+    if (out == nullptr || max <= 0) return 0;
+    int n = 0;
+    if (t == HomeTab::kBg) {
+        out[n++] = kHomeAuto;
+        for (int r = 0; r < kRooms && n < max; r++) {
+            if (OwnsRoom(owned, r)) out[n++] = r;
+        }
+    } else if (t == HomeTab::kAcc) {
+        out[n++] = kHomeNone;
+        for (int i = 0; i < kAccItems && n < max; i++) {
+            if (OwnsAcc(owned, i)) out[n++] = i;
+        }
+    }
+    return n;
 }
 
 }  // namespace tama::shop

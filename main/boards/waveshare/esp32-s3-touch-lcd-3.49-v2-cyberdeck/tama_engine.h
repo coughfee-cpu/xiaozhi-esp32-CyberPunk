@@ -316,6 +316,14 @@ public:
     // Today's SHOP shelf (tama_shop.h) for local date `yyyymmdd` (0: clock
     // unknown, the pet's age seeds it) and whether an id is on it.
     shop::Owned owned() const { return {s_.bg_owned, s_.wear_owned, s_.acc_owned}; }
+    // Consumable counts for FEED (PR #40).
+    shop::Stock stock() const {
+        shop::Stock st;
+        for (int i = 0; i < kMeals; i++) st.meal[i] = meal_count(i);
+        for (int i = 0; i < kAllSnacks; i++) st.snack[i] = snack_count(i);
+        for (int i = 0; i < kSupps; i++) st.supp[i] = supp_count(i);
+        return st;
+    }
     shop::Shelf ShelfOf(shop::Category c, int32_t yyyymmdd) const {
         return shop::ShelfFor(c, shop::SeedDay(yyyymmdd, s_.age_min), season::FestivalOn(yyyymmdd), owned());
     }

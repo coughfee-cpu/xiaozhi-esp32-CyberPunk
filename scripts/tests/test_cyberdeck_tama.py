@@ -763,7 +763,7 @@ BATTLE_TEST = textwrap.dedent(
         assert(ShotOf(0) == Zone::kSingle && ShotOf(250) == Zone::kCritical);  // clamped
         assert(ZoneOf(48) == Zone::kSingle && ZoneOf(kStrikeFrom) == Zone::kDouble && ZoneOf(kCriticalFrom) == Zone::kCritical);
         assert(ShotsOf(Zone::kDouble) == 2 && ShotsOf(Zone::kSingle) == 1 && ShotsOf(Zone::kCritical) == 1);
-        assert(HitDamage(Zone::kSingle) == 2 && HitDamage(Zone::kDouble) == 2 && HitDamage(Zone::kCritical) == 4);
+        assert(HitDamage(Zone::kSingle) == 1 && HitDamage(Zone::kDouble) == 1 && HitDamage(Zone::kCritical) == 4);
 
         // Effective power: base + 4 per strength heart (max +16), stripped at weight 99 or 0 hunger.
         assert(EffectivePower(100, 4, 50, 3) == 116 && EffectivePower(100, 2, 50, 1) == 108);
@@ -801,9 +801,9 @@ BATTLE_TEST = textwrap.dedent(
         int hits = 0, shots = 0;
         for (int i = 0; i < 20000; i++) {
             Volley v = Fire(giant, tiny, 10, rng);  // SINGLE
-            assert(v.shots == 1 && v.damage == v.hits * 2 && !v.crit);
+            assert(v.shots == 1 && v.damage == v.hits * 1 && !v.crit);
             Volley w = Fire(tiny, giant, 70, rng);  // DOUBLE: two separate rolls
-            assert(w.shots == 2 && w.damage == w.hits * 2 && w.hits <= 2);
+            assert(w.shots == 2 && w.damage == w.hits * 1 && w.hits <= 2);
             Volley c = Fire(tiny, giant, 95, rng);  // CRITICAL
             assert(c.shots == 1 && c.damage == c.hits * 4 && c.crit == (c.hits == 1));
             Volley e = Fire(vac, vac, 50, rng);
@@ -842,7 +842,7 @@ BATTLE_TEST = textwrap.dedent(
             strong_wins += b.won ? 1 : 0;
             Battle c;
             c.Start(vac, vac, seed, 10);  // foe meter 10 (+-20): SINGLE too
-            while (!c.over) c.Round(10);  // SINGLE: 2 HP a hit
+            while (!c.over) c.Round(10);  // SINGLE: 1 HP a hit
             assert(c.round <= kMaxRounds);
             if (c.me.hp > 0 && c.foe.hp > 0) {
                 capped++;

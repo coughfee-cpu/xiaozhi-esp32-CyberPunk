@@ -22,7 +22,8 @@ struct Pick {
 // `have`: bit per SD frame present for the pet's species (0: none loaded).
 // `want`: the pose the habitat asks for; `phase` 0 / 1 alternates the pair.
 // Healthy: want, else its idle frame, else idle_0, else built-in.
-// Angry (PR #39, enemy encounters): angry.bin, else angry_0 / angry_1
+// Angry (PR #39 chain; since PR #40 only the one-time encounter beat):
+// angry.bin, else angry_0 / angry_1
 // (alternating, one alone stays), else the SD idle frame, else the SD attack
 // frame, else built-in.
 // Sick or injured (PR #37 order):
@@ -61,18 +62,24 @@ inline Pick PickPetPose(uint32_t have, int want, int phase, bool sick) {
     return {-1, false};
 }
 
-// The pose a battle actor asks for (PR #39). `hit` it was just hit (hurt
-// frames), `attacking` its volley is in the air, `result` the round / match
-// is decided (`won_side`: its team won), `banner` the area / trophy banner.
-// Otherwise the fight is a standoff (intro, the shot meter, a prompt, the
-// other side's volley): angry. kAngry goes through the angry chain above; a
-// sick pet still gets its hurt / sick frames (PickPetPose).
-inline int BattleWant(bool hit, bool attacking, bool result, bool banner, bool won_side, bool mine, int anim) {
+// The pose a battle actor asks for (PR #40, the classic v-pet flow; PR #39
+// held angry for the whole standoff). In order:
+//   `hit`        it was just hit: hurt_0 / hurt_1
+//   `attacking`  its own volley is in the air (each shot of a DOUBLE, the
+//                CRITICAL burst): the attack frame
+//   `banner` / `result`  the battle is decided: happy for the winning side,
+//                hurt for the defeated one (`won_side`)
+//   `encounter`  the one-time beat when this opponent is first met
+//                (vs::EncounterBeat, the intro only): angry
+//   otherwise    idle_0 / idle_1 (`anim`): the shot meter, standby, prompts,
+//                the other side's volley
+// A sick pet still gets its hurt / sick frames (PickPetPose).
+inline int BattleWant(bool hit, bool attacking, bool result, bool banner, bool won_side, bool encounter, int anim) {
     if (hit) return anim ? kHurt1 : kHurt0;
     if (attacking) return kAttack;
-    if (banner) return kHappy;
-    if (result) return won_side ? kHappy : (mine ? kAngry : kSad);
-    return kAngry;
+    if (banner || result) return won_side ? kHappy : (anim ? kHurt1 : kHurt0);
+    if (encounter) return kAngry;
+    return anim ? kIdle1 : kIdle0;
 }
 
 }  // namespace tama::pose

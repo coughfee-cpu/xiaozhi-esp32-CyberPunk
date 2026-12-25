@@ -602,8 +602,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       heart (max +16), base only at weight 99 or 0 hunger hearts. Attribute advantage
       (Vaccine > Virus > Data > Vaccine; Free neutral) adds +32 to the attacker for that
       shot. Hit % = att / (att + def), clamped 15..85: **power never changes damage.**
-      Shot meter 1..100 (`ShotOf`): 1-49 SINGLE (2 HP), 50-84 DOUBLE (two separate
-      rolls, 2 HP each), 85-100 CRITICAL (4 HP, `crit` flag for the PR #29 flicker). The
+      Shot meter 1..100 (`ShotOf`): 1-49 SINGLE (1 HP since PR #40, was 2), 50-84 DOUBLE
+      (two separate rolls, 1 HP each), 85-100 CRITICAL (4 HP, `crit` flag for the PR #29
+      flicker); `kHitDamage` 1 / `kCritDamage` 4, player and foe alike (rule 30). The
       page's gauge index is meter - 1 (`kStrikeFrom` 49, `kCriticalFrom` 84).
       - **1v1** `Battle`: 10 HP each, max 6 rounds, player first, the foe only if alive,
         0 HP ends it; then `Decide` (HP, power, coin). The foe fires at its table
@@ -704,14 +705,14 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       (`kFestivalRooms`, `kRooms 16`) are procedural (`art::DrawFestival` once into `room_`,
       `art::FestivalOverlay` each frame: snow / twinkle, fireworks, lanterns, pelita, bats,
       diyas). `bg_auto`: AUTO shows today's festival room, else `bg_equipped`
-      (`Engine::ShownRoom`); equipping or buying a room turns AUTO off; OWNED > BG > AUTO
+      (`Engine::ShownRoom`); equipping or buying a room turns AUTO off; HOME > BG > AUTO
       turns it back on. The 10 original rooms are unchanged.
     - **SHOP** (`tama_shop.*`, pure): 5 tabs BG / FOOD / SNACK / SUPP / ACC (44 x 30 px,
       rebuilt via `panel_dirty_`), <= 5 items per tab per day by a seeded shuffle of the day
       number (no clock: pet age in days), no NVS write. The festival room / accessory is
       featured in slot 0 with a `SEASON` badge (Santa Hat Dec 15-31) and sold only in its
-      window. Owned rooms / wearables leave the shelf; the OWNED view equips them any time
-      (ACC: NONE + owned, one worn at a time). Voice `shop_equip buy` needs the item on
+      window. Owned rooms / wearables leave the shelf; HOME > BG / ACC (PR #40, was the
+      OWNED view) equips them any time (ACC: NONE + owned, one worn at a time). Voice `shop_equip buy` needs the item on
       today's shelf. Menu: 18 meals, 16 snacks (8 + 6 new), 6 supplements (`UseSupp`:
       Vitamin, Stamina +2 DP, Electrolyte, Strength, Protein, Balm cures), no pork /
       gelatin / alcohol (a host test greps; Matcha-Gel is now Matcha-Agar).
@@ -742,10 +743,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       the light button). Gains during `fight_shown()` are held until the fight leaves the
       screen (never over the meter / HP bars). Not shown for a fresh / restored save.
     - **Icon shop:** 5 category tabs (`ui_icons::kShopBg/Food/Snack/Supp/Acc`, 44 x 34 like
-      the icon bar, 44 px columns), cart / bag view icons (`kShopCart` / `kShopOwned`) +
-      wallet, a grid of 44 x 46 tiles (5 per row; the shelf is one row, OWNED wraps): art +
-      price / count, SEASON magenta dot, owned green dot, equipped yellow border, selected
-      white border. A tile tap only selects (`kActShopSel`, arg id + 8, `panel_dirty_`);
+      the icon bar, 44 px columns), a grid of 44 x 46 tiles (5 per row; the shelf is one
+      row, FEED / HOME wrap): art + price / count, SEASON magenta dot, equipped yellow
+      border, selected white border. (PR #40 removed the cart / bag view icons and the owned
+      dot: rule 30.) A tile tap only selects (`kActShopSel`, arg id + 8, `panel_dirty_`);
       the action button (`kActShopGo` -> `ShopGoAction`) names the item and does BUY / SET /
       EAT / USE / EQUIP / TAKE OFF. `shop::ItemIconOf` (pure) maps every id to its art:
       foods / supplements the food icons, rooms a 36 x 24 nearest-sampled thumbnail, ACC
@@ -771,12 +772,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       left / right; the walks between cross >= 1/3 of the room. `EdgePatrol::kAttackPercent`
       (100) is the one constant for the attack rate on arrival; a skipped arrival disarms
       like a finished one (no re-roll at the wall). PR #38 guards unchanged.
-    - **Shot meter bands:** the cutoffs stay 1-49 SINGLE (1 shot, 2 HP), 50-84 DOUBLE (2
-      staggered shots), 85-100 CRITICAL (1 big 4 HP flickering shot, the only best attack).
+    - **Shot meter bands:** the cutoffs stay 1-49 SINGLE (1 shot), 50-84 DOUBLE (2
+      staggered shots), 85-100 CRITICAL (1 big 4 HP flickering shot, the only best attack);
+      since PR #40 SINGLE / DOUBLE shots deal 1 HP each (rule 30).
       The gauge draws each band from `vs::ZoneAtPx` / `vs::ZoneStartPx` and the marker at
       `vs::MarkerPx` (pure, `tama_vs_flow.h`: the marker is always in its outcome's band,
       host-tested for every meter). Bands: green / cyan / hot pink (dim when locked), a
-      divider with white ticks at each cutoff, 1 dot / 2 dots / a star inside. Cause of the
+      divider with white ticks at each cutoff, HP pips inside (PR #40: 1 / 1 + 1 / 4). Cause of the
       mismatch: the SINGLE band was near-black (`0x2A3048`), so cyan DOUBLE read as the
       first bar. The 4 s timeout locks at 40 = SINGLE.
     - **Christmas room:** the date path was right (`Today()` = `tm_mon + 1`, Dec 25 ->
@@ -784,7 +786,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       RTC). Causes found: lights-off nights tint the room to ~30 % (the tree vanished; now
       `FestivalOverlay` is drawn again after `NightTint` in `RenderSleeper`), the wallet
       could cover the star (tree moved to `kTreeX` 250), and a room bought / equipped by
-      hand turns AUTO off with no hint (BG shelf now says so, the OWNED AUTO tile has the
+      hand turns AUTO off with no hint (BG shelf now says so, the AUTO tile (HOME > BG) has the
       SEASON dot and names today's festival room). `InitV6` already gives default-room
       saves AUTO. `get_status` adds `date` (`season::FormatDate`, "unknown" with no clock),
       `time_synced`, `active_season`; the serial log prints `Clock: date ... festival ...
@@ -792,11 +794,49 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - **Angry pose:** `angry.bin` was already loaded (`kAngry`) but only drawn for a lost
       battle. Poses 17-18 `angry_0` / `angry_1` added (`kSpriteFrames` 18, converter
       `POSES`). `pose::PickPetPose(want = kAngry)`: `angry.bin` -> `angry_0/1` -> SD idle ->
-      SD attack -> built-in; sick still picks hurt first. `pose::BattleWant` (pure): hit ->
-      hurt, own volley -> attack, banner / won result -> happy, otherwise (intro, shot
-      meter, prompt, the other side's volley) angry. Pet and foe 1 (`FoeFrame` uses the
-      same chain); the 2v2 ally / foe 2 keep built-in art. The habitat pet is angry while a
-      `WILD` foe waits on the VS screen.
+      SD attack -> built-in; sick still picks hurt first. Pet and foe 1 (`FoeFrame` uses
+      the same chain); the 2v2 ally / foe 2 keep built-in art. **When it shows changed in
+      PR #40 (rule 30):** only the one-time encounter beat; PR #39's angry standoff (shot
+      meter, prompts, the habitat pet while a `WILD` foe waited) is gone.
+
+30. **FEED / HOME / SHOP split, 1-1-4 damage, classic encounter flow (PR #40).** Original
+    content only (host-grepped), save v7 unchanged.
+    - **FEED** (`Screen::kFeed`): an icon grid of what the pet can eat, 3 tabs FOOD /
+      SNACK / SUPP (`shop::kFeedTab`, the SHOP's `kShopFood/Snack/Supp` icons, 44 x 34,
+      44 px columns). `shop::FeedItems` (pure): the free basics (price 0: Cyber-Ration)
+      then every item with count > 0, id order; never unowned or 0-count items. Tiles show
+      `FREE` or `xN`; a tap only selects, the action button names the item (`<3` for a
+      favourite) and EATs / USEs it (`kActFeed` / `kActSnack` / `kActUseSupp`, disabled
+      asleep). Empty SNACK / SUPP: a hint to the SHOP. Engine effects unchanged (meal +1 g,
+      snack +2 g, supplements, full / sick refusals -> refuse shake). `Engine::stock()`.
+    - **HOME** (`Screen::kCare`, house icon): tabs BG / ACC / ANYA CARE
+      (`shop::HomeTab`, `kShopBg` / `kShopAcc` / `kCare`). `shop::HomeItems`: BG = AUTO
+      (`kHomeAuto` -2, SEASON dot on festival days) + owned rooms (SET, AUTO = TURN ON);
+      ACC = NONE (`kHomeNone` -1) + owned wearables / accessories (EQUIP / TAKE OFF).
+      Yellow border = in use, white = selected. ANYA CARE = the old day-care panel
+      (DAY CARE toggle, lights), unchanged. The page starts on the ANYA CARE tab.
+    - **SHOP** (ITEM screen): for sale only. No OWNED view (`item_shop_`, `kActItemMode`,
+      `BuildOwned`, `kSlotOwned` are gone), the wallet is in the title. `shop::ShelfFor`
+      never lists an owned room / ACC item, the featured festival item included, so a buy
+      frees its slot (still <= 5 a day); an all-owned BG / ACC tab says so. Consumables
+      always restock (5 a day). Tabs (`kActShopCat` / `kActFeedTab` / `kActHomeTab`) and
+      selections only set `panel_dirty_` (rule 24); `shop_sel_` resets on a screen change.
+      `GridView` / `GridCat()` pick the grid's category from the screen.
+    - **Damage:** `battle::kHitDamage` 1: SINGLE 1 roll x 1 HP, DOUBLE 2 rolls x 1 HP (0-2),
+      CRITICAL 1 roll x 4 HP, for the player and every foe / ally (`Fire`, `Battle`,
+      `TagBattle`, `PlanRound` / `PlanTag` `per_hit`) in SPAR / wild, ADVENTURE and
+      COLOSSEUM 1v1 / 2v2. Accuracy, the 4 s timeout (40 = SINGLE = 1 HP), TRAIN (0 DP, no
+      record) and wild costs are unchanged. Gauge pips: 1 / 1 + 1 / 4.
+    - **Encounter flow** (classic v-pet): `vs::EncounterBeat` (pure, `tama_vs_flow.h`):
+      `Meet(EncounterKey(run_serial_, mode, step, foe))` in `SetupFight`; the beat is live
+      only during that fight's intro (`kIntroMs` 800) and only for a newly met opponent
+      (`run_serial_` bumps on a fresh fight / run, not on CONTINUE; step = area / cup x 8 +
+      wave / round). `pose::BattleWant(hit, attacking, result, banner, won_side, encounter,
+      anim)`: hurt on a hit, attack while its own shot flies (each DOUBLE shot, the
+      CRITICAL), happy for the winning side / hurt for the defeated one, angry for the
+      beat, else idle_0 / idle_1 (shot meter, standby, prompts, the other side's volley).
+      No habitat angry hold for a waiting `WILD` foe. Facing (`MirrorFor`) and accessory
+      anchors unchanged; all transitions are page-timer driven.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -945,6 +985,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   festival lights through the night tint, tree clear of the wallet, AUTO hints, date /
   clock / season in `get_status` and the serial log, `angry.bin` in enemy encounters
   (§0.2 rule 29). On-device check pending.
+- **FEED / HOME / SHOP + 1-1-4 damage (PR #40):** FEED icon grid of free + stocked
+  consumables (FOOD / SNACK / SUPP tabs), HOME tabs for owned rooms / accessories + ANYA
+  CARE, SHOP for items on sale only (owned gear leaves the shelf), shot-meter damage
+  1 / 1 + 1 / 4 HP for both sides, `angry.bin` once per new opponent (classic flow: idle,
+  attack on a shot, hurt / happy) (§0.2 rule 30). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps

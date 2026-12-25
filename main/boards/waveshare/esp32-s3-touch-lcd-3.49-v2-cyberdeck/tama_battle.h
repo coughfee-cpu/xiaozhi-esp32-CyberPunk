@@ -15,9 +15,10 @@
 //     Vaccine; Free is neutral) adds +32 to its effective power for that shot
 //   - a shot hits with att / (att + def), clamped to kMinHit..kMaxHit so
 //     upsets stay possible
-// The shot meter (1..100) picks the pattern: 1-49 SINGLE (one roll, 2 HP),
-// 50-84 DOUBLE (two separate rolls, 2 HP each), 85-100 CRITICAL (one roll,
-// 4 HP, flagged for the white / hot-pink flicker).
+// The shot meter (1..100) picks the pattern: 1-49 SINGLE (one roll, 1 HP),
+// 50-84 DOUBLE (two separate rolls, 1 HP each: 0 / 1 / 2 HP), 85-100
+// CRITICAL (one roll, 4 HP, flagged for the white / hot-pink flicker). The
+// same table for the player and the foe's ai_meter (PR #40; was 2 / 2x2 / 4).
 //   - 1v1 (Battle): 10 HP each, up to 6 rounds. The player shoots first, then
 //     the foe if it still stands; 0 HP ends it at once. After round 6 more HP
 //     wins, then higher effective power, then a coin flip.
@@ -38,7 +39,7 @@ constexpr int kMaxHp = 10;          // 1v1
 constexpr int kMaxRounds = 6;
 constexpr int kTagHp = 30;          // 2v2 shared team pool
 constexpr int kTagRounds = 6;
-constexpr int kHitDamage = 2;
+constexpr int kHitDamage = 1;   // SINGLE and each DOUBLE shot (PR #40; was 2)
 constexpr int kCritDamage = 4;
 constexpr int kMinHit = 15;         // percent
 constexpr int kMaxHit = 85;
