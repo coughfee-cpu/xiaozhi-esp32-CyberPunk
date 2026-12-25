@@ -9,6 +9,7 @@
 #include "tama_art.h"
 #include "tama_battle.h"
 #include "tama_engine.h"
+#include "tama_vs_flow.h"
 #include "ui_icons.h"
 
 // [ TAMA ] tab (640 x 150 viewport):
@@ -18,8 +19,10 @@
 //   habitat's top-right corner (bulb: lights off, moon: lights on, sun: WAKE)
 // The habitat is composited in software into a PSRAM RGB565 buffer at 8 FPS
 // (game logic stays in TamaGame's one-minute ticks; this is only animation).
-// TRAIN and battles (VS screen) take over the habitat with a timing gauge and
-// run at 25 FPS (period_ms()); the outcome is recorded through TamaGame.
+// VS (PR #36): TRAIN, SPAR, ADVENTURE (Areas 1-7) and COLOSSEUM (1v1 + 2v2
+// cups). A fight takes over the habitat with the tap-to-lock shot meter
+// (tama_vs_flow.h: Flow, a timer-driven state machine that never waits for
+// input) and runs at 25 FPS (period_ms()); results go through TamaGame.
 // Build() and Tick() run in the LVGL task with the display lock held. They never
 // read the SD card: /sdcard/tama/ art comes from TamaCache (PSRAM, loaded by a
 // background task after the card mounts).
@@ -28,7 +31,7 @@ public:
     static constexpr uint32_t kTickMs = 125;       // 8 FPS pixel-art animation
     static constexpr uint32_t kBattleTickMs = 40;  // 25 FPS while the gauge sweeps
     // The owner re-times the page timer to this after every Tick().
-    uint32_t period_ms() const { return bmode_ != BattleMode::kNone ? kBattleTickMs : kTickMs; }
+    uint32_t period_ms() const { return fight_shown() ? kBattleTickMs : kTickMs; }
 
     void Build(lv_obj_t* page);
     void Tick();
@@ -49,8 +52,7 @@ public:
 
 private:
     enum class Motion : uint8_t { kIdle, kWalk, kHop };
-    enum class BattleMode : uint8_t { kNone, kTrain, kFight };
-    enum class BattlePhase : uint8_t { kIntro, kGauge, kMyShot, kFoeShot, kResult };
+    enum class VsView : uint8_t { kMenu, kAdventure, kColosseum };
 
     void BuildIconBar(lv_obj_t* page);
     void BuildSleepButton(lv_obj_t* page);
@@ -68,13 +70,31 @@ private:
     void BuildCare();
     void BuildEggChoice();
     void BuildBattle();
+    void BuildVsMenu();
+    void BuildAdventure();
+    void BuildColosseum();
+    void BuildFight();
     // Battles / training (render-side state; results go through TamaGame).
-    void StartBattle(BattleMode mode, int foe, tama::BattleKind kind, int foe_meter);
+    // `prompt_first`: show the FIGHT / EXIT prompt before the battle.
+    void StartVs(tama::vs::Mode mode, tama::BattleKind kind, int foe, int foe2, bool prompt_first);
+    void SetupFight();        // fighters + meters from the engine, then the intro
+    void PreparePrompt();     // next wave / round foes from the engine
+    bool HandleVsAction(uint8_t action, int arg);
     void TickBattle();
+    void PlayImpact(int volley, int shot);
     void RenderBattle();
+    void RenderBanner();
+    void DrawActor(int actor, int x, int y, int anim);
+    int ActorX(int actor) const;
     void OnBattleTap();
-    void FinishBattle();
-    void LoadFoe(int foe);
+    // Keeps the log / credits / alert labels off the shot meter (rule 26).
+    void UpdateOverlays();
+    void FinishBattle(bool forfeit);
+    void LoadFoe(int foe, uint16_t* const dst[2], int& loaded);
+    // The fight owns the habitat (a prompt only while the VS screen is shown).
+    bool fight_shown() const {
+        return flow_.active() && (flow_.phase != tama::vs::Phase::kPrompt || screen_ == tama::Screen::kBattle);
+    }
     const uint16_t* PetFrame(int sd_frame, int fallback) const;
     const uint16_t* FoeFrame(int sd_frame, int fallback) const;
     // Set by PetFrame / FoeFrame: the frame they returned faces left.
@@ -139,6 +159,8 @@ private:
     uint16_t* eggs_ = nullptr;       // kEggTypes x 2 frames x 32 x 32 (egg choice)
     uint16_t* foe_[2] = {};          // 32 x 32 built-in foe frames
     uint16_t* foe_flash_ = nullptr;  // 32 x 32 (foe hit flash)
+    uint16_t* foe2_[2] = {};         // 32 x 32 built-in frames: the 2nd foe (2v2)
+    uint16_t* ally_[2] = {};         // 32 x 32 built-in frames: the CPU ally (2v2)
     uint16_t shot_buf_[tama::kShotSize * tama::kShotSize] = {};  // tinted SD projectile
     uint16_t* poop_[2] = {};         // 12 x 12
     uint16_t* sick_icon_ = nullptr;  // 10 x 10
@@ -192,24 +214,29 @@ private:
     int refuse_ticks_ = 0;           // a refused action: refuse / angry frame
     uint32_t rng_ = 0x1234567u;
 
-    // Battle / training view
-    BattleMode bmode_ = BattleMode::kNone;
-    BattlePhase bphase_ = BattlePhase::kIntro;
+    // Battle / training view (PR #36: tama_vs_flow.h drives the phases)
+    tama::vs::Flow flow_;
+    VsView vs_view_ = VsView::kMenu;
     tama::BattleKind bkind_ = tama::BattleKind::kWild;
     tama::battle::Battle battle_;
-    tama::battle::Exchange ex_;
-    int bfoe_ = -1;           // species index
+    tama::battle::TagBattle tag_;
+    tama::vs::RoundPlan plan_;
+    int vol_ = 0, vt_ = 0;    // volley being played, ticks into it
+    bool round_over_ = false;
+    int bfoe_ = -1;           // species index (foe 1)
+    int bfoe2_ = -1;          // foe 2 (2v2), -1 none
+    int bally_ = -1;          // CPU ally (2v2), -1 none
     int bfoe_loaded_ = -1;    // foe_ frames drawn for
-    int bt_ = 0;              // ticks in the phase
-    int gauge_ = 0, gauge_dir_ = 1;
-    int shot_ = 0;            // shot being animated in this phase
-    int train_round_ = 0, train_hits_ = 0;
-    int my_hp_view_ = 0, foe_hp_view_ = 0;
-    int flash_me_ = 0, flash_foe_ = 0, dodge_me_ = 0, dodge_foe_ = 0;
+    int bfoe2_loaded_ = -1, bally_loaded_ = -1;
+    int train_hits_ = 0;
+    int my_hp_view_ = 0, foe_hp_view_ = 0;  // 1v1 HP, or the 2v2 team pools
+    int flash_[4] = {}, dodge_[4] = {};     // per vs::Actor
     int dmg_ = 0, dmg_ttl_ = 0, dmg_x_ = 0, dmg_y_ = 0;
     bool dmg_crit_ = false;
     bool recorded_ = false;
-    int next_foe_ = -1;       // cup: the next round's foe after this result
+    int run_area_ = 0;        // adventure area of the battle being played
+    int banner_trophy_ = 0;   // banner: trophy id (cup), 0 = area cleared
+    int banner_area_ = 0;
     std::function<void(Sfx)> sfx_;
     void PlaySfx(Sfx sfx) {
         if (sfx_) {

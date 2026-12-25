@@ -131,7 +131,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       starts the music.
 15. **TAMA pet architecture** (`tama_*`):
     - `tama_engine.*` + `tama_data.h` + `tama_art.*` + `tama_battle.*` + `tama_evo_rules.*` +
-      `tama_voice.*` (voice
+      `tama_tables.*` + `tama_vs_flow.*` + `tama_voice.*` (voice
       name matching for meals, snacks, wearables, rooms, places, NPCs, eggs, cups) are pure C++
       (no ESP-IDF / LVGL) and are host-tested by `scripts/tests/test_cyberdeck_tama.py`. Keep
       them that way.
@@ -477,7 +477,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       III+ may set `pending_foe`: 15 % + steps_today/200, max 50 %), `WildFoe()`,
       `CanBattle()`, `RecordBattle(foe, won, kind)` (XP, credits, Field Guide bits, cup
       progress / rewards), `StartCup` / `QuitCup` / `cup_foe` (cup foes stored in the save),
-      `minutes_to_next_stage`, `evolution_gate`. Cups (`kCupTable`): Rookie III+ 3 rounds,
+      `minutes_to_next_stage`, `evolution_gate`. Cups (`kCupTable`): Rookie II+ (III+ before
+      PR #36) 3 rounds,
       Champion IV+ 3, Ultimate V+ 4, Mega Masters VI+ 4; rewards 150 / 300 / 500 / 1000 CR
       + wear 21 / room 7 / wear 20 / room 9 + wear 8.
     - **Page:** 9th icon `VS` (icons 44 px). Training / battles are render-side state in
@@ -584,7 +585,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       still redraws whole frames, so the saving is CPU work in the click, not pixels.
 
 25. **TAMA battle engine (PR #35, "PR A of 2": engine, SD tables, save; the shot-meter,
-    ADVENTURE and COLOSSEUM screens are PR B):**
+    ADVENTURE and COLOSSEUM screens are PR B, PR #36, rule 26):**
     - **Original mechanics only:** no franchise names, rosters or tables in the repo (a
       host test greps the TAMA sources for banned words). Users bring their own CSVs.
     - **Model** (`tama_battle.*`, pure): `EffectivePower` = base (4..238) + 4 per strength
@@ -600,8 +601,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       - **2v2** `TagBattle`: one 30 HP pool per team; pet (meter 1) -> foe 1, CPU ally
         (meter 2) -> foe 2, then foe 1 -> pet, foe 2 -> ally; 6 rounds; one match =
         one `RecordBattle` (one battle).
-      - Voice / auto battles use `kNeutralMeter` 50. Until PR B the page's existing gauge
-        stop is the player's meter.
+      - Voice / auto battles use `kNeutralMeter` 50. On the page the player's meter comes
+        from the tap-to-lock shot meter (rule 26).
     - **Stats:** `Engine::stats_of(egg, local)` = `battle_stats.txt` row, else
       `StageBasePower` (4 / 8 / 16 / 40 / 80 / 130 / 180 / 238) + Free. Foes and the CPU ally
       (`tag_ally()`: same slot, next egg line) fight at base + 2 strength hearts.
@@ -615,7 +616,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `EvoStats::areas` for the optional 13th `evo_rules.txt` column `min_area` (12-column
       files parse exactly as before).
     - **Cups:** `kCupsAll` 6 (0-3 the 1v1 `kCupTable` cups, 4-5 the 2v2 Tag Cup / Tag
-      Masters, voice-only in PR A). `colosseum.txt` (or `BuiltinCupRound`) gives each
+      Masters; on the COLOSSEUM screen since PR #36). `colosseum.txt` (or `BuiltinCupRound`) gives each
       round's foes, meters and trophy id; `trophy_bits` holds ids 1..16, `has_trophy(4)`
       (Mega Masters) gates Super Ultimate; `trophies[]` per-cup counts stay for old saves.
     - **SD tables** (`tama_tables.*`, pure): `battle_stats.txt`, `adventure.txt`,
@@ -629,6 +630,42 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `trophy_ids`, `adventure`; STAT shows `<attr> PWR <n>  DP <d>/10` and `AREA n/7`. New
       voice tool `self.tama.adventure` (`area`); `self.tama.colosseum` takes `tag` /
       `tag_masters`.
+
+26. **TAMA VS screens (PR #36, "PR B of 2"): shot meter, ADVENTURE, COLOSSEUM.**
+    - **`tama_vs_flow.*`** (pure, host-tested): `Meter` (1..100, 3 points per 40 ms tick,
+      `kMeterTimeoutMs` 4 s then it locks itself at `kTimeoutMeter` 40 = SINGLE: never
+      wait for input), `PlanRound` / `PlanTag` / `PlanTrain` (one `PlayVolley` per fired
+      volley: SINGLE 1 projectile, DOUBLE 2 staggered by `kStaggerTicks` 5, CRITICAL 1 with
+      the PR #29 white / hot-pink flicker), `Flow` (idle / prompt / intro / meter / playback
+      / result / banner), `GateMessage`, `AreaBadgeOf`.
+    - **`Flow` drives everything from the page timer** (`TickBattle` -> `Update(40)`): no
+      delays or waits in LVGL callbacks. A tag round locks meter 1 (pet) then meter 2
+      (ally). After a won wave / round `EndBattle(next)` goes to the **prompt** (FIGHT /
+      EXIT, never times out; a habitat tap = FIGHT); an area clear or a cup win shows the
+      **banner** (flag / trophy, Mega Masters gold + pink). Leaving the VS screen during a
+      prompt or the pet falling asleep stops the flow but keeps the run in the engine
+      (`adv_area` / `cup_active`): CONTINUE (`kActVsResume`) re-opens its prompt.
+    - **VS menu: exactly 4 entries** TRAIN / SPAR / ADVENTURE / COLOSSEUM (no STADIUM, no
+      separate FIGHT row: a pending wild foe takes the SPAR slot as `WILD <name>!`). Rows
+      stay tappable; a refusal is shown with `ShowLog`, never silent. Egg / Stage I rows
+      read `AT STAGE II`.
+    - **Battles open at Stage II like TRAIN:** `Engine::CanBattle(r, vs::Entry)` uses
+      `vs::GateMessage` (stage -> hunger -> injury -> DP; TRAIN ignores DP / hunger), the
+      Rookie Cup is Stage II+, `WildFoe` floors at Stage II for a Stage II pet (III
+      otherwise). `AdventureFoeOf` / `CupRoundOf` are public (the prompt shows the boss).
+    - **2v2 rendering:** ally x 14, pet 84, foe 1 `kHabW - 84 - 64`, foe 2 `kHabW - 14 - 64`;
+      one 30 HP pool bar per team (`DrawPool`, 4 px / HP); the ally and foe 2 use built-in /
+      `/sdcard/tama/` art (`foe2_` / `ally_` PSRAM frames); only the pet and foe 1 have SD
+      pose sets and shots. Facing: `DrawActor` mirrors with `MirrorFor(!mine, art_left)`
+      (PR #32 rule kept). SFX gating is unchanged (`StateAllowsSfx`, pre-pairing too).
+    - **Panel:** `fight_shown()` owns the panel and habitat; `VsView` (menu / adventure /
+      colosseum) is part of `PanelSignature`. Rebuilds still go through `panel_dirty_`,
+      never inside the clicked row (rule 24).
+    - **Nothing covers the meter:** `UpdateOverlays()` (every Tick, before rendering) clears
+      the log line while a meter sweeps (meter 1 and meter 2), keeps it at `kFightLogY`
+      (below the meter frame, its time bar and the HP bars; `static_assert`ed) during a
+      fight, and hides the credits / `!` labels (they sat over the meter's value). The
+      labels are not clickable, so a tap anywhere on the habitat reaches the meter.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -757,8 +794,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   odds, fixed 2 / 4 HP damage, SINGLE / DOUBLE / CRITICAL meter buckets), 1v1 (10 HP, 6
   rounds) and 2v2 tag (30 HP pools), DP / -4 g / 15 % injury per battle, adventure Areas
   1-7, trophy ids, optional `battle_stats.txt` / `adventure.txt` / `colosseum.txt` and an
-  evo_rules `min_area` column, save v5 (§0.2 rule 25). PR B: shot-meter, ADVENTURE and
-  COLOSSEUM screens. On-device check pending.
+  evo_rules `min_area` column, save v5 (§0.2 rule 25). On-device check pending.
+- **TAMA VS screens, PR B of 2 (PR #36):** 4-entry VS menu (TRAIN / SPAR / ADVENTURE /
+  COLOSSEUM), tap-to-lock 1-100 shot meter with a 4 s timeout, meter 1 + meter 2 in tag
+  rounds, staggered DOUBLE shots, ADVENTURE area list with lock / clear badges and wave
+  prompts, COLOSSEUM 1v1 / 2v2 cups with trophy badges, 30 HP team pools and banners,
+  battles from Stage II (§0.2 rule 26). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -788,8 +829,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     network time); without one the pet never goes to bed (babies still nap)
   - a catch-up uses the current time zone offset for the whole replayed span
   - battle balance (hit chances, foe strength, cup difficulty) is only host-simulated so far
-  - until PR B, adventure areas and the 2v2 tag cups are voice-only, and the page's old gauge
-    stands in for the shot meter
+  - the 2v2 ally and second foe use built-in / `/sdcard/tama/` art (no SD pose frames or
+    shot icons for them)
   - only the pet's and the current foe's SD pose sets are in PSRAM at a time; the Field Guide
     has counts but no browsable list yet
   - voice battles use the neutral shot meter (no timing skill); the new egg lines draw with

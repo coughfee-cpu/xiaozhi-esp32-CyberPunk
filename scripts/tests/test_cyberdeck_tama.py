@@ -232,7 +232,16 @@ ENGINE_TEST = textwrap.dedent(
         }
         assert(t.state().pending_foe == -1);  // no encounters before Stage III
         Result chk;
-        assert(!t.CanBattle(chk) && !t.StartCup(0).ok);
+        {
+            // PR #36: battles open at Stage II like TRAIN; the Rookie Cup is II+.
+            PetState b = t.state();
+            b.hunger = kMaxStat;
+            b.dp = kMaxDp;
+            b.sick = 0;
+            Engine e2;
+            assert(e2.Load(&b, sizeof(b)) && e2.CanBattle(chk) && e2.StartCup(0).ok);
+            assert(!e2.StartCup(1).ok);  // Champion Cup: IV+
+        }
         while (t.stage() != Stage::kTeen) t.TickMinute();
         Settle(t);
         {
@@ -576,7 +585,7 @@ class TamaEngineTest(unittest.TestCase):
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
                             str(BOARD / "tama_engine.cc"), str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"),
-                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), "-o", str(exe)],
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_vs_flow.cc"), "-o", str(exe)],
                 check=True,
             )
             out = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
@@ -1220,7 +1229,7 @@ class TamaBattleTest(unittest.TestCase):
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
                             str(BOARD / "tama_battle.cc"), str(BOARD / "tama_engine.cc"), str(BOARD / "tama_art.cc"),
-                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"),
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_vs_flow.cc"),
                             str(BOARD / "save_format.cc"), "-o", str(exe)],
                 check=True,
             )
@@ -1565,7 +1574,7 @@ class TamaEvoRulesTest(unittest.TestCase):
             exe = Path(tmp) / "r"
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
-                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_engine.cc"),
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_vs_flow.cc"), str(BOARD / "tama_engine.cc"),
                             str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"), "-o", str(exe)],
                 check=True,
             )
@@ -1672,7 +1681,7 @@ class TamaWakeTest(unittest.TestCase):
             exe = Path(tmp) / "w"
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
-                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_engine.cc"),
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_vs_flow.cc"), str(BOARD / "tama_engine.cc"),
                             str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"), "-o", str(exe)],
                 check=True,
             )
@@ -1694,7 +1703,8 @@ class TamaBattlePurityTest(unittest.TestCase):
     """PR #35: the battle model and SD tables stay pure and franchise-free."""
 
     PURE = ("tama_battle.h", "tama_battle.cc", "tama_tables.h", "tama_tables.cc",
-            "tama_evo_rules.h", "tama_evo_rules.cc", "tama_engine.h", "tama_engine.cc")
+            "tama_evo_rules.h", "tama_evo_rules.cc", "tama_engine.h", "tama_engine.cc",
+            "tama_vs_flow.h", "tama_vs_flow.cc")
 
     def test_pure_includes(self):
         for name in self.PURE:
@@ -1719,3 +1729,388 @@ class TamaBattlePurityTest(unittest.TestCase):
         self.assertIn("engine_.SetTables(battle_tables_)", game)
         for key in ('"attr"', '"effective_power"', '"dp"', '"battle_stats"', '"areas_cleared"', '"area_7_cleared"'):
             self.assertIn(key, game)
+
+
+VS_FLOW_TEST = textwrap.dedent(
+    r"""
+    #include <cassert>
+    #include <cstdio>
+    #include <cstring>
+    #include "tama_engine.h"
+    #include "tama_vs_flow.h"
+
+    using namespace tama;
+    using vs::Phase;
+
+    static void Run(vs::Flow& f, int ms) {
+        for (int t = 0; t < ms; t += 40) f.Update(40);
+    }
+    static Engine PetAt(int egg, int local) {
+        Engine e;
+        assert(e.ChooseEgg(egg).ok);
+        PetState s = e.state();
+        s.local = static_cast<uint8_t>(local);
+        s.weight = 40;
+        assert(e.Load(&s, sizeof(s)));
+        return e;
+    }
+    static void Refresh(Engine& e) {
+        PetState s = e.state();
+        s.dp = kMaxDp;
+        s.sick = 0;
+        s.hunger = s.happy = kMaxStat;
+        assert(e.Load(&s, sizeof(s)));
+    }
+
+    static void MeterTests() {
+        vs::Meter m;
+        m.Reset();
+        int lo = 100, hi = 0;
+        for (int t = 0; t + 40 < vs::kMeterTimeoutMs; t += 40) {
+            assert(!m.Step(40));
+            lo = m.value < lo ? m.value : lo;
+            hi = m.value > hi ? m.value : hi;
+        }
+        assert(lo >= 1 && hi == battle::kMeterMax && !m.locked);  // sweeps the whole 1..100 and bounces
+        // No tap: it locks itself at the low / mid default, never waits.
+        assert(m.Step(40) && m.locked && m.timed_out && m.value == vs::kTimeoutMeter);
+        assert(battle::ShotOf(vs::kTimeoutMeter) == battle::Zone::kSingle);
+        assert(!m.Step(40) && m.value == vs::kTimeoutMeter && m.left_ms() == 0);
+        m.Reset();
+        m.Step(40);
+        m.Step(40);
+        const int v = m.value;
+        assert(m.Tap() == v && m.locked && !m.timed_out && !m.Step(40) && m.value == v);
+        std::printf("vs meter ok\n");
+    }
+
+    static void PlanTests() {
+        battle::Exchange ex;
+        ex.zone = battle::Zone::kDouble;
+        ex.my_shots = 2;
+        ex.my_hits = 1;
+        ex.foe_zone = battle::Zone::kCritical;
+        ex.foe_shots = 1;
+        ex.foe_hits = 1;
+        vs::RoundPlan p = vs::PlanRound(ex);
+        assert(p.count == 2);
+        assert(p.v[0].from == vs::kPet && p.v[0].to == vs::kFoe1 && p.v[0].shots == 2 && p.v[0].hits == 1);
+        assert(p.v[0].per_hit == battle::kHitDamage && !p.v[0].crit);
+        assert(p.v[1].from == vs::kFoe1 && p.v[1].shots == 1 && p.v[1].crit && p.v[1].per_hit == battle::kCritDamage);
+        // DOUBLE = 2 staggered projectiles: one stagger longer than a SINGLE.
+        assert(vs::VolleyTicks(p.v[0], 12, 8) == 12 + vs::kStaggerTicks + 8);
+        assert(vs::VolleyTicks(p.v[1], 12, 8) == 12 + 8);
+        ex.foe_shots = 0;  // a KO: the foe never fires
+        assert(vs::PlanRound(ex).count == 1);
+        battle::TagExchange tx;
+        tx.pet.shots = 1;
+        tx.ally.shots = 2;
+        tx.ally.zone = battle::Zone::kDouble;
+        tx.foe1.shots = 1;
+        tx.foe2.shots = 1;
+        tx.foe2.zone = battle::Zone::kCritical;
+        p = vs::PlanTag(tx);
+        assert(p.count == 4);
+        assert(p.v[0].from == vs::kPet && p.v[0].to == vs::kFoe1);
+        assert(p.v[1].from == vs::kAlly && p.v[1].to == vs::kFoe2 && p.v[1].shots == 2);
+        assert(p.v[2].from == vs::kFoe1 && p.v[2].to == vs::kPet);
+        assert(p.v[3].from == vs::kFoe2 && p.v[3].to == vs::kAlly && p.v[3].crit);
+        tx.foe2.shots = 0;
+        assert(vs::PlanTag(tx).count == 3);
+        assert(vs::PlanTrain(battle::Zone::kSingle).v[0].hits == 0);
+        assert(vs::PlanTrain(battle::Zone::kDouble).v[0].hits == 1);
+        assert(vs::PlanTrain(battle::Zone::kCritical).v[0].crit);
+        std::printf("vs plan ok\n");
+    }
+
+    static void FlowTests() {
+        // 1v1: intro -> meter -> tap -> playback -> next round / result -> idle.
+        vs::Flow f;
+        f.Begin(vs::Mode::kSpar, false, false);
+        assert(f.phase == Phase::kIntro && f.active() && f.fighting());
+        assert(f.Tap() && f.phase == Phase::kIntro);  // swallowed: nothing to lock yet
+        Run(f, vs::kIntroMs);
+        assert(f.phase == Phase::kMeter && !f.volley_ready);
+        Run(f, 200);
+        assert(f.Tap() && f.volley_ready && f.meters[0] == f.meter.value);
+        f.TakeVolley();
+        assert(f.phase == Phase::kPlayback && !f.volley_ready);
+        f.RoundPlayed(false);
+        assert(f.phase == Phase::kMeter && !f.meter.locked);
+        // Timeout: no tap -> the round still resolves with the default meter.
+        Run(f, vs::kMeterTimeoutMs);
+        assert(f.volley_ready && f.meters[0] == vs::kTimeoutMeter && f.meter.timed_out);
+        f.TakeVolley();
+        f.RoundPlayed(true);
+        assert(f.phase == Phase::kResult);
+        f.EndBattle(true, false, false);
+        Run(f, vs::kResultMs);
+        assert(f.phase == Phase::kIdle && !f.active() && f.mode == vs::Mode::kNone);
+
+        // A tap skips the result.
+        f.Begin(vs::Mode::kWild, false, false);
+        Run(f, vs::kIntroMs);
+        f.Tap();
+        f.TakeVolley();
+        f.RoundPlayed(true);
+        f.EndBattle(false, false, false);
+        Run(f, 400);
+        assert(f.Tap() && f.phase == Phase::kResult);
+        f.Update(40);
+        assert(f.phase == Phase::kIdle);
+
+        // 2v2: meter 1 (pet) then meter 2 (ally) each round.
+        f.Begin(vs::Mode::kCup, true, false);
+        Run(f, vs::kIntroMs);
+        assert(f.phase == Phase::kMeter && f.meter_index == 0);
+        Run(f, 120);
+        const int m1 = f.meter.value;
+        assert(f.Tap() && !f.volley_ready && f.meter_index == 1 && f.meters[0] == m1 && !f.meter.locked);
+        Run(f, vs::kMeterTimeoutMs);  // meter 2 times out
+        assert(f.volley_ready && f.meters[0] == m1 && f.meters[1] == vs::kTimeoutMeter);
+        f.TakeVolley();
+        f.RoundPlayed(false);
+        assert(f.phase == Phase::kMeter && f.meter_index == 0);
+        f.Tap();
+        assert(!f.volley_ready && f.meter_index == 1);
+        f.Tap();
+        assert(f.volley_ready);
+        // The round won the cup: result -> trophy banner -> idle.
+        f.TakeVolley();
+        f.RoundPlayed(true);
+        f.EndBattle(true, false, true);
+        Run(f, vs::kResultMs);
+        assert(f.phase == Phase::kBanner);
+        Run(f, vs::kBannerMs);
+        assert(f.phase == Phase::kIdle);
+
+        // Adventure: a won wave goes to the FIGHT / EXIT prompt, which waits.
+        f.Begin(vs::Mode::kAdventure, false, false);
+        Run(f, vs::kIntroMs);
+        f.Tap();
+        f.TakeVolley();
+        f.RoundPlayed(true);
+        f.EndBattle(true, true, false);
+        Run(f, vs::kResultMs);
+        assert(f.phase == Phase::kPrompt && f.mode == vs::Mode::kAdventure && !f.fighting());
+        Run(f, 60000);
+        assert(f.phase == Phase::kPrompt);  // never times out
+        assert(!f.Tap());                   // the page decides (FIGHT)
+        f.Fight(false);
+        assert(f.phase == Phase::kIntro && !f.won && !f.next_ready);
+        f.Stop();
+        assert(!f.active());
+        // Resuming a run starts on its prompt.
+        f.Begin(vs::Mode::kCup, true, true);
+        assert(f.phase == Phase::kPrompt && f.tag);
+
+        // TRAIN: straight to the meter, 3 tries, then the result.
+        f.Begin(vs::Mode::kTrain, false, false);
+        assert(f.phase == Phase::kMeter);
+        for (int i = 0; i < vs::kTrainRounds; i++) {
+            assert(f.phase == Phase::kMeter);
+            f.Tap();
+            f.TakeVolley();
+            f.RoundPlayed(false);
+        }
+        assert(f.phase == Phase::kResult && f.train_round == vs::kTrainRounds);
+        std::printf("vs flow ok\n");
+    }
+
+    static void GateTests() {
+        using vs::Entry;
+        const char* m = vs::GateMessage(Entry::kAdventure, Stage::kBaby, kMaxStat, false, kMaxDp);
+        assert(m && std::strstr(m, "ADVENTURE") && std::strstr(m, "Stage II"));
+        m = vs::GateMessage(Entry::kColosseum, Stage::kEgg, kMaxStat, false, kMaxDp);
+        assert(m && std::strstr(m, "COLOSSEUM") && std::strstr(m, "Stage II"));
+        assert(vs::GateMessage(Entry::kAdventure, Stage::kBaby2, kMaxStat, false, kMaxDp) == nullptr);
+        m = vs::GateMessage(Entry::kAdventure, Stage::kBaby2, kMaxStat, false, 0);
+        assert(m && std::strstr(m, "DP") && std::strstr(m, "rest"));
+        assert(vs::GateMessage(Entry::kTrain, Stage::kBaby2, 0, false, 0) == nullptr);  // TRAIN: no DP, any hunger
+        assert(std::strstr(vs::GateMessage(Entry::kSpar, Stage::kAdult, kMaxStat, true, kMaxDp), "DEEP CLEAN"));
+        assert(std::strstr(vs::GateMessage(Entry::kSpar, Stage::kAdult, 0, false, kMaxDp), "hungry"));
+        // Area badges: Area 1 open, the rest locked until the one before is cleared.
+        assert(vs::AreaBadgeOf(0, 1) == vs::AreaBadge::kOpen && vs::AreaBadgeOf(0, 2) == vs::AreaBadge::kLocked);
+        assert(vs::AreaBadgeOf(0x01, 1) == vs::AreaBadge::kCleared && vs::AreaBadgeOf(0x01, 2) == vs::AreaBadge::kOpen);
+        assert(vs::AreaBadgeOf(0x3F, 7) == vs::AreaBadge::kOpen && vs::AreaBadgeOf(0x7F, 7) == vs::AreaBadge::kCleared);
+        assert(vs::AreaBadgeOf(0x7F, 8) == vs::AreaBadge::kLocked);
+        assert(!std::strcmp(vs::AreaBadgeName(vs::AreaBadge::kLocked), "LOCK"));
+        std::printf("vs gates ok\n");
+    }
+
+    // The engine behind the screens: Stage I / DP refusals, wave advance,
+    // area unlocks, the 2v2 cup and its trophy.
+    static void EngineTests() {
+        Result chk;
+        Engine baby = PetAt(0, 1);  // Stage I
+        assert(baby.stage() == Stage::kBaby);
+        assert(!baby.CanBattle(chk) && std::strstr(chk.msg, "Stage II"));
+        Result r = baby.StartAdventure(1);
+        assert(!r.ok && std::strstr(r.msg, "ADVENTURE unlocks at Stage II"));
+        r = baby.StartCup(0);
+        assert(!r.ok && std::strstr(r.msg, "COLOSSEUM unlocks at Stage II"));
+
+        Engine e = PetAt(0, 13);  // Stage II
+        assert(e.stage() == Stage::kBaby2);
+        PetState s = e.state();
+        s.dp = 0;
+        assert(e.Load(&s, sizeof(s)));
+        r = e.StartAdventure(1);
+        assert(!r.ok && std::strstr(r.msg, "DP"));
+        Refresh(e);
+        r = e.StartAdventure(2);
+        assert(!r.ok && std::strstr(r.msg, "Clear Area 1"));
+        assert(e.StartCup(0).ok && e.QuitCup().ok);  // Rookie Cup: Stage II+
+
+        // Wave advance: each won wave names the next foe; the boss clears the area.
+        bool cleared = false;
+        for (int tries = 0; tries < 50 && !cleared; tries++) {
+            Refresh(e);
+            r = e.StartAdventure(1);
+            assert(r.ok && r.foe == e.adventure_foe() && e.state().adv_wave == 0);
+            while (e.state().adv_area != 0) {
+                const int wave = e.state().adv_wave;
+                Refresh(e);
+                Result w = e.RecordBattle(e.adventure_foe(), true, BattleKind::kAdventure);
+                assert(w.ok);
+                if (e.state().adv_area != 0) {
+                    assert(e.state().adv_wave == wave + 1 && w.foe == e.adventure_foe());
+                } else if (e.state().sick == 0) {
+                    assert(w.celebrate);  // the boss wave: banner
+                }
+            }
+            cleared = (e.state().areas_cleared & 1) != 0;
+        }
+        assert(cleared && vs::AreaBadgeOf(e.state().areas_cleared, 2) == vs::AreaBadge::kOpen);
+        assert(e.AdventureFoeOf(1, e.adventure_waves(1)).is_boss);
+        // A lost wave ends the run (the prompt never comes).
+        Refresh(e);
+        assert(e.StartAdventure(2).ok);
+        r = e.RecordBattle(e.adventure_foe(), false, BattleKind::kAdventure);
+        assert(r.ok && e.state().adv_area == 0 && (e.state().areas_cleared & 2) == 0);
+
+        // 2v2 tag cup (IV+): two foes per round, one battle per match, a trophy at the end.
+        Engine a = PetAt(0, 5);
+        const int tag = kCups;  // first tag cup
+        assert(a.cup_mode(tag) == 2);
+        bool won = false;
+        for (int tries = 0; tries < 50 && !won; tries++) {
+            Refresh(a);
+            r = a.StartCup(tag);
+            assert(r.ok && a.cup_foe() >= 0 && a.cup_foe2() >= 0 && a.tag_ally() >= 0);
+            while (a.state().cup_active != 0) {
+                const uint32_t before = a.state().battles_total;
+                Refresh(a);
+                assert(a.cup_meter(1) >= 1 && a.cup_meter(2) >= 1);
+                Result w = a.RecordBattle(a.cup_foe(), true, BattleKind::kCup);
+                assert(w.ok && a.state().battles_total == before + 1);
+            }
+            won = a.has_trophy(a.cup_trophy(tag));
+        }
+        assert(won);
+        // Mega Masters awards trophy id 4 (Super Ultimate gate).
+        assert(a.cup_trophy(kCupMegaMasters) == kTrophyMegaMasters);
+
+        // PR #35 behaviours kept: a wild foe met while training (the SPAR slot
+        // fights it as BattleKind::kWild) costs DP, 4 g and the injury roll;
+        // TRAIN itself costs no DP, never injures and never counts as a battle.
+        Engine w = PetAt(0, 5);
+        int injured = 0;
+        for (int i = 0; i < 600; i++) {
+            Refresh(w);
+            PetState ws = w.state();
+            ws.weight = static_cast<uint8_t>(MinWeight(Stage::kAdult) + 10);
+            ws.pending_foe = static_cast<int16_t>(w.WildFoe());
+            assert(w.Load(&ws, sizeof(ws)));
+            const int foe = w.state().pending_foe;
+            const uint32_t battles = w.state().battles_total;
+            Result wr = w.RecordBattle(foe, i % 2 == 0, BattleKind::kWild);
+            assert(wr.ok && w.state().dp == kMaxDp - 1 && w.state().weight == MinWeight(Stage::kAdult) + 6);
+            assert(w.state().battles_total == battles + 1 && w.state().pending_foe == -1);
+            injured += w.state().sick ? 1 : 0;
+        }
+        assert(injured > 60 && injured < 120);  // ~15 %
+        for (int i = 0; i < 200; i++) {
+            Refresh(w);
+            PetState ts = w.state();
+            ts.dp = 3;
+            ts.weight = 60;
+            assert(w.Load(&ts, sizeof(ts)));
+            const uint32_t battles = w.state().battles_total, wins = w.state().wins_total;
+            assert(w.Train(i % 4).ok);
+            assert(w.state().dp == 3 && w.state().sick == 0 && w.state().weight == 60 - kTrainWeightLoss);
+            assert(w.state().battles_total == battles && w.state().wins_total == wins);
+        }
+        std::printf("vs engine ok\n");
+    }
+
+    int main() {
+        MeterTests();
+        PlanTests();
+        FlowTests();
+        GateTests();
+        EngineTests();
+        return 0;
+    }
+    """
+)
+
+
+class TamaVsFlowTest(unittest.TestCase):
+    """PR #36: shot meter, VS run state machine, gates, adventure / colosseum engine."""
+
+    def test_vs_flow(self):
+        compiler = shlex.split(os.environ.get("CXX", "c++"))
+        if not compiler or shutil.which(compiler[0]) is None:
+            raise unittest.SkipTest("requires a host C++17 compiler")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "v.cc"
+            src.write_text(VS_FLOW_TEST)
+            exe = Path(tmp) / "v"
+            subprocess.run(
+                compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
+                            str(BOARD / "tama_vs_flow.cc"), str(BOARD / "tama_battle.cc"), str(BOARD / "tama_engine.cc"),
+                            str(BOARD / "tama_art.cc"), str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"),
+                            "-o", str(exe)],
+                check=True,
+            )
+            out = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+            for line in ("vs meter ok", "vs plan ok", "vs flow ok", "vs gates ok", "vs engine ok"):
+                self.assertIn(line, out.stdout)
+
+    def test_page_wiring(self):
+        page = (BOARD / "tama_page.cc").read_text(encoding="utf-8")
+        # Four VS entries, no duplicate rows (the wild foe takes the SPAR slot).
+        for label in ('"TRAIN\\t', '"SPAR\\t', '"ADVENTURE\\t', '"COLOSSEUM\\t'):
+            self.assertIn(label, page)
+        self.assertNotIn("kActFight", page)
+        self.assertNotIn("STADIUM", page)
+        # The meter / playback run from the page timer: no blocking waits.
+        for banned in ("vTaskDelay", "usleep", "lv_delay_ms", "while (!"):
+            self.assertNotIn(banned, page)
+        self.assertIn("flow_.Update(", page)
+        self.assertIn("vs::PlanTag(", page)
+        self.assertIn("DrawPool(", page)
+        header = (BOARD / "tama_page.h").read_text(encoding="utf-8")
+        self.assertIn("tama::vs::Flow flow_;", header)
+        # SPAR / wild / cup / adventure fights all lock the live meter (no
+        # neutral-meter shortcut on the page); TRAIN goes straight to the meter.
+        self.assertIn("battle_.Round(flow_.meters[0])", page)
+        self.assertIn("tag_.Round(flow_.meters[0], flow_.meters[1])", page)
+
+    def test_messages_stay_off_the_meter(self):
+        page = (BOARD / "tama_page.cc").read_text(encoding="utf-8")
+        overlays = page.split("void TamaPage::UpdateOverlays() {", 1)[1].split("\n}\n", 1)[0]
+        # While a meter sweeps (meter 1 or 2) the log is cleared; during a fight
+        # it sits below the meter's box; the credits / alert labels hide.
+        self.assertIn("flow_.phase == vs::Phase::kMeter && !flow_.volley_ready", overlays)
+        self.assertIn("lv_obj_add_flag(log_label_, LV_OBJ_FLAG_HIDDEN)", overlays)
+        self.assertIn("fight ? kFightLogY : kIdleLogY", overlays)
+        self.assertIn("lv_obj_add_flag(credits_label_, LV_OBJ_FLAG_HIDDEN)", overlays)
+        self.assertIn("lv_obj_add_flag(alert_label_, LV_OBJ_FLAG_HIDDEN)", overlays)
+        self.assertIn("static_assert(kFightLogY > kGaugeY + kGaugeH + 5", page)
+        self.assertIn("UpdateOverlays();\n    if (fight_shown()) {\n        RenderBattle();", page)
+        # Labels never take the tap meant for the habitat.
+        self.assertIn("lv_obj_remove_flag(log_label_, LV_OBJ_FLAG_CLICKABLE)", page)
+        self.assertIn("lv_obj_remove_flag(credits_label_, LV_OBJ_FLAG_CLICKABLE)", page)
+        self.assertNotIn('ShowLog("METER 2', page)

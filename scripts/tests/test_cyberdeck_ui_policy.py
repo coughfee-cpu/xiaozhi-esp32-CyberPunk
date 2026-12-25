@@ -194,9 +194,13 @@ class CyberdeckUiPolicyTest(unittest.TestCase):
         page = (BOARD / "tama_page.cc").read_text(encoding="utf-8")
         # Habitat: art faces face_left_ (the side food is drawn on).
         self.assertIn("MirrorFor(face_left_, pet_art_left_)", page)
-        # Battle: pet faces right toward the foe, the foe faces left toward the pet.
-        self.assertIn("kMeX, y, 2, MirrorFor(false, pet_art_left_))", page)
-        self.assertIn("MirrorFor(true, foe_art_left_)", page)
+        # Battle (PR #36 DrawActor): the pet side faces right toward the foes,
+        # the foes face left toward the pet, whichever way their art faces.
+        actor = page.split("void TamaPage::DrawActor(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("art_left = pet_art_left_;", actor)
+        self.assertIn("art_left = foe_art_left_;", actor)
+        self.assertIn("MirrorFor(!mine, art_left)", actor)
+        self.assertIn("const bool mine = actor == vs::kPet || actor == vs::kAlly;", actor)
         cache = (BOARD / "tama_cache.cc").read_text(encoding="utf-8")
         self.assertIn('"/%s/facing.txt"', cache)
         self.assertIn('TAMA_SPRITE_ROOT "/facing.txt"', cache)

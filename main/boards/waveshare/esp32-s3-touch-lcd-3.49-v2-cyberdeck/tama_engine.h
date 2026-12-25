@@ -9,6 +9,7 @@
 #include "tama_data.h"
 #include "tama_evo_rules.h"
 #include "tama_tables.h"
+#include "tama_vs_flow.h"
 
 // [ TAMA ] virtual-pet simulation. Pure logic (no ESP-IDF / LVGL / clock), so it
 // can be unit-tested on the host:
@@ -274,9 +275,10 @@ public:
     Result Train(int hits);
     // A sparring / wild foe of about this pet's stage (species index).
     int WildFoe();
-    // Battle needs: a hatched, awake, healthy, fed pet of Stage III or later
-    // with DP left.
-    bool CanBattle(Result& r);
+    // Battle needs: an awake, healthy, fed pet of Stage II or later (PR #36,
+    // like TRAIN) with DP left; vs::GateMessage words the refusal. `entry`
+    // only picks the wording of the Stage II message.
+    bool CanBattle(Result& r, vs::Entry entry = vs::Entry::kSpar);
     // Record a finished battle against `foe`: win ratio, XP, credits, Field
     // Guide, cup / adventure progress and rewards, then the battle costs (DP,
     // -4 g, 15 % injury). Evolution may follow on the next tick. A 2v2 tag
@@ -301,6 +303,9 @@ public:
     int adventure_foe() const;    // next wave's foe, -1 none
     int adventure_meter() const;  // its ai meter
     int adventure_waves(int area) const;
+    // Table row (SD file, else built-in): area / wave and cup / round 1-based.
+    AdventureFoe AdventureFoeOf(int area, int wave) const;
+    CupRound CupRoundOf(int cup, int round) const;
     bool area_7_cleared() const { return (s_.areas_cleared >> (kAreas - 1)) & 1u; }
 
     // ---- battle stats (battle_stats.txt, else stage-scaled power + Free)
@@ -362,8 +367,6 @@ private:
     static void InitV4(PetState& s);
     static void InitV5(PetState& s);
     void BattleCosts(Result& r);
-    CupRound CupRoundOf(int cup, int round) const;  // cup / round 1-based
-    AdventureFoe AdventureFoeOf(int area, int wave) const;
     void Daycare();
     void AddHeart(int npc);
     Result Fail(const char* fmt, ...) __attribute__((format(printf, 2, 3)));

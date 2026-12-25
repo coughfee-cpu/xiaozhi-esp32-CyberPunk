@@ -372,7 +372,7 @@ struct CupInfo {
 constexpr int kCups = 4;
 constexpr int kMaxCupRounds = 4;
 inline constexpr CupInfo kCupTable[kCups] = {
-    {"Rookie Cup", Stage::kTeen, 3, {Stage::kTeen, Stage::kTeen, Stage::kAdult, Stage::kAdult}, 150, 21, -1, -1},
+    {"Rookie Cup", Stage::kBaby2, 3, {Stage::kTeen, Stage::kTeen, Stage::kAdult, Stage::kAdult}, 150, 21, -1, -1},
     {"Champion Cup", Stage::kAdult, 3, {Stage::kAdult, Stage::kAdult, Stage::kPerfect, Stage::kPerfect}, 300, -1, -1, 7},
     {"Ultimate Cup", Stage::kPerfect, 4, {Stage::kAdult, Stage::kPerfect, Stage::kPerfect, Stage::kUltimate}, 500, 20, -1, -1},
     {"Mega Masters", Stage::kUltimate, 4, {Stage::kPerfect, Stage::kUltimate, Stage::kUltimate, Stage::kSuper}, 1000, 8, -1, 9},
