@@ -806,8 +806,14 @@ python3 scripts/convert_rpg_sprites.py --preset weapons_scifi my_weapons.png --o
 ```
 
 Presets: `weapons_scifi`, `weapons_fantasy`, `weapons_compact`, `weapons_scrap`, `npcs_town`,
-`npcs_civilians`, `npcs_union` (each skips its sheet's credit / header area), or `--manifest
-boxes.json` for exact boxes and `--auto` for a plain grid. Copy `out_sd/rpg_assets/` to the card.
+`npcs_civilians`, `npcs_union` (each skips its sheet's credit / header area). Auto slicing
+splits pieces on real pixel gaps only (`--merge-gap N`, default 0), splits figures inside each
+white divider box, and skips anything bigger than one sprite unless `--allow-large`. Tight icon
+sheets can use a uniform grid (`--grid 16x16 --gap 2 --offset X,Y`, or `--cols 8`). Check the
+result with `--debug-overlay boxes.png` (numbered boxes on your sheet) and `--preview p.png` (4x,
+labelled). Fix a bad crop with `--dump-manifest boxes.json`, edit the boxes, then re-run with
+`--manifest boxes.json`. Each written item is printed with its source box, scale and output
+size, and warnings flag merged-looking or too-small crops. Copy `out_sd/rpg_assets/` to the card.
 It writes `index.txt` (`id=path [left|right]`), `weapons/wpn_NN.bin` (24 × 24),
 `weapons/proj_NN.bin` (16 × 16), `weapons/fx_exp_*.bin` and `npcs/<id>.bin` (three 32 × 32
 frames). `/sdcard/maps/zone_1.bin` .. `zone_5.bin` (TMA1, 96 px high) replace the far skyline.

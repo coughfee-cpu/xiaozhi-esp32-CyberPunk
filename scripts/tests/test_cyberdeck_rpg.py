@@ -5,6 +5,10 @@ pity, SALVAGE ALL, Data-Snacks, the pet-care buff, steps), the rpg.sav blob
 parser, the lane renderer, the local sprite converter on synthetic sheets of
 all seven layouts, the firmware wiring, and no franchise names anywhere."""
 
+import contextlib
+import importlib.util
+import io
+import json
 import os
 import re
 import shlex
@@ -598,6 +602,210 @@ class RpgConverterTest(unittest.TestCase):
         for p in self.conv.PRESETS.values():
             for ident in p.get("ids", ()):
                 self.assertIn(ident, self.conv.NPC_IDS)
+
+
+def _decode(path):
+    data = Path(path).read_bytes()
+    w, h = struct.unpack("<HH", data[4:8])
+    return w, h, struct.unpack("<%dH" % (w * h), data[8:])
+
+
+def _fill_box(w, px16, x0, y0, cw, ch):
+    """(w, h) of the non-key pixels inside one cell of a decoded .bin."""
+    xs = [x for y in range(y0, y0 + ch) for x in range(x0, x0 + cw) if px16[y * w + x] != 0xF81F]
+    ys = [y for y in range(y0, y0 + ch) for x in range(x0, x0 + cw) if px16[y * w + x] != 0xF81F]
+    if not xs:
+        return 0, 0
+    return max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+
+
+def _diag_weapon(px, w, x0, y0, color):
+    """A 16 x 16 diagonal blade + hilt + guard (one piece). In the tight
+    grid its box is only 2 px from the next tile's box."""
+    for i in range(13):
+        _rect(px, w, x0 + 2 + i, y0 + 13 - i, 2, 2, color)
+    _rect(px, w, x0, y0 + 13, 4, 2, (90, 60, 30))
+    _rect(px, w, x0 + 2, y0 + 11, 2, 6, (200, 170, 40))
+
+
+def _tight_weapons(bg):
+    w, h = 8 * 18 + 6, 3 * 18 + 6
+    px = [list(bg) for _ in range(w * h)]
+    for r in range(3):
+        for c in range(8):
+            _diag_weapon(px, w, 2 + c * 18, 2 + r * 18, (120 + 15 * c, 140, 200 - 30 * r))
+    return w, h, px
+
+
+def _hatted(px, w, x0, y0, color):
+    """_figure with a separate hat 1 px above the head: 10 x 23."""
+    _rect(px, w, x0 + 2, y0, 8, 2, (30, 30, 30))
+    _figure(px, w, x0, y0 + 3, color)
+
+
+class RpgSlicerTest(unittest.TestCase):
+    """The three real-sheet failures: merged dense grids, one-blob NPC sheets,
+    and bordered strips crushed into 1-3 px slivers."""
+
+    def setUp(self):
+        import convert_rpg_sprites as conv  # noqa: E402
+        self.conv = conv
+
+    def test_tight_diagonal_weapon_grid(self):
+        for bg in ((0, 0, 0, 0), (255, 255, 255, 255)):
+            with tempfile.TemporaryDirectory() as tmp:
+                w, h, px = _tight_weapons(bg)
+                c = self.conv.Converter(tmp)
+                n = self.conv.convert_auto(w, h, px, self.conv.PRESETS["weapons_scrap"], c)
+                wpn = [r for r in c.written if r[0].startswith("wpn_")]
+                self.assertEqual(n, 24, bg)
+                self.assertEqual(len(wpn), 24, bg)  # never 1-2 merged blobs
+                for ident, rel, *_ in wpn:
+                    bw, bh, px16 = _decode(os.path.join(c.root, rel))
+                    fw, fh = _fill_box(bw, px16, 0, 0, bw, bh)
+                    self.assertEqual((fw, fh), (16, 16), ident)  # each icon whole, unscaled
+                self.assertTrue(all((b[2], b[3]) == (16, 16) for b, _ in c.kept))
+
+    def test_uniform_grid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h, px = _tight_weapons((0, 0, 0, 0))
+            c = self.conv.Converter(tmp)
+            self.conv.convert_auto(w, h, px, self.conv.PRESETS["weapons_scrap"], c,
+                                   opts={"grid": (18, 18), "offset": (2, 2)})
+            self.assertEqual(len([r for r in c.written if r[0].startswith("wpn_")]), 24)
+            mask = self.conv.background_mask(w, h, px, self.conv.PRESETS["weapons_scrap"])
+            rows = self.conv.grid_boxes(w, h, mask, 18, 18, offset=(2, 2))
+            self.assertEqual([len(r) for r in rows], [8, 8, 8])
+            rows = self.conv.grid_boxes(w, h, mask, 18, 18, offset=(2, 2), cols=5)
+            self.assertEqual([len(r) for r in rows], [5, 5, 5])
+
+    def test_checkerboard_background(self):
+        w, h, px = _tight_weapons((0, 0, 0, 0))
+        for y in range(h):
+            for x in range(w):
+                if px[y * w + x][3] == 0:
+                    v = 204 if ((x // 4) + (y // 4)) & 1 else 255
+                    px[y * w + x] = [v, v, v, 255]
+        mask = self.conv.background_mask(w, h, px, self.conv.PRESETS["weapons_scrap"])
+        groups = self.conv.find_sprites(w, h, px, mask, self.conv.PRESETS["weapons_scrap"])
+        self.assertEqual(sum(len(g) for g in groups), 24)
+
+    def test_dense_npc_sheet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 3 * 14 + 30, 4 * 25 + 4
+            px = _sheet(w, h, (0, 200, 220))
+            colors = ((240, 240, 240), (40, 140, 60), (255, 120, 30), (130, 120, 255))
+            for r, color in enumerate(colors):
+                for f in range(3):  # 2 px between figures, 2 px between rows
+                    _hatted(px, w, 2 + f * 14, 2 + r * 25, color)
+            for i in range(6):
+                _rect(px, w, 48 + i * 4, 10, 1, 5, (20, 20, 20))  # a label
+            c = self.conv.Converter(tmp)
+            preset = dict(self.conv.PRESETS["npcs_town"], exclude=[])
+            self.conv.convert_auto(w, h, px, preset, c)
+            self.assertEqual([r[0] for r in c.written], list(preset["ids"][:4]))  # never one soup blob
+            for ident, rel, *_ in c.written:
+                bw, bh, px16 = _decode(os.path.join(c.root, rel))
+                for f in range(3):
+                    fw, fh = _fill_box(bw, px16, f * 32, 0, 32, 32)
+                    self.assertEqual((fw, fh), (10, 23), ident)  # one figure + its hat, unscaled
+            self.assertEqual(len(c.kept), 12)
+
+    def _bordered_strips(self):
+        # Row 0: two boxes with 3 idle figures each; row 1: one wide box with a
+        # 10-frame walk strip. 1 px white dividers.
+        w, h = 150, 2 * 30 + 3
+        px = _sheet(w, h, (255, 140, 40))
+        for y in (0, 31, h - 1):
+            _rect(px, w, 0, y, w, 1, (255, 255, 255))
+        for x in (0, w - 1):
+            _rect(px, w, x, 0, 1, h, (255, 255, 255))
+        _rect(px, w, 57, 0, 1, 31, (255, 255, 255))
+        for box in range(2):
+            for f in range(3):
+                _figure(px, w, 2 + box * 57 + f * 17, 6, (60 + 90 * box, 80 + 30 * f, 200))
+        for f in range(10):
+            _figure(px, w, 3 + f * 14, 37, (200, 60 + 15 * f, 90))
+        return w, h, px
+
+    def test_bordered_strips_are_split(self):
+        for name in ("npcs_civilians", "npcs_union"):
+            with tempfile.TemporaryDirectory() as tmp:
+                w, h, px = self._bordered_strips()
+                preset = dict(self.conv.PRESETS[name], exclude=[])
+                self.assertEqual(len(self.conv.bordered_cells(w, h, px)), 3)
+                c = self.conv.Converter(tmp)
+                self.conv.convert_auto(w, h, px, preset, c)
+                self.assertEqual([r[0] for r in c.written], list(preset["ids"][:3]), name)
+                for ident, rel, *_ in c.written:
+                    bw, bh, px16 = _decode(os.path.join(c.root, rel))
+                    for f in range(3):
+                        fw, fh = _fill_box(bw, px16, f * 32, 0, 32, 32)
+                        self.assertGreaterEqual(fh, 20, (name, ident, f))  # never a 1-3 px sliver
+                        self.assertLessEqual(fw, 12, (name, ident, f))
+                self.assertEqual(c.warnings, [])
+                walk = [it for it in c.items if it["id"] == preset["ids"][2]][0]
+                self.assertEqual([b[0] for b in walk["frames"]], [4, 4 + 2 * 14, 4 + 7 * 14])  # 0, n/4, 3n/4
+                # --group row puts both upper boxes into one character.
+                c2 = self.conv.Converter(tmp + "/row")
+                self.conv.convert_auto(w, h, px, preset, c2, opts={"group": "row"})
+                self.assertEqual(len(c2.written), 2)
+
+    def test_guardrails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 300, 220
+            px = [[0, 0, 0, 0] for _ in range(w * h)]
+            _rect(px, w, 4, 4, 250, 200, (90, 90, 90))   # a merged sheet
+            _rect(px, w, 270, 10, 16, 14, (150, 100, 60))
+            c = self.conv.Converter(tmp)
+            self.conv.convert_auto(w, h, px, self.conv.PRESETS["weapons_scrap"], c)
+            self.assertEqual(len(c.written), 1)
+            self.assertIn("large", [r for _, r in c.skipped])
+            c2 = self.conv.Converter(tmp + "/big")
+            self.conv.convert_auto(w, h, px, self.conv.PRESETS["weapons_scrap"], c2, opts={"allow_large": True})
+            self.assertEqual(len(c2.written), 2)
+            self.assertTrue(any("huge" in x for x in c2.warnings))
+            # A 160 x 2 row strip as an NPC frame: warned, and not written (2 / 5 px tall).
+            c3 = self.conv.Converter(tmp + "/npc")
+            strip_px = [[255, 0, 0, 255]] * (160 * 2)
+            sprite = [strip_px[y * 160:(y + 1) * 160] for y in range(2)]
+            self.assertFalse(c3.npc([sprite], "npc_guard", boxes=[(0, 0, 160, 2)]))
+            self.assertTrue(any("wider than tall" in x for x in c3.warnings))
+            self.assertEqual(c3.written, [])
+            self.assertTrue(any(line.startswith("skip npc_guard") for line in c3.log))
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow not installed")
+    def test_cli_manifest_round_trip_and_overlay(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h, px = self._bordered_strips()
+            im = Image.new("RGBA", (w, h))
+            im.putdata([tuple(p) for p in px])
+            sheet = os.path.join(tmp, "sheet.png")
+            im.save(sheet)
+            man, over, prev = (os.path.join(tmp, n) for n in ("m.json", "o.png", "p.png"))
+            out1, out2 = os.path.join(tmp, "a"), os.path.join(tmp, "b")
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                self.conv.main([sheet, "--preset", "npcs_union", "--out", out1, "--dump-manifest", man,
+                                "--debug-overlay", over, "--preview", prev])
+                self.conv.main([sheet, "--manifest", man, "--out", out2])
+            self.assertIn("#1  ", log.getvalue())
+            self.assertIn("scale x1  fill 10x20 in 96x32", log.getvalue())
+            data = json.loads(Path(man).read_text())
+            self.assertEqual(data["preset"], "npcs_union")
+            self.assertEqual(len(data["items"]), 3)
+            for item in data["items"]:
+                rel = Path("rpg_assets", "npcs", item["id"] + ".bin")
+                self.assertEqual(Path(out1, rel).read_bytes(), Path(out2, rel).read_bytes())
+            self.assertEqual(Path(out1, "rpg_assets", "index.txt").read_text(),
+                             Path(out2, "rpg_assets", "index.txt").read_text())
+            with Image.open(over) as ov:
+                self.assertEqual(ov.size, (2 * w, 2 * h))
+                rgb = ov.convert("RGB")
+                flat = getattr(rgb, "get_flattened_data", None) or rgb.getdata
+                self.assertIn((0, 220, 90), set(flat()))  # kept boxes drawn
+            with Image.open(prev) as pv:
+                self.assertEqual(pv.width, 6 + 2 * (96 * 4 + 6))  # 4x, two 384 px strips per 1024 px row, no slack
 
 
 # ------------------------------------------------------------- wiring + IP
