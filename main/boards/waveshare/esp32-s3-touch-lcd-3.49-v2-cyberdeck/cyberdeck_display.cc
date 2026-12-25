@@ -521,16 +521,41 @@ void CyberdeckDisplay::SetupUI() {
         UpdateTamaTimerLocked();
         RefreshUiBusyLocked();  // top-bar updates wait from the first scroll frame
     });
-    tama_page_.SetChirp([]() {
-        // Only when the speaker is free: idle, no music or SD clip, DND off.
+    tama_page_.SetSfx([](TamaPage::Sfx sfx) {
+        // Only when the speaker is free: idle, starting or pairing (no server
+        // needed: cyberdeck::StateAllowsSfx), no music or SD clip, DND off.
         auto& app = Application::GetInstance();
         auto& music = MusicPlayer::GetInstance();
         bool music_audible = music.state() == MusicPlayer::State::kPlaying && !music.held();
-        if (app.GetDeviceState() != kDeviceStateIdle || music_audible || SdVoice::GetInstance().IsPlaying() ||
-            CyberdeckSettings::GetInstance().Get().dnd) {
+        if (!cyberdeck::StateAllowsSfx(app.GetDeviceState()) || music_audible ||
+            SdVoice::GetInstance().IsPlaying() || CyberdeckSettings::GetInstance().Get().dnd) {
             return;
         }
-        app.Schedule([]() { Application::GetInstance().PlaySound(Lang::Sounds::OGG_POPUP); });
+        // Taps and hits at most every TAMA_SFX_MIN_GAP_MS (a fast row of
+        // presses / shots must not queue a burst); alerts and results always.
+        static int64_t last_us = 0;
+        const int64_t now = esp_timer_get_time();
+        const bool minor = sfx == TamaPage::Sfx::kPet || sfx == TamaPage::Sfx::kButton || sfx == TamaPage::Sfx::kHit;
+        if (minor && now - last_us < static_cast<int64_t>(TAMA_SFX_MIN_GAP_MS) * 1000) {
+            return;
+        }
+        last_us = now;
+        std::string_view sound = Lang::Sounds::OGG_POPUP;
+        switch (sfx) {
+            case TamaPage::Sfx::kAlert:
+                sound = Lang::Sounds::OGG_EXCLAMATION;
+                break;
+            case TamaPage::Sfx::kHit:
+            case TamaPage::Sfx::kLose:
+                sound = Lang::Sounds::OGG_VIBRATION;
+                break;
+            case TamaPage::Sfx::kWin:
+                sound = Lang::Sounds::OGG_SUCCESS;
+                break;
+            default:
+                break;
+        }
+        app.Schedule([sound]() { Application::GetInstance().PlaySound(sound); });
     });
     BuildPlaceholderPage(pages_[kTabRpg], "[ RPG ]", "Neon Slums map loads in Phase 4");
     mp3_page_.Build(pages_[kTabMp3]);
@@ -703,7 +728,10 @@ void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
     // Mood: a crisp outlined badge (the old boredom bar next to it is gone).
     mood_label_ = MakeLabel(hud, "HAPPY", kColorYellow);
     lv_obj_set_width(mood_label_, 118);
-    lv_label_set_long_mode(mood_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);  // fits "DISAPPOINTED"
+    // A long name ("DISAPPOINTED") glides slowly back and forth with pauses at
+    // each end (PR #32: the default circular scroll was jittery and fast).
+    lv_label_set_long_mode(mood_label_, LV_LABEL_LONG_SCROLL);
+    lv_obj_set_style_anim_duration(mood_label_, lv_anim_speed_clamped(MOOD_SCROLL_PX_PER_S, 1500, 20000), 0);
     lv_obj_set_style_text_align(mood_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_border_color(mood_label_, lv_color_hex(kColorYellow), 0);
     lv_obj_set_style_border_width(mood_label_, 1, 0);
@@ -716,9 +744,12 @@ void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
     // and bottom) must end above the subtitle box, or long replies run under it.
     const lv_font_t* hud_font = lv_obj_get_style_text_font(mood_label_, LV_PART_MAIN);
     const int line_h = hud_font != nullptr ? lv_font_get_line_height(hud_font) : 16;
-    const int badge_h = line_h + 2;
-    lv_obj_set_height(mood_label_, badge_h);
+    // Height follows the text (never shorter than it: a fixed height made the
+    // label scroll vertically too). badge_h is its laid-out height.
+    lv_obj_set_height(mood_label_, LV_SIZE_CONTENT);
     lv_obj_set_pos(mood_label_, 176, 1);
+    lv_obj_update_layout(mood_label_);
+    const int badge_h = std::max<int>(line_h + 2, lv_obj_get_height(mood_label_));
 
     anya_status_label_ = MakeLabel(hud, "", kColorCyan);
     lv_obj_set_width(anya_status_label_, 184);
@@ -1093,8 +1124,9 @@ void SubtitleScrollCb(void* var, int32_t y) {
 }
 }  // namespace
 
-// Long replies: show the first lines, then glide to the end (about 25 px/s)
-// so the newest words stay readable without touching the screen.
+// Long replies: show the first lines, then glide to the end (about 12 px/s,
+// SUBTITLE_SCROLL_MS_PER_PX; PR #32 halved the old 25 px/s, which read as
+// jittery steps) so the newest words stay readable without touching the screen.
 void CyberdeckDisplay::AutoScrollSubtitle() {
     lv_obj_t* box = chat_scroll_;
     if (box == nullptr) {
@@ -1110,8 +1142,10 @@ void CyberdeckDisplay::AutoScrollSubtitle() {
         lv_anim_set_var(&a, box);
         lv_anim_set_exec_cb(&a, SubtitleScrollCb);
         lv_anim_set_values(&a, 0, overflow);
-        lv_anim_set_delay(&a, 1800);
-        lv_anim_set_duration(&a, static_cast<uint32_t>(std::min<int32_t>(overflow * 40, 12000)));
+        lv_anim_set_delay(&a, SUBTITLE_SCROLL_DELAY_MS);
+        lv_anim_set_duration(&a, static_cast<uint32_t>(std::min<int32_t>(overflow * SUBTITLE_SCROLL_MS_PER_PX,
+                                                                         SUBTITLE_SCROLL_MAX_MS)));
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
         lv_anim_start(&a);
     }
     lv_obj_invalidate(box);
@@ -1549,7 +1583,11 @@ void CyberdeckDisplay::OnUiTick() {
                           AnyaBehaviorManager::kMoodCount,
                       "one colour per mood");
         const char* name = AnyaBehaviorManager::MoodName(mood);
-        if (strcmp(lv_label_get_text(mood_label_), name) != 0) {
+        // Calm cadence: the badge holds each mood at least MOOD_BADGE_DWELL_MS
+        // (quick flips, e.g. listening -> speaking -> happy, settle first).
+        if (strcmp(lv_label_get_text(mood_label_), name) != 0 &&
+            now - mood_changed_us_ >= static_cast<int64_t>(MOOD_BADGE_DWELL_MS) * 1000) {
+            mood_changed_us_ = now;
             lv_label_set_text(mood_label_, name);
             lv_color_t color =
                 lv_color_hex(kMoodColors[static_cast<int>(mood) % AnyaBehaviorManager::kMoodCount]);

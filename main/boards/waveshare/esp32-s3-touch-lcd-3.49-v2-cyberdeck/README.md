@@ -65,8 +65,9 @@ ES7210 reference channel. The Cyberdeck differences are:
   Subtitles wrap in a 482 px wide box that starts under the AFF / mood header row
   (its height follows the font, so the mood badge never covers a line) and fills
   the space down to TALK (3 lines);
-  a longer reply shows its first lines, then glides to the end by itself (and can be
-  dragged). Henshin is on a long press of the
+  a longer reply shows its first lines, waits 2.5 s, then glides slowly to the end
+  by itself (about 12 px/s; it can be dragged). The mood badge keeps each mood for
+  at least 1.5 s, and a name too long for it glides slowly back and forth. Henshin is on a long press of the
   portrait or BOOT.
   - AFF +1 when you tap the portrait (2 s anti-spam) and when a voice chat starts
     (once per 2 min). Saved in NVS.
@@ -106,7 +107,10 @@ ES7210 reference channel. The Cyberdeck differences are:
       `repeat_all`, `repeat_one`, `viz_drive`, `viz_matrix`, `viz_city`
 - `[ SET ]`: brightness (10–100 %), volume (0–100 %), screen timeout
   (15 s / 30 s / 60 s / never), Wi-Fi, BLE, Work/DND and LOCK VOICE WAKE toggles. These
-  are saved in the NVS namespace `cyberdeck_cfg`.
+  are saved in the NVS namespace `cyberdeck_cfg`. Wi-Fi OFF stops everything Wi-Fi is
+  doing at once: a reconnect attempt, the pairing hotspot and the station; the top-bar
+  Wi-Fi icon disappears. Wi-Fi ON reconnects, or opens the pairing hotspot again when
+  no network is saved.
 - **microSD save mirror:** with a card inserted, the settings (brightness,
   volume, screen timeout, DND, LOCK VOICE WAKE, MP3 repeat / VIZ, ANYA affection)
   and the TAMA pet are also kept in `/sdcard/save/settings.txt` and
@@ -265,8 +269,13 @@ ES7210 reference channel. The Cyberdeck differences are:
   a headset (Byte-Pug), pixel caterpillar (Static-Grub), floppy-eared robo-pup
   (Drone-Pup), bear-bot (Servo-Cub) and a retro CRT buddy (Rust-Cube).
 - **Tap to pet:** tap the pet in the habitat. It always hops and a heart floats
-  up (plus a short chirp when the speaker is free: idle, no music or SD clip,
-  DND off). Happiness goes up by 1 at most once every 18 s; taps in between are
+  up, with a chirp.
+- **Sounds:** pet taps, icon / row / light buttons (pop), a new `!` alert
+  (exclamation), battle and training hits (buzz) and results (win: success,
+  loss: buzz). They play whenever the speaker is free: idle, and also while the
+  deck is still starting up or pairing Wi-Fi, but not during a voice chat,
+  activation, music or an SD clip, or with DND on. Taps and hits are at most
+  one every 150 ms. Happiness goes up by 1 at most once every 18 s; taps in between are
   just affection.
 - **Care rules:** the world advances in one-minute ticks. Hunger drops every
   60 min (babies 30), happiness every 75 min (babies 45, twice as fast when
@@ -396,8 +405,13 @@ ES7210 reference channel. The Cyberdeck differences are:
   it finds a magenta (`#FF00FF`) cell grid by itself (`--show-grid` prints
   it), keys out the background, crops each row to a common box, scales it to
   32 × 32 and writes one folder per mapped row (`ROW SPECIES_ID` lines, e.g.
-  `0 egg3_01`; `--face left` for sheets that face left). Only convert art you
-  have the rights to use.
+  `0 egg3_01`). Sheets are taken as facing left (the usual vpet style) and the
+  frames are turned to face right; pass `--face right` for a sheet that already
+  faces right. Each folder gets a `facing.txt` (`right`). The firmware mirrors
+  every frame set so the pet faces its food when eating and faces the foe (and
+  its own shots) in battles: a folder without `facing.txt` (converted before it
+  existed) is taken as facing left, unless `/sdcard/tama_sprites/facing.txt`
+  says otherwise. Only convert art you have the rights to use.
 - **Battle projectiles (optional):** `/sdcard/tama_sprites/fx/shot_00.bin` ..
   `shot_43.bin` (16 × 16 TMA1, loaded into PSRAM with the other SD art).
   Stage I-II pets always blow `shot_00` (the bubble); Stage III and later use

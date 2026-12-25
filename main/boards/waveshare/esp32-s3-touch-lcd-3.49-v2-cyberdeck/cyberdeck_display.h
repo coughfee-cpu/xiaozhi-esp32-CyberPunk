@@ -154,7 +154,8 @@ private:
     lv_obj_t* affection_bar_ = nullptr;
     lv_obj_t* affection_label_ = nullptr;
     std::atomic<bool> reapply_settings_{false};
-    lv_obj_t* mood_label_ = nullptr;      // status badge (no bar)
+    lv_obj_t* mood_label_ = nullptr;
+    int64_t mood_changed_us_ = 0;          // last mood badge change (dwell)      // status badge (no bar)
     lv_obj_t* chat_scroll_ = nullptr;     // subtitle box: wraps, auto-scrolls
     char reaction_text_[48] = {};
     std::atomic<int64_t> reaction_until_us_{0};

@@ -32,9 +32,11 @@ public:
 
     void Build(lv_obj_t* page);
     void Tick();
-    // Short cheerful sound for a pet tap; the owner decides whether audio is
-    // free (device idle, no music / clip, DND off). Called in the LVGL task.
-    void SetChirp(std::function<void()> chirp) { chirp_ = std::move(chirp); }
+    // Sound effects. The owner decides whether the speaker is free
+    // (cyberdeck::StateAllowsSfx, no music / clip, DND off) and which sound
+    // each one is. Called in the LVGL task; must not block.
+    enum class Sfx : uint8_t { kPet, kButton, kAlert, kHit, kWin, kLose };
+    void SetSfx(std::function<void(Sfx)> sfx) { sfx_ = std::move(sfx); }
     // Status-bar hint for the TAMA tab: the pet needs care (cheap, any task).
     static bool AlertActive();
     // True while a sub-menu list is scrolling (drag or throw): the owner pauses
@@ -75,6 +77,9 @@ private:
     void LoadFoe(int foe);
     const uint16_t* PetFrame(int sd_frame, int fallback) const;
     const uint16_t* FoeFrame(int sd_frame, int fallback) const;
+    // Set by PetFrame / FoeFrame: the frame they returned faces left.
+    mutable bool pet_art_left_ = false;
+    mutable bool foe_art_left_ = false;
     lv_obj_t* AddText(const char* text, uint32_t color);
     // `icon`: food icon index (tama::kFoodIcons) shown at the left, -1 none.
     lv_obj_t* AddButton(const char* text, uint32_t color, uint8_t action, int arg, bool enabled = true,
@@ -206,7 +211,13 @@ private:
     bool dmg_crit_ = false;
     bool recorded_ = false;
     int next_foe_ = -1;       // cup: the next round's foe after this result
-    std::function<void()> chirp_;
+    std::function<void(Sfx)> sfx_;
+    void PlaySfx(Sfx sfx) {
+        if (sfx_) {
+            sfx_(sfx);
+        }
+    }
+    bool alert_seen_ = false;  // alert rising edge -> Sfx::kAlert
 };
 
 #endif  // CYBERDECK_TAMA_PAGE_H
