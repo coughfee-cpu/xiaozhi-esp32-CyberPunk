@@ -206,7 +206,7 @@ POLISH_TEST = textwrap.dedent(
         assert(e.state().wear_equipped == santa);                     // buying puts it on
         assert(e.EquipWear(santa).ok && e.state().wear_equipped == -1);  // tapping it again takes it off
         assert(e.EquipWear(santa).ok && e.state().wear_equipped == santa);  // owned: equips after rotating out
-        assert(e.ShelfOf(shop::Category::kAcc, xmas).item[0] == santa);  // featured even when owned
+        assert(!e.OnShelf(shop::Category::kAcc, santa, xmas));  // PR #40: owned gear lives under HOME
         // Rooms: festival room bought in season, equipped any time after.
         const int xroom = FestivalRoom(1);
         assert(e.BuyBackground(xroom).ok && e.owns_bg(xroom) && e.state().bg_auto == 0);

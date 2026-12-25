@@ -207,8 +207,8 @@ PR39_TEST = textwrap.dedent(
             assert(ex.zone == z);
             const vs::RoundPlan p = vs::PlanRound(ex);
             assert(p.count >= 1 && p.v[0].from == vs::kPet && p.v[0].zone == z);
-            if (z == Zone::kSingle) assert(p.v[0].shots == 1 && !p.v[0].crit && p.v[0].per_hit == 2);
-            if (z == Zone::kDouble) assert(p.v[0].shots == 2 && !p.v[0].crit && p.v[0].per_hit == 2);
+            if (z == Zone::kSingle) assert(p.v[0].shots == 1 && !p.v[0].crit && p.v[0].per_hit == 1);  // PR #40: 1 HP
+            if (z == Zone::kDouble) assert(p.v[0].shots == 2 && !p.v[0].crit && p.v[0].per_hit == 1);  // 1 HP each
             if (z == Zone::kCritical) assert(p.v[0].shots == 1 && p.v[0].crit && p.v[0].per_hit == 4);
             // 2v2: meter 1 drives the pet's volley, meter 2 the ally's.
             battle::TagBattle tg;
@@ -346,17 +346,17 @@ PR39_TEST = textwrap.dedent(
         assert(PickPetPose(0, kAngry, 0, false).frame == -1);
         // Sick / injured: hurt first, even in a stand-off.
         assert(PickPetPose(idle | Bit(kAngry) | Bit(kHurt0), kAngry, 0, true).frame == kHurt0);
-        // Encounter states ask for angry, not idle / hurt.
+        // PR #40 (classic flow): angry only for the encounter beat, idle otherwise.
         for (int anim = 0; anim < 2; anim++) {
-            for (bool mine : {true, false}) {
-                assert(BattleWant(false, false, false, false, false, mine, anim) == kAngry);  // intro / meter / prompt
-                assert(BattleWant(true, false, false, false, false, mine, anim) == (anim ? kHurt1 : kHurt0));
-                assert(BattleWant(false, true, false, false, false, mine, anim) == kAttack);
-                assert(BattleWant(false, false, true, false, true, mine, anim) == kHappy);
-                assert(BattleWant(false, false, false, true, true, mine, anim) == kHappy);
+            for (bool encounter : {true, false}) {
+                assert(BattleWant(false, false, false, false, false, encounter, anim) ==
+                       (encounter ? kAngry : (anim ? kIdle1 : kIdle0)));
+                assert(BattleWant(true, false, false, false, false, encounter, anim) == (anim ? kHurt1 : kHurt0));
+                assert(BattleWant(false, true, false, false, false, encounter, anim) == kAttack);
+                assert(BattleWant(false, false, true, false, true, encounter, anim) == kHappy);
+                assert(BattleWant(false, false, false, true, true, encounter, anim) == kHappy);
             }
-            assert(BattleWant(false, false, true, false, false, true, anim) == kAngry);
-            assert(BattleWant(false, false, true, false, false, false, anim) == kSad);
+            assert(BattleWant(false, false, true, false, false, false, anim) == (anim ? kHurt1 : kHurt0));  // defeated
         }
     }
 
@@ -432,7 +432,7 @@ class TamaPr39WiringTest(unittest.TestCase):
         tint = sleeper.find("art::NightTint")
         self.assertGreater(sleeper.find("art::FestivalOverlay", tint), tint)
         # AUTO is easy to find.
-        self.assertIn("AUTO is off: BAG > BG > AUTO shows the %s room.", self.page)
+        self.assertIn("AUTO is off: HOME > BG > AUTO shows the %s room.", self.page)
         self.assertIn("AUTO today: the %s room%s", self.page)
 
     def test_angry_wiring(self):
@@ -441,7 +441,8 @@ class TamaPr39WiringTest(unittest.TestCase):
         self.assertIn("pose::BattleWant(flash_[actor] > 0, attacking, result", self.page)
         foe = self.page[self.page.find("const uint16_t* TamaPage::FoeFrame"):self.page.find("void TamaPage::LoadFoe")]
         self.assertIn("pose::PickPetPose(cache.sprite_frames(1, bfoe_)", foe)
-        self.assertIn("st_.pending_foe >= 0 && screen_ == Screen::kBattle", self.page)
+        # PR #40: no angry hold on the VS menu WILD row.
+        self.assertNotIn("st_.pending_foe >= 0 && screen_ == Screen::kBattle", self.page)
         # The 2v2 extras keep their built-in art.
         self.assertIn("uint16_t* const* frames = actor == vs::kAlly ? ally_ : foe2_;", self.page)
 

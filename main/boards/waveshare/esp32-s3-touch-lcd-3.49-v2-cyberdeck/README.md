@@ -336,9 +336,13 @@ ES7210 reference channel. The Cyberdeck differences are:
     Nano-Bento, Tempura-Chips, Katsu-Don (chicken), Plasma-Curry, Data-Dumplings,
     Grid-Wrap, Wagyu-Skewer. 10 snacks (happiness): Neon-Boba, Plasma-Donut,
     Volt-Candy, Matcha-Agar, Holo-Mochi, Byte-Pudding, Cyber-Taiyaki, Pixel-Ice,
-    Spark-Cookie, Yuzu-Fizz. No pork or alcohol. Each row has its pixel icon;
-    stocked items are used first, otherwise they're bought on the spot. The
-    eaten item appears next to the pet.
+    Spark-Cookie, Yuzu-Fizz. No pork, gelatin or alcohol. FEED is an icon
+    grid with three tabs, FOOD (rice bowl) / SNACK (cupcake) / SUPP (bottle),
+    the same as the SHOP's. It lists only what you can eat now: the free
+    Cyber-Ration (`FREE`) and everything you bought (`x2`, ...); empty tabs
+    point to the SHOP. Tap a tile to select it (white border), then press the
+    button under the grid, which names the item: EAT / USE. The eaten item
+    appears next to the pet; a full or sick pet shakes its head.
   - **Favourites:** each of the 133 characters has a favourite meal and snack
     (marked `<3` in yellow). Eating one gives +1 extra happiness, a bigger
     celebration jump and a burst of hearts.
@@ -349,29 +353,24 @@ ES7210 reference channel. The Cyberdeck differences are:
   - **EXPL (Stage IV+):** Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire,
     Undercity Sewer. A trip costs 1 hunger and has a 20 min cooldown: meet one of
     the place's 2 NPCs (+1 heart), or find credits, food or a wearable.
-  - **ITEM:** five pixel-icon tabs, BG (framed picture) / FOOD (rice bowl) /
-    SNACK (cupcake) / SUPP (bottle) / ACC (crown), then cart (SHOP) and bag
-    (OWNED) icons and your wallet. Items are tiles with their own art (room
-    thumbnails, the wearable on a ghost head, food icons) and only a price or
-    count; a magenta dot marks SEASON, a green dot owned, a yellow border
-    equipped / in use. Tap a tile to select it (white border), then press the
-    button under the grid, which names the item: BUY / SET / EAT / USE /
-    EQUIP / TAKE OFF. A tile tap never buys. SHOP shows at most 5
-    items per tab, a new pick every day (seeded by the date, or the pet's age
-    without a clock). During a festival its room and accessory are featured
-    with a SEASON badge (the Santa Hat is always there Dec 15-31). OWNED lists
-    what you have: BG has AUTO (the festival room in season, else your room)
-    plus your rooms, ACC has NONE plus your wearables and accessories, FOOD /
-    SNACK eat stocked items, SUPP uses supplements (Vitamin Drop, Stamina Tea
-    +2 DP, Electrolyte Drink, Strength Tonic, Protein Bite, Herbal Balm cures).
-    Owned things can always be equipped, even after they leave the shelf. No
-    pork, gelatin or alcohol on the menu.
+  - **SHOP (ITEM icon):** five pixel-icon tabs, BG (framed picture) / FOOD
+    (rice bowl) / SNACK (cupcake) / SUPP (bottle) / ACC (crown); your wallet is
+    in the title. Only things for sale are shown: tiles with their own art
+    (room thumbnails, the wearable on a ghost head, food icons) and a price; a
+    magenta dot marks SEASON. Tap a tile to select it, then press BUY under the
+    grid (a tile tap never buys). At most 5 items per tab, a new pick every day
+    (seeded by the date, or the pet's age without a clock). During a festival
+    its room and accessory are featured with a SEASON badge (the Santa Hat Dec
+    15-31). Rooms and accessories you own never show up here: buying one frees
+    its slot for another, and a tab where you own everything says so. Food,
+    snacks and supplements (Vitamin Drop, Stamina Tea +2 DP, Electrolyte Drink,
+    Strength Tonic, Protein Bite, Herbal Balm cures) can always be restocked.
   - **Festivals:** Christmas (Dec 15-31), New Year (Jan 1-7), Lunar New Year,
     Hari Raya, Halloween (Oct 20-31) and Deepavali get their own animated room
     with AUTO (snow, fireworks, lanterns, pelita lamps, bats, diyas). Without a
     valid clock the normal room shows. Buying or picking a room by hand turns
     AUTO off: during a festival the BG shelf then says so, and the AUTO tile in
-    OWNED > BG carries the SEASON dot. With the lights off at night the
+    HOME > BG carries the SEASON dot. With the lights off at night the
     festival lights still glow. `self.tama.get_status` reports `date`
     (`unknown` without a clock), `time_synced`, `active_season`, `room` and
     `room_mode`, and the serial log prints a `Clock: date ...` line at boot and
@@ -384,9 +383,13 @@ ES7210 reference channel. The Cyberdeck differences are:
   - **VS:** four entries: TRAIN, SPAR, ADVENTURE and COLOSSEUM (below), plus
     the battle record and the Field Guide. All four open at Stage II (Baby II);
     an Egg / Stage I pet sees `AT STAGE II` on each row and a tap says so.
-  - **CARE:** ANYA DAY CARE on / off. Anya feeds, plays, cleans and cures for
-    free on every tick, offline too, and turns the lights off at bedtime, so no
-    care mistakes happen. LIGHTS ON / OFF is here too.
+  - **HOME (house icon):** three tabs. BG (picture): AUTO (the festival room
+    in season, else your room; a SEASON dot on festival days) plus every room
+    you own; SET puts one up. ACC (crown): NONE plus every wearable and
+    accessory you own; EQUIP / TAKE OFF. A yellow border marks what is in use.
+    ANYA CARE (house): ANYA DAY CARE on / off. Anya feeds, plays, cleans and
+    cures for free on every tick, offline too, and turns the lights off at
+    bedtime, so no care mistakes happen. LIGHTS ON / OFF is here too.
 - **Training and battles (VS screen):**
   - **TRAIN** (Stage II / Baby II and later, as often as you like while the
     pet is awake and healthy; no cooldown, hungry pets may train; weight never
@@ -408,16 +411,19 @@ ES7210 reference channel. The Cyberdeck differences are:
     (your pet, green `1`) then METER 2 (the CPU ally, cyan `2`). No tap in
     4 s locks it at 40 (a SINGLE), so a fight never waits forever. The bar
     has three coloured bands, each exactly its outcome: green SINGLE (1-49,
-    one dot: 1 projectile), cyan DOUBLE (50-84, two dots: 2 staggered
-    projectiles), hot-pink CRITICAL (85-100, a star: one big projectile
-    flickering white / hot pink, the only best attack), with a divider at each
-    cutoff. Stage I-II pets still blow the bubble. While the meter sweeps
-    (and in the intro / prompt) the pet and the first foe show their `angry`
-    pose.
+    one pip: 1 projectile, 1 HP), cyan DOUBLE (50-84, two pips: 2 staggered
+    projectiles, 1 HP each), hot-pink CRITICAL (85-100, four pips: one big
+    projectile flickering white / hot pink for 4 HP, the only best attack),
+    with a divider at each cutoff. Stage I-II pets still blow the bubble. Like
+    the classic v-pets, the pet and the first foe show their `angry` pose once,
+    in the intro when they first meet that opponent; then they idle (also
+    while the meter sweeps and on prompts), switch to `attack` while their own
+    shot flies, `hurt` when hit or beaten and `happy` when they win.
   - **Battle (1v1):** pet on the left, foe on the right, 10 HP pips over each,
     at most 6 rounds. The gauge stop is the shot meter (1-100): SINGLE (1-49)
-    fires one shot for 2 HP, DOUBLE (50-84) two separately rolled shots for
-    2 HP each, CRITICAL (85-100) one shot for 4 HP. The pet shoots first, then
+    fires one shot for 1 HP, DOUBLE (50-84) two separately rolled shots for
+    1 HP each, CRITICAL (85-100) one shot for 4 HP; foes and the 2v2 ally use
+    the same table. The pet shoots first, then
     the foe if it still stands; 0 HP ends it at once. After round 6 more HP
     wins, then higher power, then a coin flip.
   - **Power decides who hits, never how hard:** effective power = base power
@@ -517,10 +523,9 @@ ES7210 reference channel. The Cyberdeck differences are:
 - **Pose frame sets (optional):** `/sdcard/tama_sprites/<species_id>/<pose>.bin`,
   32 × 32 each, poses `idle_0 idle_1 eat_0 eat_1 sleep_0 sleep_1 refuse happy
   angry hurt_0 hurt_1 attack` plus optional `sad`, `cutin`, `sick_0`,
-  `sick_1`, `angry_0` and `angry_1`. In an enemy encounter (a `WILD` foe
-  waiting on the VS screen, a fight's intro, the shot meter, a prompt) the pet
-  shows `angry.bin`, else `angry_0` / `angry_1`, else its idle frame, else
-  `attack`; the first foe does the same with its own set. A sick or injured pet shows `hurt_0` / `hurt_1` (alternating), else
+  `sick_1`, `angry_0` and `angry_1`. Once per new opponent, in the fight's
+  intro, the pet shows `angry.bin`, else `angry_0` / `angry_1`, else its idle
+  frame, else `attack`; the first foe does the same with its own set. A sick or injured pet shows `hurt_0` / `hurt_1` (alternating), else
   `sick_0` / `sick_1`, else its idle frame with a green tint and a shiver; the
   skull floats beside it. Only a species with no frames at all uses the
   built-in sick art. The pet's and

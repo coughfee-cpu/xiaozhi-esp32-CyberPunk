@@ -79,19 +79,24 @@ private:
     void BuildFight();
     void AddShopTabs();
     void BuildShopShelf();
-    void BuildOwned();
-    // Icon shop (PR #38): grid slots, the SHOP / OWNED view row, the action
-    // button for the selected slot.
+    void BuildHomeGrid();
+    // Icon grids (PR #38 SHOP; PR #40 FEED and HOME): a row of category tabs,
+    // item tiles, the action button for the selected tile.
     struct ShopSlot {
         int16_t id;      // item id, or kSelAuto / kSelNone
         uint8_t flags;   // kSlot*
         char text[12];   // price or count under the icon
     };
-    enum : uint8_t { kSlotSeason = 1, kSlotOwned = 2, kSlotEquipped = 4, kSlotDim = 8 };
-    static constexpr int kSelNothing = -100;  // nothing selected
-    static constexpr int kSelAuto = -2;        // BG OWNED: AUTO
-    static constexpr int kSelNone = -1;        // ACC OWNED: take it off
-    void AddViewRow();
+    enum : uint8_t { kSlotSeason = 1, kSlotEquipped = 4, kSlotDim = 8 };
+    static constexpr int kSelNothing = -100;                  // nothing selected
+    static constexpr int kSelAuto = tama::shop::kHomeAuto;    // HOME > BG: AUTO
+    static constexpr int kSelNone = tama::shop::kHomeNone;    // HOME > ACC: take it off
+    // Which grid the open screen shows: ITEM = SHOP (for sale), FEED = the
+    // stocked consumables, CARE = HOME (owned rooms / accessories + ANYA CARE).
+    enum class GridView : uint8_t { kShop, kFeed, kHome };
+    GridView grid_view() const;
+    tama::shop::Category GridCat() const;
+    void AddCatTabs(const ui_icons::Icon* icons, int n, int active, uint8_t action);
     void AddItemGrid(const ShopSlot* slots, int n);
     void AddShopAction();
     bool ShopGoAction(uint8_t& action, int& arg) const;
@@ -207,7 +212,8 @@ private:
 
     tama::PetState st_ = {};
     tama::Screen screen_ = tama::Screen::kStatus;
-    bool item_shop_ = true;          // ITEM screen: today's shelf / OWNED
+    int feed_tab_ = 0;               // FEED: FOOD / SNACK / SUPP (shop::kFeedTab)
+    int home_tab_ = static_cast<int>(tama::shop::HomeTab::kCare);  // HOME: BG / ACC / ANYA CARE
     int shop_sel_ = kSelNothing;     // selected grid slot's item id
     // Item thumbnails on kBg (RGB565, PSRAM): rooms 36 x 24, ACC items 24 x 24.
     static constexpr int kThumbW = 36, kThumbH = 24, kWearThumb = 24;
@@ -273,6 +279,8 @@ private:
 
     // Battle / training view (PR #36: tama_vs_flow.h drives the phases)
     tama::vs::Flow flow_;
+    tama::vs::EncounterBeat encounter_;  // angry once per opponent (PR #40)
+    uint32_t run_serial_ = 0;            // bumped by a fresh fight / run, not CONTINUE
     VsView vs_view_ = VsView::kMenu;
     tama::BattleKind bkind_ = tama::BattleKind::kWild;
     tama::battle::Battle battle_;

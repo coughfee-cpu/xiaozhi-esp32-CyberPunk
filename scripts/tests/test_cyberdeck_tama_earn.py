@@ -358,7 +358,8 @@ EARN_TEST = textwrap.dedent(
         assert(xmas.featured == kWearables && xmas.item[0] == kWearables);  // Santa Hat
         owned.acc = 1;
         const Shelf xmas2 = ShelfFor(Category::kAcc, SeedDay(20261220, 0), season::FestivalOn(20261220), owned);
-        assert(xmas2.featured == kWearables && OwnsAcc(owned, kWearables));  // still shown, now owned
+        assert(xmas2.featured == -1 && OwnsAcc(owned, kWearables));  // PR #40: bought, so off the shelf
+        for (int i = 0; i < xmas2.count; i++) assert(xmas2.item[i] != kWearables);
         // Tab icons exist and differ from each other.
         const ui_icons::Icon tabs[] = {ui_icons::kShopBg, ui_icons::kShopFood, ui_icons::kShopSnack,
                                        ui_icons::kShopSupp, ui_icons::kShopAcc, ui_icons::kShopCart,
@@ -505,9 +506,10 @@ class TamaEarnWiringTest(unittest.TestCase):
 
     def test_icon_shop(self):
         self.assertIn("lv_obj_set_size(tab, 44, 34)", self.page)  # icon-bar tiles, rule 24 columns
-        self.assertIn("IconDsc(kCatIcon[i]", self.page)
-        self.assertIn("ui_icons::kShopCart", self.page)
-        self.assertIn("ui_icons::kShopOwned", self.page)
+        self.assertIn("AddCatTabs(kCatIcon, shop::kCategories, shop_cat_, kActShopCat)", self.page)
+        # PR #40: one SHOP view (for sale only): no cart / OWNED bag icons.
+        self.assertNotIn("ui_icons::kShopCart", self.page)
+        self.assertNotIn("ui_icons::kShopOwned", self.page)
         self.assertIn("ShopGoAction(action, arg)", self.page)
         # A slot tap only selects; nothing rebuilds inside the tapped tile.
         m = re.search(r"if \(action == kActShopSel\) \{(.*?)\n    \}", self.page, re.S)

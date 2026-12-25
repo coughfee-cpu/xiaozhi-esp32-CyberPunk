@@ -149,6 +149,40 @@ struct Flow {
     bool fighting() const { return phase == Phase::kIntro || phase == Phase::kMeter || phase == Phase::kPlayback; }
 };
 
+// ------------------------------------------------- encounter beat (PR #40)
+// The classic v-pet flow: the angry pose plays once, during the intro, when
+// an opponent is first met, then the fighters idle (attack on a shot, hurt on
+// a hit). The beat never replays for the same opponent: not on the shot
+// meter, not on FIGHT / EXIT prompts, not on later rounds.
+//   key: one value per opponent of one run (EncounterKey); a fresh SPAR /
+//   wild fight / new run bumps `run`, a resumed run (CONTINUE) keeps it.
+inline uint32_t EncounterKey(uint32_t run, Mode m, int step, int foe) {
+    return run * 2654435761u ^ (static_cast<uint32_t>(m) << 24) ^ (static_cast<uint32_t>(step & 0xFF) << 16) ^
+           static_cast<uint32_t>(foe & 0xFFFF);
+}
+struct EncounterBeat {
+    bool met = false;  // `key` holds the last opponent met
+    uint32_t key = 0;
+    bool live = false;
+    // A fight's intro starts against opponent `k`. True when the beat plays
+    // (a new opponent); false for one already met.
+    bool Meet(uint32_t k) {
+        if (met && k == key) {
+            live = false;
+            return false;
+        }
+        met = true;
+        key = k;
+        live = true;
+        return true;
+    }
+    // Every page tick: the beat ends with the intro.
+    void Update(Phase p) {
+        if (p != Phase::kIntro) live = false;
+    }
+    bool showing(Phase p) const { return live && p == Phase::kIntro; }
+};
+
 // ---------------------------------------------------------------- menus
 
 enum class Entry : uint8_t { kTrain, kSpar, kAdventure, kColosseum };

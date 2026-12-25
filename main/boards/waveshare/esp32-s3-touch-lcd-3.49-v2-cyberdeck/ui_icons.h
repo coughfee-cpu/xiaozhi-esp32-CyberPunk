@@ -33,8 +33,8 @@ enum Icon : uint8_t {
     kShopSnack,  // cupcake (shop: snacks)
     kShopSupp,   // bottle + sparkle (shop: supplements)
     kShopAcc,    // crown (shop: wearables / accessories)
-    kShopCart,   // cart (shop: today's shelf)
-    kShopOwned,  // bag + check (shop: OWNED)
+    kShopCart,   // cart (unused since PR #40: the SHOP has one view)
+    kShopOwned,  // bag + check (unused since PR #40: owned gear is under HOME)
     kCount
 };
 

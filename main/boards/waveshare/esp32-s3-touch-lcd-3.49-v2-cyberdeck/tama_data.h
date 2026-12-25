@@ -525,7 +525,7 @@ constexpr int kAllSnacks = kSnacks + kExtraSnacks;  // snack ids 0..kAllSnacks-1
 inline const FoodInfo& SnackInfo(int i) { return i < kSnacks ? kSnackTable[i] : kExtraSnackTable[i - kSnacks]; }
 inline int SnackIcon(int i) { return kFoods + (i < kSnacks ? i : kExtraSnackIcon[i - kSnacks]); }
 
-// Supplements: bought into the bag, used from ITEMS (awake pets only).
+// Supplements: bought in the SHOP, used from FEED > SUPP (awake pets only).
 enum class SuppEffect : uint8_t { kVitamin, kStamina, kElectrolyte, kStrength, kProtein, kBalm };
 struct SuppInfo {
     const char* name;
