@@ -356,9 +356,14 @@ ES7210 reference channel. The Cyberdeck differences are:
     free on every tick, offline too, and turns the lights off at bedtime, so no
     care mistakes happen. LIGHTS ON / OFF is here too.
 - **Training and battles (VS screen):**
-  - **TRAIN** (Stage I+, about once a minute): the habitat shows a power
-    gauge sweeping WAIT → STRIKE → CRITICAL; tap the habitat 3 times. 2+ hits
-    in the lit zones fill an effort heart (max 4). From Stage III a training
+  - **TRAIN** (Stage II+, as often as you like while the pet is awake and
+    healthy; no cooldown, hungry pets may train): the habitat shows a power
+    gauge sweeping WAIT → STRIKE → CRITICAL; tap the habitat 3 times. Every
+    session counts as a training (it steers evolution) and burns 2 g of weight
+    (never below the stage's minimum: 5 / 10 / 15 / 20 / 30 / 40 / 50 g from
+    Stage I to Super); 2+ hits in the lit zones also fill an effort heart and
+    a strength heart (max 4 each). Meals add 1 g, snacks 2 g. STAT shows
+    effort, strength and weight. From Stage III a training
     may meet a **wild foe** (15 % + 1 % per 200 steps walked today, up to
     50 %): FIGHT it from the VS screen.
   - **Battle:** pet on the left, foe on the right, HP pips over each. Tap the

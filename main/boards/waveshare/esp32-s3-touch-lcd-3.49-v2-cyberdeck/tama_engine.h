@@ -34,7 +34,20 @@ constexpr uint16_t kPlayCooldownMinutes = 2;
 constexpr uint16_t kLightsOnGraceMinutes = 30;  // lights left on past bedtime -> 1 care mistake
 constexpr uint16_t kBabyNapAfterMinutes = 60;   // a baby naps after 1 h awake ...
 constexpr uint16_t kBabyNapMinutes = 30;        // ... for 30 min, then evolves
-constexpr uint8_t kTrainCooldownMinutes = 1;
+// TRAIN (PR #33, classic v-pet rules): no cooldown at all. Allowed whenever
+// the pet is awake, Stage II or later and not sick. Each session burns
+// kTrainWeightLoss grams (floored at MinWeight), a good one (>= 2 hits) fills
+// one effort heart and one strength heart.
+constexpr uint8_t kMaxStrength = 4;
+constexpr uint8_t kTrainWeightLoss = 2;
+constexpr uint8_t kMealWeightGain = 1;
+constexpr uint8_t kSnackWeightGain = 2;
+constexpr uint8_t kMaxWeight = 99;
+// Lightest a pet of this stage can get (also its weight on reaching it).
+constexpr uint8_t MinWeight(Stage s) {
+    constexpr uint8_t kMin[kStages] = {5, 5, 10, 15, 20, 30, 40, 50};
+    return kMin[static_cast<uint8_t>(s) < kStages ? static_cast<uint8_t>(s) : kStages - 1];
+}
 constexpr uint8_t kDisturbCooldownMinutes = 10;  // waking a sleeper counts at most every 10 min
 constexpr uint16_t kWokenMinutes = 30;  // WAKE: minutes up before it falls asleep again (night)
 constexpr int kGuideBytes = (kSpeciesTotal + 7) / 8;
@@ -117,7 +130,7 @@ struct PetState : PetStateV3 {
     uint8_t overfeeds;         // feeding a full pet, this stage
     uint8_t disturb;           // woken up while asleep, this stage
     uint8_t disturb_cd;        // minutes until a disturbance counts again
-    uint8_t train_cd;
+    uint8_t strength;          // strength hearts 0..kMaxStrength (PR #33; was train_cd, 0/1)
     uint8_t cup_active;        // 0: none, else cup index + 1
     uint8_t cup_round;         // rounds won in the active cup
     uint8_t trophies[kCups];   // cups won (per cup)
@@ -133,7 +146,8 @@ struct PetState : PetStateV3 {
     uint8_t guide_seen[kGuideBytes];    // Field Guide: species met in battle (bit per index)
     uint8_t guide_beaten[kGuideBytes];  // species beaten
     uint16_t wake_left;  // minutes a woken sleeper stays up before dozing off again
-    uint16_t reserved5;  // (was uint32_t reserved4: same size, so v4 blobs load as is)
+    uint8_t weight;      // grams (PR #33; was reserved5 = 0: Load raises it to MinWeight)
+    uint8_t reserved6;   // (weight + reserved6 = the old uint16_t reserved5: same layout)
 };
 static_assert(std::is_trivially_copyable_v<PetState>, "PetState is saved as a raw blob");
 static_assert(sizeof(PetStateV3) > sizeof(PetStateV2) && sizeof(PetState) > sizeof(PetStateV3),

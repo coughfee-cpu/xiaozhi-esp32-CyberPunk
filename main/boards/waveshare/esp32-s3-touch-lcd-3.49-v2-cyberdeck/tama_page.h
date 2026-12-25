@@ -217,7 +217,8 @@ private:
             sfx_(sfx);
         }
     }
-    bool alert_seen_ = false;  // alert rising edge -> Sfx::kAlert
+    bool alert_seen_ = false;
+    bool rebuild_queued_ = false;  // ShowScreen's panel rebuild is pending (lv_async_call)  // alert rising edge -> Sfx::kAlert
 };
 
 #endif  // CYBERDECK_TAMA_PAGE_H

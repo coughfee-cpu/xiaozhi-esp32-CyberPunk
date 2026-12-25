@@ -195,6 +195,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - **Icon bar** (PR #31): pixel icons from `ui_icons.h` (pure, 12 x 12, host-tested),
       rendered once per (icon, colour) into PSRAM ARGB8888 (`TamaPage::IconDsc`, 24 x 24).
       Icon order = `tama::Screen`. No text labels (fallback only without PSRAM).
+      Since PR #33: 42 x 34 tiles at y 116, 1 px ext click (44 px columns meet, never
+      overlap), no gesture bubble / scroll chain (rule 24).
     - Tap-to-pet: `TamaGame::PetTap()` (18 s happiness cooldown); the page always
       hops + shows a heart, and the chirp callback is set by `CyberdeckDisplay`
       (idle, no music / clip, DND off).
@@ -469,7 +471,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       attribute triangle (Vaccine > Virus > Data > Vaccine; I-II Free); HP 6, 8 rounds max,
       foe answers at STRIKE-10 (15 % double). Deterministic xorshift (seeded by the caller).
       `AutoResolve` / `AutoGauge` for voice battles.
-    - **Engine API:** `Train(hits)` (1 min cooldown; >= 2 hits = effort heart, max 4; Stage
+    - **Engine API:** `Train(hits)` (no cooldown since PR #33, rule 24; >= 2 hits = effort heart, max 4; Stage
       III+ may set `pending_foe`: 15 % + steps_today/200, max 50 %), `WildFoe()`,
       `CanBattle()`, `RecordBattle(foe, won, kind)` (XP, credits, Field Guide bits, cup
       progress / rewards), `StartCup` / `QuitCup` / `cup_foe` (cup foes stored in the save),
@@ -541,6 +543,32 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       success OGGs via `Application::Schedule(PlaySound)`; taps / buttons / hits at most every
       `TAMA_SFX_MIN_GAP_MS` 150 ms. The old gate was `state == idle`, so nothing played before
       Wi-Fi was set up.
+
+24. **TAMA training + touch fixes (PR #33)**, from the PR #32 device test:
+    - **Classic training:** `Engine::Train` has no cooldown, fatigue or hunger limit; it
+      needs only awake (`Awake`, a poke at a sleeper still counts a disturbance), Stage II+
+      (`AtLeast(stage, kBaby2)`) and not sick. Each session: `trainings` / `trainings_total`
+      +1, weight -`kTrainWeightLoss` 2 g floored at `MinWeight(stage)` (5 / 5 / 10 / 15 / 20 /
+      30 / 40 / 50 g); >= 2 hits: effort +1 and strength +1 (max 4 each). Meals +1 g, snacks
+      +2 g (max 99); evolution raises weight to the new stage's minimum. **No save bump:**
+      `strength` is the old `train_cd` byte (0 / 1) and `weight` + `reserved6` replace the
+      zeroed `uint16_t reserved5`; `Load` clamps both (old saves load at `MinWeight`).
+      `get_status` adds `strength`, `weight_g`; STAT and the TRAIN row show them.
+    - **Touch filter** (`touch_filter.h`, pure, `test_cyberdeck_touch.py`): the AXS15231B read
+      callback decodes through `TouchFilter`: (0, 0) / out-of-range points, garbage counts and
+      failed reads are glitches (state held; 3 in a row release); at the 10 ms poll a new
+      press needs two samples within 40 px (+10 ms), at the 80 ms locked poll (gap >= 40 ms)
+      one sample presses (double-tap unlock unchanged); a single-sample jump > 160 px is held
+      until confirmed. Cause: a lone ghost (0, 0) frame landed on the ANYA tab, and a failed
+      read released + re-pressed a finger.
+    - **TAMA icon bar / panel:** icons are 42 x 34 at y 116 (page bottom) with a 1 px ext
+      click area: the 44 px columns meet but never overlap (the old 6 px area overlapped the
+      next tile, which LVGL hit first). Icons, the page and `panel_list_` drop
+      `GESTURE_BUBBLE` / `SCROLL_CHAIN` (rows keep theirs, rule 16), icons keep `PRESS_LOCK`.
+      `ShowScreen` updates the icons at once and rebuilds the panel via `lv_async_call`
+      (`rebuild_queued_`), and `AddButton` measures its info text with `lv_text_get_size`
+      instead of `lv_obj_update_layout` (a whole-screen layout per row). FULL render mode
+      still redraws whole frames, so the saving is CPU work in the click, not pixels.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -657,6 +685,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   SD frame sets mirrored to face the food / foe (`facing.txt`), TAMA sounds for taps,
   buttons, alerts and battles that also play while starting / pairing (§0.2 rule 23).
   On-device check pending.
+- **TAMA training + touch fixes (PR #33), from the PR #32 device test:** no-cooldown classic
+  training (Stage II+, awake, healthy) with weight / strength / effort, ghost-touch filter
+  (no stray ANYA tab presses), non-overlapping TAMA icon hitboxes, lighter sub-view
+  switches (§0.2 rule 24). On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps

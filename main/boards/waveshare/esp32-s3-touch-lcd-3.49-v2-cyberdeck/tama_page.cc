@@ -32,9 +32,13 @@ constexpr uint32_t kAmber = 0xFF9F1C;
 
 constexpr int kHabW = art::kHabitatW;
 constexpr int kHabH = art::kHabitatH;
-constexpr int kBarY = 118;
+constexpr int kBarY = 116;  // right under the 116 px habitat, to the page's bottom edge
 constexpr int kIconW = 44;  // 9 icons = 396 px
-constexpr int kIconH = 32;
+constexpr int kIconH = 34;
+// Touch targets (PR #33): each 42 px tile grows 1 px on every side, so the 44 px
+// columns meet but never overlap. The old 6 px growth overlapped the next tile,
+// and LVGL hit the right-hand neighbour (created later) near an icon's edge.
+constexpr int kIconExtClick = (kIconW - (kIconW - 2)) / 2;
 constexpr int kPanelX = 404;
 constexpr int kPanelW = 232;
 constexpr int kRowW = 222;
@@ -148,6 +152,11 @@ void TamaPage::Build(lv_obj_t* page) {
         return;
     }
     page_ = page;
+    // Touches on the TAMA page stay on it (PR #33): the page never scrolls and
+    // passes no gesture up to the tab container.
+    NoScroll(page);
+    lv_obj_remove_flag(page, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_remove_flag(page, LV_OBJ_FLAG_SCROLL_CHAIN);
     const size_t hab = static_cast<size_t>(kHabW) * kHabH;
     const size_t spr = static_cast<size_t>(art::kSprite) * art::kSprite;
     frame_ = static_cast<uint16_t*>(heap_caps_calloc(hab, 2, MALLOC_CAP_SPIRAM));
@@ -252,6 +261,7 @@ void TamaPage::Build(lv_obj_t* page) {
     lv_obj_set_style_border_color(panel, lv_color_hex(kCyan), 0);
     lv_obj_set_style_border_width(panel, 1, 0);
     NoScroll(panel);
+    lv_obj_remove_flag(panel, LV_OBJ_FLAG_GESTURE_BUBBLE);
     panel_title_ = lv_label_create(panel);
     lv_obj_set_style_text_color(panel_title_, lv_color_hex(kMagenta), 0);
     lv_obj_set_pos(panel_title_, 2, 0);
@@ -269,6 +279,9 @@ void TamaPage::Build(lv_obj_t* page) {
     // scrollbar (the theme's is translucent: a per-pixel blend every frame).
     lv_obj_remove_flag(panel_list_, LV_OBJ_FLAG_SCROLL_ELASTIC);
     lv_obj_add_flag(panel_list_, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    // A drag past the list's end stops here (no chaining to the page / tabs).
+    lv_obj_remove_flag(panel_list_, LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_remove_flag(panel_list_, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_set_style_bg_color(panel_list_, lv_color_hex(kDim), LV_PART_SCROLLBAR);
     lv_obj_set_style_bg_opa(panel_list_, LV_OPA_COVER, LV_PART_SCROLLBAR);
     lv_obj_set_style_radius(panel_list_, 0, LV_PART_SCROLLBAR);
@@ -373,8 +386,16 @@ void TamaPage::BuildIconBar(lv_obj_t* page) {
         lv_obj_set_style_bg_color(btn, lv_color_hex(0x3A1030), LV_STATE_PRESSED);
         lv_obj_set_style_border_color(btn, lv_color_hex(kMagenta), LV_STATE_PRESSED);
         lv_obj_set_style_border_opa(btn, LV_OPA_COVER, LV_STATE_PRESSED);
-        // 42 x 32 visually, 42 x 44 to the finger.
-        lv_obj_set_ext_click_area(btn, 6);
+        // 42 x 34 visually, 44 x 36 to the finger (its own column only).
+        lv_obj_set_ext_click_area(btn, kIconExtClick);
+        // A tap or a small drag on the bar stays here: it never scrolls or
+        // bubbles a gesture to the page / tab level, and a slide within the
+        // tile still clicks it.
+        lv_obj_remove_flag(btn, LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLL_CHAIN);
+        lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+        lv_obj_remove_flag(btn, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_PRESS_LOCK);
         if (lv_image_dsc_t* dsc = IconDsc(static_cast<ui_icons::Icon>(i), kCyan); dsc != nullptr) {
             lv_obj_t* img = lv_image_create(btn);
             lv_image_set_src(img, dsc);
@@ -499,7 +520,18 @@ void TamaPage::ShowScreen(Screen screen) {
         lv_obj_scroll_to_y(panel_list_, 0, LV_ANIM_OFF);
     }
     panel_dirty_ = true;
-    RebuildPanel();
+    // The icon highlight above renders first; the panel rows are rebuilt on the
+    // next LVGL cycle (PR #33), so the tap never waits for a long list.
+    if (!rebuild_queued_) {
+        rebuild_queued_ = true;
+        lv_async_call(
+            [](void* arg) {
+                auto* self = static_cast<TamaPage*>(arg);
+                self->rebuild_queued_ = false;
+                self->RebuildPanel();
+            },
+            this);
+    }
 }
 
 // ============================================================== panel rows
@@ -534,11 +566,18 @@ lv_obj_t* TamaPage::AddButton(const char* text, uint32_t color, uint8_t action, 
     const char* tab = strchr(text, '\t');
     int line_h = lv_font_get_line_height(lv_obj_get_style_text_font(btn, LV_PART_MAIN));
     lv_obj_t* info = nullptr;
+    int info_w = 0;
     if (tab != nullptr) {
         info = lv_label_create(btn);
         lv_label_set_text(info, tab + 1);
         lv_obj_align(info, LV_ALIGN_RIGHT_MID, 0, 0);
-        lv_obj_update_layout(info);
+        // Measure the text instead of a layout pass on the label: that laid out the
+        // whole screen once per row (a shop list did it dozens of times).
+        lv_point_t size;
+        lv_text_get_size(&size, tab + 1, lv_obj_get_style_text_font(info, LV_PART_MAIN),
+                         lv_obj_get_style_text_letter_space(info, LV_PART_MAIN), 0, LV_COORD_MAX,
+                         LV_TEXT_FLAG_NONE);
+        info_w = size.x + 6;
     }
     int icon_w = 0;
     if (icon >= 0 && icon < kFoodIcons && food_ui_ != nullptr) {
@@ -550,7 +589,6 @@ lv_obj_t* TamaPage::AddButton(const char* text, uint32_t color, uint8_t action, 
     }
     lv_obj_t* label = lv_label_create(btn);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
-    int info_w = info != nullptr ? lv_obj_get_width(info) + 6 : 0;
     lv_obj_set_size(label, std::max(40, kRowW - 12 - info_w - icon_w), line_h);
     if (tab != nullptr) {
         char name[48];
@@ -616,7 +654,8 @@ uint32_t TamaPage::PanelSignature() const {
     for (int i = 0; i < kSnacks; i++) mix(st_.snack_inv[i]);
     for (int i = 0; i < kNpcs; i++) mix(st_.hearts[i]);
     mix(static_cast<uint32_t>(screen_) | (item_shop_ ? 0x100u : 0u) | (static_cast<uint32_t>(bmode_) << 12));
-    mix(st_.trainings_total | (static_cast<uint32_t>(st_.effort) << 16) | (static_cast<uint32_t>(st_.train_cd > 0) << 24));
+    mix(st_.trainings_total | (static_cast<uint32_t>(st_.effort) << 16) | (static_cast<uint32_t>(st_.strength) << 24));
+    mix(st_.weight | (static_cast<uint32_t>(st_.sick) << 8));
     mix(st_.battles_total ^ (st_.wins_total << 16));
     mix(static_cast<uint16_t>(st_.pending_foe) | (static_cast<uint32_t>(st_.cup_active) << 16) |
         (static_cast<uint32_t>(st_.cup_round) << 24));
@@ -708,10 +747,13 @@ void TamaPage::BuildStatus() {
         AddText(buf, st_.sleep ? kCyan : kDim);
     }
     if (stg != Stage::kEgg) {
-        snprintf(buf, sizeof(buf), "%s  EFF %u/%d  TRN %u  W %d%%", AttrName(AttrOf(st_.egg, st_.local)),
-                 static_cast<unsigned>(st_.effort), kMaxEffort, static_cast<unsigned>(st_.trainings_total),
-                 WinRatioPercent(st_.wins_total, st_.battles_total));
+        snprintf(buf, sizeof(buf), "%s  EFF %u/%d  STR %u/%d  %ug", AttrName(AttrOf(st_.egg, st_.local)),
+                 static_cast<unsigned>(st_.effort), kMaxEffort, static_cast<unsigned>(st_.strength), kMaxStrength,
+                 static_cast<unsigned>(st_.weight));
         AddText(buf, kCyan);
+        snprintf(buf, sizeof(buf), "TRN %u  WIN %d%%", static_cast<unsigned>(st_.trainings_total),
+                 WinRatioPercent(st_.wins_total, st_.battles_total));
+        AddText(buf, kDim);
         AddButton(st_.play_cd > 0 ? "PLAY\tresting" : "PLAY\t+1 HAP", kCyan, kActPlay, 0,
                   st_.play_cd == 0 && st_.sleep == 0);
     }
@@ -2000,8 +2042,10 @@ void TamaPage::BuildBattle() {
         return;
     }
     lv_label_set_text(panel_title_, "BATTLE");
-    snprintf(buf, sizeof(buf), "TRAIN\tEFF %u/%d", static_cast<unsigned>(st_.effort), kMaxEffort);
-    AddButton(buf, kYellow, kActTrain, 0, stg != Stage::kEgg && st_.sleep == 0 && st_.train_cd == 0);
+    // Classic rules: TRAIN any time the pet is awake, Stage II+ and healthy.
+    snprintf(buf, sizeof(buf), "TRAIN\tEFF %u STR %u %ug", static_cast<unsigned>(st_.effort),
+             static_cast<unsigned>(st_.strength), static_cast<unsigned>(st_.weight));
+    AddButton(buf, kYellow, kActTrain, 0, AtLeast(stg, Stage::kBaby2) && st_.sleep == 0 && !st_.sick);
     const bool can_fight = AtLeast(stg, Stage::kTeen) && st_.sleep == 0 && st_.hunger > 0;
     if (st_.pending_foe >= 0) {
         snprintf(buf, sizeof(buf), "FIGHT %s\tWILD", kSpecies[st_.pending_foe].name);

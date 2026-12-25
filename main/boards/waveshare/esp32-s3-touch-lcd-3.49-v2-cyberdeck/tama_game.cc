@@ -673,6 +673,8 @@ __attribute__((noinline)) void TamaGame::AddBattleJson(cJSON* root, const tama::
     cJSON_AddNumberToObject(root, "trainings", s.trainings_total);
     cJSON_AddNumberToObject(root, "trainings_this_stage", s.trainings);
     cJSON_AddNumberToObject(root, "effort", s.effort);
+    cJSON_AddNumberToObject(root, "strength", s.strength);
+    cJSON_AddNumberToObject(root, "weight_g", s.weight);
     if (!s.choosing_egg) {
         cJSON_AddStringToObject(root, "attribute", tama::AttrName(tama::AttrOf(s.egg, s.local)));
     }
