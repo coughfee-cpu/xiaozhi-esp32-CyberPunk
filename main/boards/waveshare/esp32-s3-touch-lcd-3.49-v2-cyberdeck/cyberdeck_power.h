@@ -49,6 +49,11 @@ public:
     // An online stream (radio / podcast / music API) is playing: Wi-Fi power
     // save stays off (PS_NONE) until it stops. Set by Update().
     bool net_streaming() const { return net_streaming_.load(); }
+    // The display's real lock state for the touch read (PR #34): set by
+    // EnterSleep before the slow locked poll starts, cleared first thing in
+    // ExitSleepLocked. Locked touches skip the UI ghost filter (touch_filter.h).
+    void SetTouchLocked(bool locked) { touch_locked_.store(locked); }
+    bool touch_locked() const { return touch_locked_.load(); }
 
 private:
     CyberdeckPower() = default;
@@ -64,6 +69,7 @@ private:
     bool audio_held_ = false;
     std::atomic<bool> mic_parked_{false};
     std::atomic<bool> locked_listening_{false};
+    std::atomic<bool> touch_locked_{false};
     std::atomic<bool> net_streaming_{false};
     int64_t last_park_request_us_ = 0;
     int64_t last_power_down_us_ = 0;

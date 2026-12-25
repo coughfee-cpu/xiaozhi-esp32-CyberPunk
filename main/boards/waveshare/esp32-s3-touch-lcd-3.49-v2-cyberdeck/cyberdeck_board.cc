@@ -492,10 +492,26 @@ private:
         const bool ok = i2c_master_transmit_receive(dev, cmd, sizeof(cmd), buf, sizeof(buf), 50) == ESP_OK;
         // Ghost points (0, 0 / out of range) and failed reads never become a
         // press elsewhere (touch_filter.h; one landed on the ANYA tab).
+        // While the screen is locked (the display's real state) every press and
+        // release goes straight to the double-tap detector: no glitch hold, no
+        // two-sample confirm, (0, 0) allowed (PR #34; PR #33's hold merged taps).
         static cyberdeck::TouchFilter filter;
+        static bool was_pressed = false;
+        const bool locked = CyberdeckPower::GetInstance().touch_locked();
+        if (locked != filter.locked()) {
+            ESP_LOGI(TAG, "Touch: %s mode", locked ? "locked pass-through" : "UI filter");
+        }
         int raw_x = 0, raw_y = 0;
-        const auto sample = cyberdeck::TouchFilter::Decode(ok, buf, raw_x, raw_y);
-        const auto out = filter.Step(static_cast<uint32_t>(esp_timer_get_time() / 1000), sample, raw_x, raw_y);
+        const auto sample = cyberdeck::TouchFilter::Decode(ok, buf, raw_x, raw_y, locked);
+        const auto out = filter.Step(sample, raw_x, raw_y, locked);
+        if (locked && out.pressed != was_pressed) {
+            if (out.pressed) {
+                ESP_LOGI(TAG, "Touch(locked): press at (%d, %d)", out.x, out.y);
+            } else {
+                ESP_LOGI(TAG, "Touch(locked): release%s", ok ? "" : " (read failed)");
+            }
+        }
+        was_pressed = out.pressed;
         // Native portrait point (x = rawY, y = 639 - rawX); LVGL's rotation
         // turns it back into the landscape (rawX, rawY).
         data->point.x = out.y;

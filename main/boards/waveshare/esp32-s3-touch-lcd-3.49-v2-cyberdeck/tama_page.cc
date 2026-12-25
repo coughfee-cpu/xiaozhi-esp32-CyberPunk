@@ -2043,8 +2043,13 @@ void TamaPage::BuildBattle() {
     }
     lv_label_set_text(panel_title_, "BATTLE");
     // Classic rules: TRAIN any time the pet is awake, Stage II+ and healthy.
-    snprintf(buf, sizeof(buf), "TRAIN\tEFF %u STR %u %ug", static_cast<unsigned>(st_.effort),
-             static_cast<unsigned>(st_.strength), static_cast<unsigned>(st_.weight));
+    if (AtLeast(stg, Stage::kBaby2)) {
+        snprintf(buf, sizeof(buf), "TRAIN\tEFF %u STR %u %ug", static_cast<unsigned>(st_.effort),
+                 static_cast<unsigned>(st_.strength), static_cast<unsigned>(st_.weight));
+    } else {
+        // Stage I / Egg: say which stage unlocks it instead of the stats (PR #34).
+        snprintf(buf, sizeof(buf), "TRAIN\tAT STAGE II");
+    }
     AddButton(buf, kYellow, kActTrain, 0, AtLeast(stg, Stage::kBaby2) && st_.sleep == 0 && !st_.sick);
     const bool can_fight = AtLeast(stg, Stage::kTeen) && st_.sleep == 0 && st_.hunger > 0;
     if (st_.pending_foe >= 0) {

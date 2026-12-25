@@ -556,11 +556,22 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `get_status` adds `strength`, `weight_g`; STAT and the TRAIN row show them.
     - **Touch filter** (`touch_filter.h`, pure, `test_cyberdeck_touch.py`): the AXS15231B read
       callback decodes through `TouchFilter`: (0, 0) / out-of-range points, garbage counts and
-      failed reads are glitches (state held; 3 in a row release); at the 10 ms poll a new
-      press needs two samples within 40 px (+10 ms), at the 80 ms locked poll (gap >= 40 ms)
-      one sample presses (double-tap unlock unchanged); a single-sample jump > 160 px is held
+      failed reads are glitches (state held; 3 in a row release); a new press needs two
+      samples within 40 px (+10 ms at the 10 ms poll); a single-sample jump > 160 px is held
       until confirmed. Cause: a lone ghost (0, 0) frame landed on the ANYA tab, and a failed
-      read released + re-pressed a finger.
+      read released + re-pressed a finger. **All of this is for the unlocked UI only
+      (PR #34):** while locked (`CyberdeckPower::touch_locked()`, set in `EnterSleep` before
+      the 80 ms poll, cleared first in `ExitSleepLocked`; not guessed from the poll gap)
+      `Decode(..., locked)` / `Step(..., locked)` pass through like the pre-PR #33 read: a
+      failed read / bad count releases at once, counts 1..4 press at once (clamped, (0, 0)
+      included), no confirm or jump hold, and any lock change resets the filter. PR #33's
+      glitch hold kept a lifted finger down ~240 ms at 80 ms, merged tap 2 into tap 1 and
+      broke the double-tap unlock. Logs: `Touch(locked): press / release`, `Lock: tap
+      rejected (<reason>)` (`DoubleTapDetector::why()` / `WhyName`).
+    - **TRAIN gate (PR #34):** Stage I (`kBaby`, slot 1) is the only hatched stage that can't
+      train (`kBaby2` = Stage II, slot 13, can). The refusal says `Stage I (Baby I): TRAIN
+      unlocks at Stage II in <h>h<mm>m`; the row shows `AT STAGE II`. Weight floors are
+      Egg / I 5 g, II 10 g, III 15 g, ...; training only clamps at them.
     - **TAMA icon bar / panel:** icons are 42 x 34 at y 116 (page bottom) with a 1 px ext
       click area: the 44 px columns meet but never overlap (the old 6 px area overlapped the
       next tile, which LVGL hit first). Icons, the page and `panel_list_` drop
@@ -689,6 +700,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   training (Stage II+, awake, healthy) with weight / strength / effort, ghost-touch filter
   (no stray ANYA tab presses), non-overlapping TAMA icon hitboxes, lighter sub-view
   switches (§0.2 rule 24). On-device check pending.
+- **Lock tap + TRAIN gate fixes (PR #34), from the PR #33 device test:** locked touches
+  bypass the ghost filter again (double-tap unlock restored; locked press / release and
+  tap-reject logs), Stage I TRAIN refusal / row name Stage II as the unlock (§0.2 rule 24).
+  On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
