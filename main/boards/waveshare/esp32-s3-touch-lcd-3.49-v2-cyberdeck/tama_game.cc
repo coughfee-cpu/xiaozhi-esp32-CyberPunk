@@ -64,20 +64,26 @@ const char* StageName(tama::Stage st) {
     return "egg";
 }
 
-tama::battle::Fighter PetFighter(const tama::PetState& s) {
-    return tama::battle::MakeFighter(s.egg, s.local, s.effort, s.trainings_total);
-}
-
 uint32_t BattleSeed(const tama::PetState& s, int foe) {
     return s.rng ^ (static_cast<uint32_t>(foe + 1) * 2654435761u) ^ (s.battles_total * 40503u) ^
            static_cast<uint32_t>(esp_timer_get_time());
 }
 
 // One automatic battle against `foe` (voice tools), recorded in the engine.
-tama::Result AutoBattle(tama::Engine& e, int foe, tama::BattleKind kind, int bonus) {
+// Voice has no shot meter: the pet uses the neutral meter, the foe its table
+// meter. A 2v2 cup round is one tag match (one battle).
+tama::Result AutoBattle(tama::Engine& e, int foe, tama::BattleKind kind, int foe_meter) {
     const tama::PetState& s = e.state();
-    int rounds = 0;
-    const bool won = tama::battle::AutoResolve(PetFighter(s), tama::battle::MakeFoe(foe, bonus), BattleSeed(s, foe), &rounds);
+    const uint32_t seed = BattleSeed(s, foe);
+    bool won;
+    if (kind == tama::BattleKind::kCup && e.cup_foe2() >= 0) {
+        won = tama::battle::AutoResolveTag(e.PetFighter(), e.FoeFighter(e.tag_ally()), e.FoeFighter(foe),
+                                           e.FoeFighter(e.cup_foe2()), seed, tama::battle::kNeutralMeter,
+                                           tama::battle::kNeutralMeter, foe_meter, e.cup_meter(2));
+    } else {
+        won = tama::battle::AutoResolve(e.PetFighter(), e.FoeFighter(foe), seed, tama::battle::kNeutralMeter,
+                                        foe_meter);
+    }
     return e.RecordBattle(foe, won, kind);
 }
 
@@ -303,6 +309,32 @@ tama::EvoParseReport TamaGame::LoadEvoRules(const char* text, size_t len) {
     engine_.SetEvoRules(evo_rules_);
     ESP_LOGI(TAG, "evo_rules.txt: %d rule(s) loaded", rep.rules);
     return rep;
+}
+
+namespace {
+void LogTable(const char* name, const tama::TableReport& rep) {
+    if (rep.bad_lines > 0) {
+        ESP_LOGW(TAG, "%s: %d bad line(s), first at line %d (skipped)", name, rep.bad_lines, rep.first_bad_line);
+    }
+    ESP_LOGI(TAG, "%s: %d row(s) loaded", name, rep.rows);
+}
+}  // namespace
+
+void TamaGame::LoadBattleTables(const char* stats, size_t stats_len, const char* adventure, size_t adventure_len,
+                                const char* colosseum, size_t colosseum_len) {
+    auto* t = new tama::BattleTables();
+    if (stats != nullptr) LogTable("battle_stats.txt", t->stats.Parse(stats, stats_len));
+    if (adventure != nullptr) LogTable("adventure.txt", t->adventure.Parse(adventure, adventure_len));
+    if (colosseum != nullptr) LogTable("colosseum.txt", t->colosseum.Parse(colosseum, colosseum_len));
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (battle_tables_ != nullptr || (t->stats.size() == 0 && t->adventure.size() == 0 && t->colosseum.size() == 0)) {
+        delete t;  // nothing usable, or already published
+        return;
+    }
+    // A cup / adventure run started on the built-in tables keeps its counters;
+    // the next foe simply comes from the file from now on.
+    battle_tables_ = t;
+    engine_.SetTables(battle_tables_);
 }
 
 TamaGame::Event TamaGame::LastEvent() const {
@@ -676,7 +708,21 @@ __attribute__((noinline)) void TamaGame::AddBattleJson(cJSON* root, const tama::
     cJSON_AddNumberToObject(root, "strength", s.strength);
     cJSON_AddNumberToObject(root, "weight_g", s.weight);
     if (!s.choosing_egg) {
-        cJSON_AddStringToObject(root, "attribute", tama::AttrName(tama::AttrOf(s.egg, s.local)));
+        cJSON_AddStringToObject(root, "attribute", tama::AttrName(e.attr()));
+        cJSON_AddStringToObject(root, "attr", tama::AttrName(e.attr()));
+        cJSON_AddNumberToObject(root, "base_power", e.stats_of(s.egg, s.local).base_power);
+        cJSON_AddNumberToObject(root, "effective_power", e.effective_power());
+    }
+    cJSON_AddNumberToObject(root, "dp", s.dp);
+    cJSON_AddNumberToObject(root, "max_dp", tama::kMaxDp);
+    cJSON_AddNumberToObject(root, "battle_stats", e.tables() != nullptr ? e.tables()->stats.size() : 0);
+    cJSON_AddNumberToObject(root, "areas_cleared", tama::HighestArea(s.areas_cleared));
+    cJSON_AddNumberToObject(root, "areas_cleared_bits", s.areas_cleared);
+    cJSON_AddBoolToObject(root, "area_7_cleared", e.area_7_cleared());
+    if (s.adv_area > 0) {
+        cJSON* adv = cJSON_AddObjectToObject(root, "adventure");
+        cJSON_AddNumberToObject(adv, "area", s.adv_area);
+        cJSON_AddNumberToObject(adv, "waves_cleared", s.adv_wave);
     }
     cJSON_AddNumberToObject(root, "battles", s.battles_total);
     cJSON_AddNumberToObject(root, "wins", s.wins_total);
@@ -691,9 +737,14 @@ __attribute__((noinline)) void TamaGame::AddBattleJson(cJSON* root, const tama::
     for (int i = 0; i < tama::kCups; i++) {
         cJSON_AddNumberToObject(tro, tama::kCupTable[i].name, s.trophies[i]);
     }
+    cJSON* ids = cJSON_AddArrayToObject(root, "trophy_ids");
+    for (int id = 1; id <= tama::kMaxTrophyId; id++) {
+        if (e.has_trophy(id)) cJSON_AddItemToArray(ids, cJSON_CreateNumber(id));
+    }
     if (s.cup_active > 0) {
         cJSON* cup = cJSON_AddObjectToObject(root, "colosseum");
-        cJSON_AddStringToObject(cup, "cup", tama::kCupTable[s.cup_active - 1].name);
+        cJSON_AddStringToObject(cup, "cup", tama::CupName(s.cup_active));
+        cJSON_AddStringToObject(cup, "mode", e.cup_mode(s.cup_active - 1) == 2 ? "2v2" : "1v1");
         cJSON_AddNumberToObject(cup, "rounds_won", s.cup_round);
     }
     int seen = 0, beaten = 0;
@@ -714,7 +765,7 @@ tama::Result TamaGame::Train(bool fight) {
         if (!r.ok || r.foe < 0 || !fight) {
             return r;
         }
-        return AutoBattle(e, r.foe, tama::BattleKind::kWild, 0);  // "Beat <foe>!" / "Lost to <foe>"
+        return AutoBattle(e, r.foe, tama::BattleKind::kWild, tama::battle::kNeutralMeter);  // "Beat <foe>!" / "Lost to <foe>"
     });
 }
 
@@ -725,21 +776,29 @@ tama::Result TamaGame::BattleWild() {
             return r;
         }
         const int foe = e.state().pending_foe >= 0 ? e.state().pending_foe : e.WildFoe();
-        return AutoBattle(e, foe, tama::BattleKind::kWild, 0);
+        return AutoBattle(e, foe, tama::BattleKind::kWild, tama::battle::kNeutralMeter);
     });
 }
 
 tama::Result TamaGame::Colosseum(const std::string& cup_name) {
     const int cup = tama_voice::MatchCup(cup_name);
     if (cup < 0) {
-        return FailMsg("Cups: rookie, champion, ultimate, mega_masters");
+        return FailMsg("Cups: rookie champion ultimate mega_masters tag tag_masters");
     }
     return Do([cup](tama::Engine& e) {
         tama::Result r = e.StartCup(cup);
-        int round = 0;
         while (r.ok && e.state().cup_active != 0 && e.cup_foe() >= 0) {
-            r = AutoBattle(e, e.cup_foe(), tama::BattleKind::kCup, round * 2);
-            round++;
+            r = AutoBattle(e, e.cup_foe(), tama::BattleKind::kCup, e.cup_meter(1));
+        }
+        return r;
+    });
+}
+
+tama::Result TamaGame::Adventure(int area) {
+    return Do([area](tama::Engine& e) {
+        tama::Result r = e.StartAdventure(area);
+        while (r.ok && e.state().adv_area != 0 && e.adventure_foe() >= 0) {
+            r = AutoBattle(e, e.adventure_foe(), tama::BattleKind::kAdventure, e.adventure_meter());
         }
         return r;
     });

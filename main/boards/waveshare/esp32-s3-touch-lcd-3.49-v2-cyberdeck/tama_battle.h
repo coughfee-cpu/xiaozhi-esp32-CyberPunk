@@ -5,72 +5,159 @@
 
 #include "tama_data.h"
 
-// [ TAMA ] timing-gauge battle resolver. Pure, deterministic logic (no ESP-IDF
-// / LVGL), host-tested by scripts/tests/test_cyberdeck_tama.py.
+// [ TAMA ] attribute + accuracy battle model (PR #35). Pure, deterministic
+// logic (no ESP-IDF / LVGL), host-tested by scripts/tests/test_cyberdeck_tama.py.
 //
-// Each exchange: the player stops a sweeping power gauge (0..99). The zone
-// sets the hit chance and how many shots are fired:
-//   0..44 WAIT (weak, 1 shot), 45..84 STRIKE (1 shot), 85..99 CRITICAL
-//   (2 shots). Power difference (+-20) and the attribute triangle
-//   (Vaccine > Virus > Data > Vaccine, +-10 hit, +-1 damage) adjust it.
-// Then the foe answers with one shot (sometimes two). First to 0 HP loses;
-// after kMaxRounds exchanges the fighter with more HP left wins (a tie is a
-// loss). The RNG is a xorshift seeded by the caller, so a battle replays
-// exactly from the same seed and gauge stops.
+// Power decides who hits, never how hard:
+//   - effective power = base power (4..238) + 4 per strength heart (max +16),
+//     except at weight 99 or 0 hunger hearts (then just the base power)
+//   - an attacker with the attribute advantage (Vaccine > Virus > Data >
+//     Vaccine; Free is neutral) adds +32 to its effective power for that shot
+//   - a shot hits with att / (att + def), clamped to kMinHit..kMaxHit so
+//     upsets stay possible
+// The shot meter (1..100) picks the pattern: 1-49 SINGLE (one roll, 2 HP),
+// 50-84 DOUBLE (two separate rolls, 2 HP each), 85-100 CRITICAL (one roll,
+// 4 HP, flagged for the white / hot-pink flicker).
+//   - 1v1 (Battle): 10 HP each, up to 6 rounds. The player shoots first, then
+//     the foe if it still stands; 0 HP ends it at once. After round 6 more HP
+//     wins, then higher effective power, then a coin flip.
+//   - 2v2 tag (TagBattle): pet + CPU ally vs two foes, one 30 HP pool per
+//     team; the pet shoots with meter 1, the ally with meter 2. One match is
+//     one battle for the evolution counters.
+// The RNG is a xorshift seeded by the caller, so a battle replays exactly.
 namespace tama::battle {
 
-constexpr int kGaugeMax = 100;
-constexpr int kStrikeFrom = 45;
-constexpr int kCriticalFrom = 85;
-constexpr int kMaxHp = 6;
-constexpr int kMaxRounds = 8;
+constexpr int kGaugeMax = 100;      // the page's gauge runs 0..99 = meter 1..100
+constexpr int kMeterMax = 100;
+constexpr int kDoubleFromMeter = 50;
+constexpr int kCriticalFromMeter = 85;
+constexpr int kStrikeFrom = kDoubleFromMeter - 1;     // gauge index of the first DOUBLE
+constexpr int kCriticalFrom = kCriticalFromMeter - 1;  // gauge index of the first CRITICAL
+constexpr int kNeutralMeter = 50;   // no gauge input (voice / auto battles)
+constexpr int kMaxHp = 10;          // 1v1
+constexpr int kMaxRounds = 6;
+constexpr int kTagHp = 30;          // 2v2 shared team pool
+constexpr int kTagRounds = 6;
+constexpr int kHitDamage = 2;
+constexpr int kCritDamage = 4;
+constexpr int kMinHit = 15;         // percent
+constexpr int kMaxHit = 85;
+constexpr int kStrengthPower = 4;   // per strength heart
+constexpr int kAttrBonus = 32;
+constexpr int kMinBasePower = 4;
+constexpr int kMaxBasePower = 238;
+constexpr int kMaxWeightNoBonus = 99;
 
-enum class Zone : uint8_t { kWait = 0, kStrike, kCritical };
-Zone ZoneOf(int gauge);
+enum class Zone : uint8_t { kSingle = 0, kDouble, kCritical };
+Zone ShotOf(int meter);                 // meter 1..100 (clamped)
+inline Zone ZoneOf(int gauge) { return ShotOf(gauge + 1); }  // gauge 0..99
 const char* ZoneName(Zone z);
+inline int HitDamage(Zone z) { return z == Zone::kCritical ? kCritDamage : kHitDamage; }
+inline int ShotsOf(Zone z) { return z == Zone::kDouble ? 2 : 1; }
+
+// Base power + strength, unless the pet is at weight 99 or starving.
+int EffectivePower(int base_power, int strength_hearts, int weight, int hunger_hearts);
+// Fallback base power for a slot without battle_stats.txt: by stage.
+int StageBasePower(Stage s);
 
 struct Fighter {
     int8_t egg = 0;
     int8_t local = 0;
-    uint8_t power = 0;  // stage x 10 + effort + training
+    uint8_t base = kMinBasePower;
+    uint8_t power = kMinBasePower;  // effective power (before the attribute bonus)
     int8_t hp = kMaxHp;
     Attr attr = Attr::kFree;
 };
-// `effort` 0..kMaxEffort hearts, `trainings` lifetime training sessions.
-Fighter MakeFighter(int egg, int local, int effort, int trainings);
-// A wild / colosseum foe: power from its stage plus `bonus` (cup round).
-Fighter MakeFoe(int species_index, int bonus);
+Fighter MakeFighter(int egg, int local, int base_power, Attr attr, int strength, int weight, int hunger);
 
-// Percent chance (5..95) that `att` hits `def` with a shot from zone `z`.
-int HitChance(const Fighter& att, const Fighter& def, Zone z);
-// Damage of one hit (1..3).
-int Damage(const Fighter& att, const Fighter& def);
+// Attacker's power for one shot at `def` (+32 with the attribute advantage).
+int AttackPower(const Fighter& att, const Fighter& def);
+// Percent chance (kMinHit..kMaxHit) that one roll of `att` hits `def`.
+int HitChance(const Fighter& att, const Fighter& def);
+
+struct Volley {
+    Zone zone = Zone::kSingle;
+    uint8_t shots = 0, hits = 0, damage = 0;
+    bool crit = false;  // a CRITICAL that hit (renderer flicker)
+};
 
 struct Exchange {
-    Zone zone = Zone::kWait;
+    Zone zone = Zone::kSingle;      // the player's pattern
+    Zone foe_zone = Zone::kSingle;
     uint8_t my_shots = 0, my_hits = 0, my_damage = 0;
     uint8_t foe_shots = 0, foe_hits = 0, foe_damage = 0;
+    bool my_crit = false, foe_crit = false;
     bool over = false;
     bool won = false;
 };
+
+struct Rng {
+    uint32_t state = 1;
+    uint32_t Next(uint32_t n);
+};
+
+// Who wins a match that wasn't a KO: more HP, then more power, then a coin flip.
+bool Decide(int my_hp, int foe_hp, int my_power, int foe_power, Rng& rng);
+
+// One volley of `att` at `def` with `meter`, rolled on `rng`.
+Volley Fire(const Fighter& att, const Fighter& def, int meter, Rng& rng);
 
 struct Battle {
     Fighter me, foe;
     uint8_t round = 0;
-    uint32_t rng = 1;
+    uint8_t foe_meter = kNeutralMeter;  // the foe's average meter (table ai_meter)
+    Rng rng;
     bool over = false;
     bool won = false;
 
-    void Start(const Fighter& mine, const Fighter& theirs, uint32_t seed);
-    // One exchange from a gauge stop (0..99). No-op once over.
-    Exchange Strike(int gauge);
-    // Gauge stop for an automatic (voice) battle: a fair human-like spread.
+    void Start(const Fighter& mine, const Fighter& theirs, uint32_t seed, int foe_meter = kNeutralMeter);
+    // One round from the player's meter (1..100). No-op once over.
+    Exchange Round(int meter);
+    Exchange Strike(int gauge) { return Round(gauge + 1); }  // the page's gauge 0..99
+    // The foe's meter this round: its average +-20.
+    int FoeMeter();
+    // Gauge stop for an automatic battle with a human-like spread (0..99).
     int AutoGauge();
-    uint32_t Rand(uint32_t n);
+    uint32_t Rand(uint32_t n) { return rng.Next(n); }
+
+private:
+    void Finish();
 };
 
-// Whole battle with AutoGauge() stops. Returns true when `me` wins.
-bool AutoResolve(const Fighter& me, const Fighter& foe, uint32_t seed, int* rounds = nullptr);
+// Whole 1v1 battle. `meter` > 0: that meter every round (kNeutralMeter for
+// voice battles); 0: AutoGauge() stops. Returns true when `me` wins.
+bool AutoResolve(const Fighter& me, const Fighter& foe, uint32_t seed, int meter = kNeutralMeter,
+                 int foe_meter = kNeutralMeter, int* rounds = nullptr);
+
+struct TagExchange {
+    Volley pet, ally, foe1, foe2;  // pet -> foe1, ally -> foe2, foe1 -> pet, foe2 -> ally
+    int16_t team_hp = 0, foe_hp = 0;
+    bool over = false;
+    bool won = false;
+};
+
+struct TagBattle {
+    Fighter me, ally, foe1, foe2;
+    int16_t team_hp = kTagHp, foe_hp = kTagHp;
+    uint8_t round = 0;
+    uint8_t foe_meter1 = kNeutralMeter, foe_meter2 = kNeutralMeter;
+    Rng rng;
+    bool over = false;
+    bool won = false;
+
+    void Start(const Fighter& mine, const Fighter& partner, const Fighter& f1, const Fighter& f2, uint32_t seed,
+               int ai_meter1 = kNeutralMeter, int ai_meter2 = kNeutralMeter);
+    // One round: the pet fires with `meter1`, the ally with `meter2` (1..100).
+    TagExchange Round(int meter1, int meter2);
+
+private:
+    int Jitter(int meter);
+    void Finish();
+};
+
+bool AutoResolveTag(const Fighter& me, const Fighter& ally, const Fighter& f1, const Fighter& f2, uint32_t seed,
+                    int meter1 = kNeutralMeter, int meter2 = kNeutralMeter, int ai_meter1 = kNeutralMeter,
+                    int ai_meter2 = kNeutralMeter, int* rounds = nullptr);
 
 }  // namespace tama::battle
 

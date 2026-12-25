@@ -954,9 +954,11 @@ private:
         mcp.AddTool(
             "self.tama.battle_wild",
             "Make the [ TAMA ] pet (Stage III+) fight a wild foe: the one a training session found, "
-            "else a new one of about its stage. Battles count toward the win ratio that decides "
-            "evolutions from Stage IV up (>= 80% always, 60-79% half the time, 40-59% a quarter, "
-            "< 40% never) and earn XP and credits. Returns win / loss and the new win ratio.",
+            "else a new one of about its stage. Every battle costs 1 DP (of 10; sleep refills it, a "
+            "snack adds 1), burns 4 g and injures the pet 15% of the time (DEEP CLEAN cures it). Power "
+            "(base + 4 per strength heart, +32 with the attribute advantage) sets the hit odds. "
+            "Battles count toward the win ratio that decides evolutions from Stage IV up and earn XP "
+            "and credits. Returns win / loss and the new win ratio.",
             PropertyList(), [](const PropertyList&) -> ReturnValue {
                 tama::Result r = TamaGame::GetInstance().BattleWild();
                 return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
@@ -965,12 +967,24 @@ private:
         mcp.AddTool(
             "self.tama.colosseum",
             "Enter the [ TAMA ] pet in a Stadium cup and fight every round: cup = rookie (Stage III+, "
-            "3 rounds), champion (IV+, 3), ultimate (V+, 4) or mega_masters (VI+, 4). A loss ends the "
-            "run. Winning gives a trophy, credits and (the first time) a wearable or room; a Mega "
-            "Masters trophy is needed for the Super Ultimate evolution.",
+            "3 rounds), champion (IV+, 3), ultimate (V+, 4), mega_masters (VI+, 4), or the 2v2 tag "
+            "cups tag (IV+, 3) and tag_masters (VI+, 4) where the pet and a CPU partner share 30 HP. "
+            "Each round costs 1 DP; a loss or an injury ends the run. Winning gives a trophy and "
+            "credits; a Mega Masters trophy is needed for the Super Ultimate evolution.",
             PropertyList({Property("cup", kPropertyTypeString)}),
             [](const PropertyList& properties) -> ReturnValue {
                 tama::Result r = TamaGame::GetInstance().Colosseum(properties["cup"].value<std::string>());
+                return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
+            });
+
+        mcp.AddTool(
+            "self.tama.adventure",
+            "Send the [ TAMA ] pet (Stage III+) through adventure Area 1-7: 3 waves, the last a boss. "
+            "Area n opens once Area n - 1 is cleared. Each wave is a battle (1 DP, -4 g, 15% injury "
+            "risk); a loss or an injury ends the run. Clearing Area 7 completes the adventure.",
+            PropertyList({Property("area", kPropertyTypeInteger, 1, 1, 7)}),
+            [](const PropertyList& properties) -> ReturnValue {
+                tama::Result r = TamaGame::GetInstance().Adventure(properties["area"].value<int>());
                 return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
             });
     }

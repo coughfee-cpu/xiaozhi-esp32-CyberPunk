@@ -214,12 +214,13 @@ ES7210 reference channel. The Cyberdeck differences are:
   with the SD art. One rule per line, CSV, `#` comments and blank lines ignored:
 
   ```
-  # egg,from_local,to_local,min_cm,max_cm,min_train,max_train,min_overfeed,max_overfeed,min_disturb,max_disturb,min_battles
+  # egg,from_local,to_local,min_cm,max_cm,min_train,max_train,min_overfeed,max_overfeed,min_disturb,max_disturb,min_battles[,min_area]
   3,13,4,-1,-1,-1,-1,3,-1,-1,-1,-1     # egg3 Stage II overfed 3+ times -> slot 04
   3,13,3,-1,-1,-1,-1,-1,-1,2,-1,-1     # woken 2+ times -> slot 03
   3,13,2,-1,1,-1,-1,-1,-1,-1,-1,-1     # at most 1 care mistake -> slot 02
   3,5,16,-1,-1,20,-1,-1,-1,-1,-1,-1    # Stage IV with 20+ trainings -> slot 16
   3,5,14,-1,-1,-1,9,-1,-1,-1,-1,5      # 0-9 trainings, only 5 battles needed -> slot 14
+  3,14,17,-1,-1,-1,-1,-1,-1,-1,-1,-1,4 # Stage V once adventure Areas 1-4 are cleared -> slot 17
   ```
 
   - `egg` is 1-7 and the locals are the `NN` slots of the species ids below.
@@ -229,7 +230,9 @@ ES7210 reference channel. The Cyberdeck differences are:
   - When the stage ends, the first rule in file order that matches the pet's egg
     and slot, and whose limits all hold, picks the next form.
   - `min_battles` replaces the stage's battle requirement (10 / 15 / 20 from
-    Stage IV, none below); `-1` keeps it. The win-ratio roll and the Mega
+    Stage IV, none below); `-1` keeps it. The optional 13th column `min_area`
+    (`-1` or 0-7) needs that many adventure areas cleared in order; files with
+    12 columns work exactly as before. The win-ratio roll and the Mega
     Masters trophy for Super Ultimate still apply.
   - If the file is missing or no rule matches, the built-in branches decide.
   - `to_local` must be a later stage than `from_local`. Lines that break the
@@ -361,8 +364,10 @@ ES7210 reference channel. The Cyberdeck differences are:
   - **TRAIN** (Stage II / Baby II and later, as often as you like while the
     pet is awake and healthy; no cooldown, hungry pets may train; weight never
     blocks it). Stage I (Baby I, the first hatched form) can't train yet: its
-    TRAIN row reads `AT STAGE II` and a tap says how long until Stage II. the habitat shows a power
-    gauge sweeping WAIT → STRIKE → CRITICAL; tap the habitat 3 times. Every
+    TRAIN row reads `AT STAGE II` and a tap says how long until Stage II. The habitat shows a
+    gauge sweeping SINGLE → DOUBLE → CRITICAL; tap the habitat 3 times (DOUBLE
+    or CRITICAL hits the dummy). TRAIN costs no DP, never injures and never
+    counts as a battle. Every
     session counts as a training (it steers evolution) and burns 2 g of weight
     (never below the stage's minimum: 5 / 10 / 15 / 20 / 30 / 40 / 50 g from
     Stage I to Super); 2+ hits in the lit zones also fill an effort heart and
@@ -370,26 +375,61 @@ ES7210 reference channel. The Cyberdeck differences are:
     effort, strength and weight. From Stage III a training
     may meet a **wild foe** (15 % + 1 % per 200 steps walked today, up to
     50 %): FIGHT it from the VS screen.
-  - **Battle:** pet on the left, foe on the right, HP pips over each. Tap the
-    habitat to stop the gauge: WAIT rarely hits, STRIKE fires one shot,
-    CRITICAL fires two. Then the foe answers. Hits flash white with a floating
-    damage number; misses are dodged. Attributes: Vaccine beats Virus, Virus
-    beats Data, Data beats Vaccine (+10 % hit, +1 damage); Stage I-II are
-    Free. Power comes from the stage, effort hearts and training. A win gives
-    XP, credits (Bits), +1 happiness and a Field Guide entry; every battle
-    costs 1 hunger. FORFEIT counts as a loss.
+  - **Battle (1v1):** pet on the left, foe on the right, 10 HP pips over each,
+    at most 6 rounds. The gauge stop is the shot meter (1-100): SINGLE (1-49)
+    fires one shot for 2 HP, DOUBLE (50-84) two separately rolled shots for
+    2 HP each, CRITICAL (85-100) one shot for 4 HP. The pet shoots first, then
+    the foe if it still stands; 0 HP ends it at once. After round 6 more HP
+    wins, then higher power, then a coin flip.
+  - **Power decides who hits, never how hard:** effective power = base power
+    (4-238) + 4 per strength heart (up to +16), but only the base power at
+    weight 99 or with 0 hunger hearts. The attacker with the attribute
+    advantage (Vaccine > Virus > Data > Vaccine; Free is neutral) adds +32 for
+    that shot. A shot hits with power / (power + foe's power), kept within
+    15-85 %. STAT shows the attribute, effective power and DP.
+  - **DP and battle costs:** every battle (SPAR, a wild fight, a cup round, an
+    adventure wave) costs 1 DP of 10, burns 4 g (never below the stage's
+    minimum) and injures the pet 15 % of the time, win or lose (it shows as
+    sick; DEEP CLEAN on WC cures it, and an injury ends a cup or adventure
+    run). DP refills when the pet falls asleep or naps; each snack adds 1. At
+    0 DP or injured, battles are refused with what to do. A win gives XP,
+    credits (Bits), +1 happiness and a Field Guide entry; every battle costs
+    1 hunger. FORFEIT counts as a loss.
   - **SPAR:** a random foe of about the pet's stage, any time (Stage III+).
   - **STADIUM:** Rookie Cup (Stage III+, 3 rounds), Champion Cup (IV+, 3),
     Ultimate Cup (V+, 4), Mega Masters (VI+, 4). Rounds get harder; a loss
     ends the run. Winning gives a trophy, credits (150 / 300 / 500 / 1000)
     and, the first time, Neon Headphones / the Arcade room / a Gold Crown /
-    the Blackwall room + Gold Halo.
+    the Blackwall room + Gold Halo. Trophies are kept as ids (Mega Masters =
+    4, needed for Super Ultimate). Two 2v2 **tag cups** (Tag Cup IV+, 3
+    rounds; Tag Masters VI+, 4) are voice-only for now: the pet and a
+    stage-matched CPU partner share a 30 HP pool against two foes, and a
+    match counts as one battle.
+  - **Adventure (voice for now):** Areas 1-7, 3 waves each (the third a
+    boss), harder area by area. Area n opens once Area n - 1 is cleared;
+    clearing Area 7 completes the adventure (`area_7_cleared`).
+  - **Optional battle tables** in `/sdcard/tama_sprites/` (read once at boot
+    with `evo_rules.txt`; CSV, `#` comments and blank lines ignored, bad lines
+    skipped and logged with the first bad line number):
+    - `battle_stats.txt`: `egg,local,attr,base_power` (`attr` = `vaccine` /
+      `data` / `virus` / `free`, `base_power` 4-238). Without it every form
+      is Free with a power by stage (4 / 8 / 16 / 40 / 80 / 130 / 180 / 238
+      from Egg to Super).
+    - `adventure.txt`: `area,wave,egg,local,is_boss,ai_meter` (area 1-7, wave
+      1-3, `is_boss` 0 / 1, `ai_meter` 1-100 = the foe's average shot meter).
+      An area not in the file uses the built-in waves.
+    - `colosseum.txt`: `cup,mode,round,egg1,local1,egg2,local2,ai_meter1,
+      ai_meter2,trophy_id` (cups 1-6, `mode` = `1v1` / `2v2`, rounds 1-4,
+      trophy 1-16; 1v1 rows have `egg2`, `local2` and `ai_meter2` = 0). A cup
+      not in the file uses the built-in bracket (trophy id = cup number).
 - **Credits:** 1 per 50 steps (100 to start), plus play tips, exploration finds,
   battle wins and cup prizes.
 - **Saving:** NVS namespace `tama`, blob `pet` (versioned; v2 grew the menu, v3
   added the sleep cycle, v4 the Stage I-VI fields, training, battle record,
-  cups, trophies and Field Guide; v1-v3 saves are migrated with everything
-  kept, starting with no battles). Actions and events are saved within a
+  cups, trophies and Field Guide, v5 DP, adventure areas and trophy ids;
+  v1-v4 saves, in NVS or the microSD mirror, are migrated with everything
+  kept: a v4 pet keeps its stage and record, gets full DP, and cups it already
+  won count as trophy ids). Actions and events are saved within a
   second; time-only changes every 5 min (lost minutes are replayed from the
   saved time anyway), and at once on PWR power-off or a reboot.
 - **Art on the microSD card (optional):** the firmware draws every sprite,
@@ -446,9 +486,12 @@ ES7210 reference channel. The Cyberdeck differences are:
     `offline_catch_up` (minutes, slept minutes, decay-paused minutes, care
     mistakes added, day-care actions, evolution). Also included in
     `self.cyberdeck.get_status` as `tama`.
-    It also has `species_id`, `stage_number`, `attribute`, `cm`, `trainings`,
+    It also has `species_id`, `stage_number`, `attribute` / `attr`,
+    `base_power`, `effective_power`, `dp` / `max_dp`, `battle_stats` (rows
+    loaded from `battle_stats.txt`), `areas_cleared` (0-7) and
+    `areas_cleared_bits`, `area_7_cleared`, `cm`, `trainings`,
     `effort`, `battles` / `wins` / `win_ratio`, `xp`, `encounters`,
-    `trophies` (per cup), `field_guide` (seen / beaten / total), a waiting
+    `trophies` (per cup), `trophy_ids`, `field_guide` (seen / beaten / total), a waiting
     `wild_foe_waiting`, `evolution` (minutes, care mistakes, overfeeds, sleep
     disturbances and steps in this stage, minutes to the next stage and what it
     is `waiting_for`), `inventory` (meals, snacks, wearables and rooms
@@ -473,7 +516,9 @@ ES7210 reference channel. The Cyberdeck differences are:
     gauge stops.
   - `self.tama.battle_wild`: fight the waiting wild foe, or a new one.
   - `self.tama.colosseum` (`cup` = `rookie` / `champion` / `ultimate` /
-    `mega_masters`): runs the whole cup automatically; a loss ends it.
+    `mega_masters` / `tag` / `tag_masters`): runs the whole cup automatically;
+    a loss or an injury ends it. Voice battles use the neutral shot meter (50).
+  - `self.tama.adventure` (`area` 1-7): runs the area's waves automatically.
 
 ## MP3 player (`[ MP3 ]`)
 

@@ -35,8 +35,32 @@ ENGINE_TEST = textwrap.dedent(
         Result ev;
         while (e.TakeEvent(ev)) {}
     }
+    // Battles cost DP and may injure (PR #35): top DP up and cure first, as a
+    // player would with sleep / snacks and DEEP CLEAN.
+    static void Refresh(Engine& e) {
+        PetState s = e.state();
+        s.dp = kMaxDp;
+        s.sick = 0;
+        assert(e.Load(&s, sizeof(s)));
+    }
+    // A whole cup run; an injury ends a run, so retry until the trophy comes.
+    static void WinCup(Engine& e, int cup) {
+        for (int tries = 0; tries < 50; tries++) {
+            Refresh(e);
+            Result r = e.StartCup(cup);
+            assert(r.ok);
+            while (e.state().cup_active != 0) {
+                Refresh(e);
+                Result w = e.RecordBattle(e.cup_foe(), true, BattleKind::kCup);
+                if (!w.ok) e.TickMinute();
+            }
+            if (e.has_trophy(e.cup_trophy(cup))) return;
+        }
+        assert(!"could not win the cup");
+    }
     static void Win(Engine& e, int foe, BattleKind kind) {
         for (int i = 0; i < 200; i++) {
+            Refresh(e);
             Result r = e.RecordBattle(foe, true, kind);
             if (r.ok) return;
             e.TickMinute();  // hungry or resting: day care tops it up
@@ -109,8 +133,11 @@ ENGINE_TEST = textwrap.dedent(
         Result cup = e.StartCup(kCupMegaMasters);
         assert(cup.ok && cup.foe >= 0 && e.state().cup_active == kCupMegaMasters + 1);
         assert(!e.RecordBattle((cup.foe + 1) % kSpeciesTotal, true, BattleKind::kCup).ok);  // not this cup's foe
-        for (int r = 0; r < kCupTable[kCupMegaMasters].rounds; r++) Win(e, e.cup_foe(), BattleKind::kCup);
+        e.QuitCup();
+        WinCup(e, kCupMegaMasters);
         assert(e.state().cup_active == 0 && e.state().trophies[kCupMegaMasters] == 1 && e.owns_bg(9) && e.owns_wear(8));
+        assert(e.has_trophy(kTrophyMegaMasters) && (e.state().trophy_bits & (1u << 3)));
+        Refresh(e);
         e.TickMinute();
         assert(e.stage() == Stage::kSuper && e.state().local == kSlotSuper && e.minutes_to_next_stage() == -1);
 
@@ -231,11 +258,14 @@ ENGINE_TEST = textwrap.dedent(
         // Rookie Cup at Stage III: a loss ends the run, a full run wins the trophy + headphones.
         Result rk = t.StartCup(0);
         assert(rk.ok && t.cup_foe() == rk.foe);
-        while (!t.RecordBattle(t.cup_foe(), false, BattleKind::kCup).ok) t.TickMinute();
+        while (!t.RecordBattle(t.cup_foe(), false, BattleKind::kCup).ok) {
+            Refresh(t);
+            t.TickMinute();
+        }
         assert(t.state().cup_active == 0 && t.state().trophies[0] == 0);
+        Refresh(t);
         assert(!t.StartCup(1).ok);  // Champion Cup needs Stage IV
-        assert(t.StartCup(0).ok);
-        for (int r = 0; r < 3; r++) Win(t, t.cup_foe(), BattleKind::kCup);
+        WinCup(t, 0);
         assert(t.state().trophies[0] == 1 && t.owns_wear(21));
 
         // Overfeeding and waking a sleeper are counted (they steer branches).
@@ -546,7 +576,7 @@ class TamaEngineTest(unittest.TestCase):
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
                             str(BOARD / "tama_engine.cc"), str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"),
-                            str(BOARD / "tama_evo_rules.cc"), "-o", str(exe)],
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), "-o", str(exe)],
                 check=True,
             )
             out = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
@@ -705,71 +735,473 @@ BATTLE_TEST = textwrap.dedent(
     r"""
     #include <cassert>
     #include <cstdio>
+    #include <cstring>
+    #include "save_format.h"
     #include "tama_battle.h"
+    #include "tama_engine.h"
+    #include "tama_evo_rules.h"
+    #include "tama_tables.h"
     using namespace tama;
     using namespace tama::battle;
 
-    int main() {
-        // Gauge zones.
-        assert(ZoneOf(0) == Zone::kWait && ZoneOf(44) == Zone::kWait && ZoneOf(45) == Zone::kStrike);
-        assert(ZoneOf(84) == Zone::kStrike && ZoneOf(85) == Zone::kCritical && ZoneOf(99) == Zone::kCritical);
+    // Battle model (PR #35): power -> hit odds, meter -> shot pattern, fixed damage.
+    static void ModelTests() {
+        // Shot buckets: 1-49 SINGLE, 50-84 DOUBLE, 85-100 CRITICAL; the page's gauge is meter - 1.
+        assert(ShotOf(1) == Zone::kSingle && ShotOf(49) == Zone::kSingle && ShotOf(50) == Zone::kDouble);
+        assert(ShotOf(84) == Zone::kDouble && ShotOf(85) == Zone::kCritical && ShotOf(100) == Zone::kCritical);
+        assert(ShotOf(0) == Zone::kSingle && ShotOf(250) == Zone::kCritical);  // clamped
+        assert(ZoneOf(48) == Zone::kSingle && ZoneOf(kStrikeFrom) == Zone::kDouble && ZoneOf(kCriticalFrom) == Zone::kCritical);
+        assert(ShotsOf(Zone::kDouble) == 2 && ShotsOf(Zone::kSingle) == 1 && ShotsOf(Zone::kCritical) == 1);
+        assert(HitDamage(Zone::kSingle) == 2 && HitDamage(Zone::kDouble) == 2 && HitDamage(Zone::kCritical) == 4);
 
-        // Fighters: later stages are stronger; effort and training add power.
-        Fighter rookie = MakeFighter(0, 2, 0, 0);  // Stage III
-        Fighter trained = MakeFighter(0, 2, kMaxEffort, 40);
-        Fighter ultimate = MakeFighter(0, 17, 2, 16);  // Stage VI
-        assert(trained.power > rookie.power && ultimate.power > trained.power && rookie.hp == kMaxHp);
-
-        // Hit chance: CRITICAL > STRIKE > WAIT, clamped, attribute +-10.
-        Fighter a = MakeFighter(1, 5, 2, 10), b = a;
-        assert(HitChance(a, b, Zone::kCritical) > HitChance(a, b, Zone::kStrike));
-        assert(HitChance(a, b, Zone::kStrike) > HitChance(a, b, Zone::kWait));
-        assert(HitChance(ultimate, rookie, Zone::kCritical) <= 95 && HitChance(rookie, ultimate, Zone::kWait) >= 5);
-        Fighter vac = a, vir = a, dat = a;
-        vac.attr = Attr::kVaccine;
-        vir.attr = Attr::kVirus;
-        dat.attr = Attr::kData;
-        assert(HitChance(vac, vir, Zone::kStrike) == HitChance(a, b, Zone::kStrike) + 10);
-        assert(HitChance(vir, vac, Zone::kStrike) == HitChance(a, b, Zone::kStrike) - 10);
-        assert(Damage(vac, vir) == 3 && Damage(vir, vac) == 1 && Damage(vac, vac) == 2);
-        assert(Damage(vir, dat) == 3 && Damage(dat, vac) == 3);
-
-        // Deterministic: the same seed and gauge stops replay exactly.
-        Battle x, y;
-        x.Start(a, b, 1234);
-        y.Start(a, b, 1234);
-        const int stops[] = {10, 50, 90, 70, 30, 95, 60, 88};
-        for (int g : stops) {
-            if (x.over) break;
-            Exchange ex = x.Strike(g), ey = y.Strike(g);
-            assert(ex.my_hits == ey.my_hits && ex.foe_hits == ey.foe_hits && ex.my_shots == ey.my_shots);
-            assert(ex.zone == ZoneOf(g) && ex.my_shots == (g >= kCriticalFrom ? 2 : 1));
+        // Effective power: base + 4 per strength heart (max +16), stripped at weight 99 or 0 hunger.
+        assert(EffectivePower(100, 4, 50, 3) == 116 && EffectivePower(100, 2, 50, 1) == 108);
+        assert(EffectivePower(100, 9, 50, 3) == 116);   // hearts clamp at 4
+        assert(EffectivePower(100, 4, 99, 3) == 100);   // weight 99: base only
+        assert(EffectivePower(100, 4, 98, 3) == 116);
+        assert(EffectivePower(100, 4, 50, 0) == 100);   // starving: base only
+        assert(EffectivePower(300, 0, 50, 3) == 238 && EffectivePower(1, 0, 50, 3) == 4);  // 4..238
+        assert(StageBasePower(Stage::kEgg) == 4 && StageBasePower(Stage::kSuper) == 238);
+        for (int s = 1; s < kStages; s++) {
+            assert(StageBasePower(static_cast<Stage>(s)) > StageBasePower(static_cast<Stage>(s - 1)));
         }
-        while (!x.over) {
-            x.Strike(50);
-            y.Strike(50);
-        }
-        assert(x.won == y.won && x.round == y.round && x.round <= kMaxRounds);
-        Exchange after = x.Strike(90);  // no-op once over
-        assert(after.over && after.my_shots == 0 && x.round <= kMaxRounds);
-        int rounds = 0;
-        assert(AutoResolve(a, b, 99, &rounds) == AutoResolve(a, b, 99) && rounds >= 1 && rounds <= kMaxRounds);
 
-        // A Stage VI pet beats a Stage III foe almost always; with average
-        // timing an even fight leans to the player, perfect timing nearly always wins.
-        int big = 0, even = 0, crit = 0;
+        // Attribute triangle: +32 to the attacker with the advantage; Free is neutral.
+        Fighter vac = MakeFighter(0, 5, 100, Attr::kVaccine, 0, 20, 4);
+        Fighter vir = MakeFighter(0, 6, 100, Attr::kVirus, 0, 20, 4);
+        Fighter dat = MakeFighter(0, 7, 100, Attr::kData, 0, 20, 4);
+        Fighter fre = MakeFighter(0, 8, 100, Attr::kFree, 0, 20, 4);
+        assert(vac.power == 100 && vac.hp == kMaxHp);
+        assert(AttackPower(vac, vir) == 132 && AttackPower(vir, vac) == 100);
+        assert(AttackPower(vir, dat) == 132 && AttackPower(dat, vir) == 100);
+        assert(AttackPower(dat, vac) == 132 && AttackPower(vac, dat) == 100);
+        assert(AttackPower(fre, vac) == 100 && AttackPower(vac, fre) == 100 && AttackPower(fre, fre) == 100);
+
+        // Proportional hit odds att / (att + def), clamped to 15..85.
+        assert(HitChance(vac, vac) == 50 && HitChance(fre, vir) == 50);
+        assert(HitChance(vac, vir) == 132 * 100 / 232 && HitChance(vir, vac) == 50);
+        Fighter giant = MakeFighter(0, 19, 238, Attr::kFree, 4, 50, 4), tiny = MakeFighter(0, 2, 4, Attr::kFree, 0, 15, 4);
+        assert(HitChance(giant, tiny) == kMaxHit && HitChance(tiny, giant) == kMinHit);
+        Fighter p150 = MakeFighter(0, 5, 150, Attr::kFree, 0, 20, 4), p50 = MakeFighter(0, 5, 50, Attr::kFree, 0, 20, 4);
+        assert(HitChance(p150, p50) == 75 && HitChance(p50, p150) == 25);
+
+        // Damage is fixed per hit: power changes how often, never how hard.
+        Rng rng{12345};
+        int hits = 0, shots = 0;
+        for (int i = 0; i < 20000; i++) {
+            Volley v = Fire(giant, tiny, 10, rng);  // SINGLE
+            assert(v.shots == 1 && v.damage == v.hits * 2 && !v.crit);
+            Volley w = Fire(tiny, giant, 70, rng);  // DOUBLE: two separate rolls
+            assert(w.shots == 2 && w.damage == w.hits * 2 && w.hits <= 2);
+            Volley c = Fire(tiny, giant, 95, rng);  // CRITICAL
+            assert(c.shots == 1 && c.damage == c.hits * 4 && c.crit == (c.hits == 1));
+            Volley e = Fire(vac, vac, 50, rng);
+            hits += e.hits;
+            shots += e.shots;
+        }
+        assert(hits * 100 / shots >= 48 && hits * 100 / shots <= 52);  // 50 % odds
+
+        // Tiebreak after the last round: HP, then power, then a coin flip.
+        Rng coin{7};
+        assert(Decide(6, 4, 10, 200, coin) && !Decide(2, 3, 200, 10, coin));
+        assert(Decide(4, 4, 120, 100, coin) && !Decide(4, 4, 100, 120, coin));
+        int heads = 0;
+        for (int i = 0; i < 1000; i++) heads += Decide(4, 4, 100, 100, coin) ? 1 : 0;
+        assert(heads > 400 && heads < 600);
+
+        // 1v1: 10 HP, at most 6 rounds; the player shoots first, a KO ends it at once.
+        int ko = 0, capped = 0, strong_wins = 0, even_wins = 0;
         for (uint32_t seed = 1; seed <= 400; seed++) {
-            big += AutoResolve(ultimate, MakeFoe(2, 0), seed);
-            even += AutoResolve(a, b, seed);
+            Battle b;
+            b.Start(giant, tiny, seed);
+            assert(b.me.hp == kMaxHp && b.foe.hp == kMaxHp);
+            while (!b.over) {
+                const int foe_before = b.foe.hp, me_before = b.me.hp;
+                Exchange ex = b.Round(95);  // CRITICAL every round
+                assert(ex.zone == Zone::kCritical && ex.my_damage == ex.my_hits * 4);
+                assert(b.foe.hp == std::max(0, foe_before - ex.my_damage));
+                if (b.foe.hp == 0) {
+                    assert(ex.foe_shots == 0 && ex.over && ex.won);  // a KO'd foe never answers
+                    ko++;
+                } else {
+                    assert(ex.foe_shots >= 1 && b.me.hp == std::max(0, me_before - ex.foe_damage));
+                }
+                assert(b.round <= kMaxRounds);
+            }
+            strong_wins += b.won ? 1 : 0;
             Battle c;
-            c.Start(a, b, seed);
-            while (!c.over) c.Strike(99);  // always CRITICAL
-            crit += c.won;
+            c.Start(vac, vac, seed, 10);  // foe meter 10 (+-20): SINGLE too
+            while (!c.over) c.Round(10);  // SINGLE: 2 HP a hit
+            assert(c.round <= kMaxRounds);
+            if (c.me.hp > 0 && c.foe.hp > 0) {
+                capped++;
+                assert(c.round == kMaxRounds);
+                if (c.me.hp != c.foe.hp) assert(c.won == (c.me.hp > c.foe.hp));
+            }
+            even_wins += c.won ? 1 : 0;
         }
-        assert(big > 340);
-        assert(even > 160 && even < 340);
-        assert(crit > even);  // good timing wins more
-        std::puts("tama battle ok");
+        assert(ko > 300 && strong_wins > 380 && capped > 50 && even_wins > 150 && even_wins < 280);
+        Battle done;
+        done.Start(giant, tiny, 3);
+        while (!done.over) done.Round(90);
+        const uint8_t r0 = done.round;
+        assert(done.Round(90).over && done.round == r0);  // no-op once over
+        // Same seed, same battle.
+        int ra = 0, rb = 0;
+        assert(AutoResolve(vac, vir, 99, kNeutralMeter, kNeutralMeter, &ra) ==
+               AutoResolve(vac, vir, 99, kNeutralMeter, kNeutralMeter, &rb) && ra == rb && ra >= 1 && ra <= kMaxRounds);
+        int adv_wins = 0;
+        for (uint32_t s = 1; s <= 500; s++) adv_wins += AutoResolve(vac, vir, s) ? 1 : 0;
+        assert(adv_wins > 280);  // +32 helps
+        int auto_wins = 0;
+        for (uint32_t s = 1; s <= 200; s++) auto_wins += AutoResolve(p150, p50, s, 0) ? 1 : 0;  // AutoGauge stops
+        assert(auto_wins > 150);
+
+        // 2v2 tag: one 30 HP pool per team, two meters, at most 6 rounds.
+        TagBattle t;
+        t.Start(vac, dat, vir, fre, 5, 60, 90);
+        assert(t.team_hp == kTagHp && t.foe_hp == kTagHp);
+        TagExchange tx = t.Round(95, 10);
+        assert(tx.pet.zone == Zone::kCritical && tx.ally.zone == Zone::kSingle);  // meter 1 = pet, meter 2 = ally
+        assert(tx.foe_hp == kTagHp - tx.pet.damage - tx.ally.damage);
+        assert(tx.team_hp == kTagHp - tx.foe1.damage - tx.foe2.damage);
+        int tag_wins = 0;
+        for (uint32_t s = 1; s <= 300; s++) {
+            TagBattle g;
+            g.Start(giant, giant, tiny, tiny, s);
+            int rounds = 0;
+            while (!g.over) {
+                TagExchange e2 = g.Round(95, 95);
+                rounds++;
+                if (e2.foe_hp == 0) assert(e2.foe1.shots == 0 && e2.foe2.shots == 0);
+            }
+            assert(rounds <= kTagRounds && g.round == rounds);
+            tag_wins += g.won ? 1 : 0;
+        }
+        assert(tag_wins > 280);
+        int tr = 0;
+        AutoResolveTag(vac, dat, vir, fre, 11, 50, 50, 50, 50, &tr);
+        assert(tr >= 1 && tr <= kTagRounds);
+        std::printf("battle model ok\n");
+    }
+
+    // The three SD tables and the evo_rules 13th column.
+    static void TableTests() {
+        const char* stats =
+            "# egg,local,attr,base_power\n"
+            "egg,local,attr,base_power\n"
+            "1, 2, vaccine, 40\n"
+            "1,5,VIRUS,120   # inline comment\r\n"
+            "\n"
+            "2,17,data,200\n"
+            "8,2,data,40\n"       // line 7: egg out of range
+            "1,2,water,40\n"      // line 8: bad attribute
+            "1,2,data,3\n"        // line 9: power below 4
+            "1,2,data,239\n"      // line 10: power above 238
+            "1,2,data\n"          // line 11: 3 fields
+            "1,20,free,50\n"      // line 12: local out of range
+            "1,2,free,60";        // overrides line 3 (last row wins), no newline
+        BattleStatsTable bs;
+        TableReport rs = bs.Parse(stats, std::strlen(stats));
+        assert(rs.rows == 4 && bs.size() == 4 && rs.bad_lines == 6 && rs.first_bad_line == 7);
+        assert(bs.Find(0, 5)->attr == Attr::kVirus && bs.Find(0, 5)->base_power == 120);
+        assert(bs.Find(1, 17)->attr == Attr::kData && bs.Find(0, 2)->attr == Attr::kFree && bs.Find(0, 2)->base_power == 60);
+        assert(bs.Find(0, 6) == nullptr && bs.Find(6, 2) == nullptr);
+        TableReport empty = bs.Parse("", 0);
+        assert(empty.rows == 0 && empty.bad_lines == 0 && bs.size() == 0);
+
+        const char* adv =
+            "area,wave,egg,local,is_boss,ai_meter\n"
+            "1,1,2,2,0,40\n"
+            "1,2,3,3,0,45\n"
+            "1,3,4,5,1,70   # boss\n"
+            "3,1,1,5,0,50\n"
+            "8,1,1,5,0,50\n"       // line 6: area 8
+            "1,4,1,5,0,50\n"       // line 7: wave 4
+            "1,1,1,5,2,50\n"       // line 8: is_boss 2
+            "1,1,1,5,0,0\n"        // line 9: meter 0
+            "1,1,1,5,0,101\n"      // line 10: meter 101
+            "1,1,1,5,0\n";         // line 11: 5 fields
+        AdventureTable at;
+        TableReport ra = at.Parse(adv, std::strlen(adv));
+        assert(ra.rows == 4 && ra.bad_lines == 6 && ra.first_bad_line == 6);
+        assert(at.waves(1) == 3 && at.waves(2) == 0 && at.waves(3) == 1);
+        assert(at.Find(1, 3)->is_boss == 1 && at.Find(1, 3)->ai_meter == 70 && at.Find(1, 1)->local == 2);
+
+        const char* col =
+            "cup,mode,round,egg1,local1,egg2,local2,ai_meter1,ai_meter2,trophy_id\n"
+            "1,1v1,1,1,2,0,0,40,0,1\n"
+            "1,1v1,2,2,3,0,0,50,0,1\n"
+            "5,2v2,1,3,5,4,6,60,70,9\n"
+            "4,1v1,1,7,17,0,0,90,0,4\n"
+            "1,3v3,1,1,2,0,0,40,0,1\n"     // line 6: bad mode
+            "1,1v1,1,1,2,2,3,40,0,1\n"     // line 7: 1v1 with a second foe
+            "5,2v2,2,3,5,0,0,60,0,9\n"     // line 8: 2v2 without one
+            "7,1v1,1,1,2,0,0,40,0,1\n"     // line 9: cup 7
+            "1,1v1,5,1,2,0,0,40,0,1\n"     // line 10: round 5
+            "1,1v1,1,1,2,0,0,40,0,17\n"    // line 11: trophy 17
+            "1,1v1,1,1,2,0,0,40,0\n";      // line 12: 9 fields
+        ColosseumTable ct;
+        TableReport rc = ct.Parse(col, std::strlen(col));
+        assert(rc.rows == 4 && rc.bad_lines == 7 && rc.first_bad_line == 6);
+        assert(ct.rounds(1) == 2 && ct.rounds(5) == 1 && ct.rounds(4) == 1 && ct.rounds(2) == 0);
+        assert(ct.Find(5, 1)->mode == 2 && ct.Find(5, 1)->egg2 == 4 && ct.Find(5, 1)->ai_meter2 == 70);
+        assert(ct.Find(4, 1)->trophy_id == kTrophyMegaMasters);
+
+        // Built-in fallbacks: escalating waves (wave 3 = boss), brackets with trophy 4 = Mega Masters.
+        for (int a = 1; a <= kAreas; a++) {
+            for (int w = 1; w <= kAreaWaves; w++) {
+                AdventureFoe f = BuiltinAdventureFoe(a, w);
+                assert(f.area == a && f.wave == w && f.egg >= 1 && f.egg <= kEggTypes && f.local < kLocalSpecies);
+                assert(f.is_boss == (w == kAreaWaves ? 1 : 0) && f.ai_meter >= 1 && f.ai_meter <= 100);
+                assert(AtLeast(StageOf(f.local), Stage::kTeen));
+                if (w > 1) assert(f.ai_meter > BuiltinAdventureFoe(a, w - 1).ai_meter);  // harder each wave
+                if (a > 1) assert(f.ai_meter > BuiltinAdventureFoe(a - 1, w).ai_meter || f.ai_meter == 100);  // and area
+            }
+        }
+        assert(StageOf(BuiltinAdventureFoe(7, 3).local) == Stage::kSuper);
+        for (int c = 1; c <= kCupsAll; c++) {
+            assert(BuiltinCupRounds(c) >= 3 && BuiltinCupRounds(c) <= kMaxCupRounds);
+            for (int r = 1; r <= BuiltinCupRounds(c); r++) {
+                CupRound cr = BuiltinCupRound(c, r);
+                assert(cr.cup == c && cr.round == r && cr.trophy_id == c && cr.mode == BuiltinCupMode(c));
+                assert(cr.egg1 >= 1 && cr.ai_meter1 >= 1);
+                if (cr.mode == 2) assert(cr.egg2 >= 1 && cr.ai_meter2 >= 1);
+                else assert(cr.egg2 == 0 && cr.local2 == 0 && cr.ai_meter2 == 0);
+            }
+        }
+        assert(BuiltinCupMode(4) == 1 && BuiltinCupMode(5) == 2 && BuiltinCupMode(6) == 2);
+        assert(BuiltinCupRound(4, 1).trophy_id == kTrophyMegaMasters);
+
+        // evo_rules.txt: 12 columns unchanged, an optional 13th min_area.
+        const char* rules =
+            "1,13,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,2\n"    // needs Area 1-2 cleared
+            "1,13,3,-1,-1,-1,-1,-1,-1,-1,-1,-1\n"      // 12 columns: no area need
+            "1,13,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,8\n"    // line 3: min_area 8
+            "1,13,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-2\n"   // line 4: min_area -2
+            "1,13,4,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1\n";  // 13 columns, -1 = none
+        EvoRules er;
+        EvoParseReport rr = er.Parse(rules, std::strlen(rules));
+        assert(rr.rules == 3 && rr.bad_lines == 2 && rr.first_bad_line == 3);
+        assert(er.at(0).min_area == 2 && er.at(1).min_area == -1 && er.at(2).min_area == -1);
+        EvoStats st{0, 0, 0, 0, 0};
+        assert(st.areas == 0 && er.Find(0, 13, st, 0)->to_local == 3);  // area rule skipped
+        st.areas = 1;
+        assert(er.Find(0, 13, st, 0)->to_local == 3);
+        st.areas = 2;
+        assert(er.Find(0, 13, st, 0)->to_local == 2);  // first match now
+        std::printf("battle tables ok\n");
+    }
+
+    static Engine PetAt(int egg, int local) {
+        Engine e;
+        assert(e.ChooseEgg(egg).ok);
+        PetState s = e.state();
+        s.local = static_cast<uint8_t>(local);
+        s.weight = 40;
+        s.credits = 100000;
+        assert(e.Load(&s, sizeof(s)));
+        return e;
+    }
+    static void Restore(Engine& e, bool keep_sick = false) {
+        PetState s = e.state();
+        s.dp = kMaxDp;
+        if (!keep_sick) s.sick = 0;
+        s.hunger = s.happy = kMaxStat;
+        assert(e.Load(&s, sizeof(s)));
+    }
+
+    // Engine: DP, battle costs, training, adventure, trophies, save v5.
+    static void EngineTests() {
+        Engine e = PetAt(0, 5);  // Stage IV
+        assert(e.state().dp == kMaxDp && e.attr() == Attr::kFree && e.effective_power() == StageBasePower(Stage::kAdult));
+        // DP: 1 per battle; empty = a clean refusal; a snack adds 1.
+        for (int i = 0; i < kMaxDp; i++) {
+            PetState s = e.state();
+            s.sick = 0;
+            s.hunger = kMaxStat;
+            assert(e.Load(&s, sizeof(s)));
+            assert(e.RecordBattle(e.WildFoe(), true, BattleKind::kSpar).ok && e.state().dp == kMaxDp - 1 - i);
+        }
+        {
+            PetState s = e.state();
+            s.sick = 0;
+            assert(e.Load(&s, sizeof(s)));
+        }
+        Result chk;
+        const uint32_t battles = e.state().battles_total;
+        assert(e.state().dp == 0 && !e.CanBattle(chk) && std::strstr(chk.msg, "DP") != nullptr);
+        assert(!e.RecordBattle(e.WildFoe(), true, BattleKind::kSpar).ok && e.state().battles_total == battles);
+        assert(!e.StartCup(0).ok && !e.StartAdventure(1).ok);
+        for (int i = 0; i < 100 && !e.Snack(0).ok; i++) e.TickMinute();
+        assert(e.state().dp == kSnackDp && e.CanBattle(chk));
+
+        // Weight: -4 g a battle, floored at the stage minimum; the injury roll is ~15 %.
+        Restore(e);
+        PetState w = e.state();
+        w.weight = static_cast<uint8_t>(MinWeight(Stage::kAdult) + 6);
+        assert(e.Load(&w, sizeof(w)));
+        assert(e.RecordBattle(e.WildFoe(), false, BattleKind::kSpar).ok);
+        assert(e.state().weight == MinWeight(Stage::kAdult) + 2);
+        Restore(e);
+        assert(e.RecordBattle(e.WildFoe(), true, BattleKind::kSpar).ok && e.state().weight == MinWeight(Stage::kAdult));
+        int injured = 0;
+        for (int i = 0; i < 1000; i++) {
+            Restore(e);
+            assert(e.RecordBattle(e.WildFoe(), i % 2 == 0, BattleKind::kSpar).ok);
+            injured += e.state().sick ? 1 : 0;
+        }
+        assert(injured > 110 && injured < 190);
+        // Injured pets can't battle until DEEP CLEAN.
+        Restore(e);
+        PetState sk = e.state();
+        sk.sick = 1;
+        assert(e.Load(&sk, sizeof(sk)) && !e.CanBattle(chk) && std::strstr(chk.msg, "DEEP CLEAN") != nullptr);
+        assert(e.CleanRoom().ok && e.state().sick == 0 && e.CanBattle(chk));
+
+        // Strength bonus gone at weight 99 / 0 hunger.
+        PetState sb = e.state();
+        sb.strength = 4;
+        sb.weight = 50;
+        assert(e.Load(&sb, sizeof(sb)) && e.effective_power() == StageBasePower(Stage::kAdult) + 16);
+        sb.weight = 99;
+        assert(e.Load(&sb, sizeof(sb)) && e.effective_power() == StageBasePower(Stage::kAdult));
+        sb.weight = 50;
+        sb.hunger = 0;
+        assert(e.Load(&sb, sizeof(sb)) && e.effective_power() == StageBasePower(Stage::kAdult));
+        assert(e.PetFighter().power == StageBasePower(Stage::kAdult));
+
+        // TRAIN: no DP, no injury, no win / loss.
+        Engine t = PetAt(1, 2);  // Stage III
+        PetState ts = t.state();
+        ts.dp = 3;
+        assert(t.Load(&ts, sizeof(ts)));
+        for (int i = 0; i < 300; i++) {
+            PetState s = t.state();
+            s.pending_foe = -1;
+            assert(t.Load(&s, sizeof(s)));
+            assert(t.Train(i % 4).ok);
+        }
+        assert(t.state().dp == 3 && t.state().sick == 0 && t.state().battles_total == 0 && t.state().wins_total == 0);
+        assert(t.state().stage_battles == 0 && t.state().trainings == 300);
+
+        // Adventure: areas in order, 3 waves, Area 7 completes it.
+        Engine a = PetAt(2, 17);  // Stage VI
+        assert(!a.StartAdventure(2).ok && !a.StartAdventure(0).ok && !a.StartAdventure(8).ok);
+        for (int area = 1; area <= kAreas; area++) {
+            assert(AreaUnlocked(a.state().areas_cleared, area) && !AreaUnlocked(a.state().areas_cleared, area + 1));
+            int tries = 0;
+            while (!((a.state().areas_cleared >> (area - 1)) & 1)) {
+                assert(++tries < 100);
+                Restore(a);
+                Result r = a.StartAdventure(area);
+                assert(r.ok && r.foe == a.adventure_foe());
+                assert(!a.RecordBattle((r.foe + 1) % kSpeciesTotal, true, BattleKind::kAdventure).ok);  // wrong foe
+                while (a.state().adv_area != 0) {
+                    Restore(a);
+                    assert(a.RecordBattle(a.adventure_foe(), true, BattleKind::kAdventure).ok);
+                }
+            }
+            assert(HighestArea(a.state().areas_cleared) == area && a.area_7_cleared() == (area == kAreas));
+        }
+        assert(a.area_7_cleared() && a.state().areas_cleared == 0x7F);
+        // A loss ends the run without clearing.
+        Engine l = PetAt(2, 17);
+        Restore(l);
+        assert(l.StartAdventure(1).ok);
+        const uint32_t lb = l.state().battles_total;
+        assert(l.RecordBattle(l.adventure_foe(), false, BattleKind::kAdventure).ok);
+        assert(l.state().adv_area == 0 && l.state().areas_cleared == 0 && l.state().battles_total == lb + 1);
+        assert(l.stage_stats().areas == 0 && a.stage_stats().areas == kAreas);
+
+        // Colosseum: trophy id 4 for Mega Masters, kept across save / load.
+        Engine m = PetAt(3, 17);
+        for (int tries = 0; !m.has_trophy(kTrophyMegaMasters); tries++) {
+            assert(tries < 100);
+            Restore(m);
+            assert(m.StartCup(kCupMegaMasters).ok && m.cup_mode(kCupMegaMasters) == 1 && m.cup_foe2() == -1);
+            while (m.state().cup_active != 0) {
+                Restore(m);
+                assert(m.RecordBattle(m.cup_foe(), true, BattleKind::kCup).ok);
+            }
+        }
+        assert(m.cup_trophy(kCupMegaMasters) == kTrophyMegaMasters && (m.state().trophy_bits & 0x8));
+        Engine m2;
+        assert(m2.Load(&m.state(), sizeof(PetState)) && m2.has_trophy(kTrophyMegaMasters));
+        // A 2v2 tag match is a single battle.
+        Restore(m);
+        assert(m.StartCup(kCups).ok && m.cup_mode(kCups) == 2 && m.cup_foe2() >= 0);
+        const uint32_t tb = m.state().battles_total;
+        const bool won = AutoResolveTag(m.PetFighter(), m.FoeFighter(m.tag_ally()), m.FoeFighter(m.cup_foe()),
+                                        m.FoeFighter(m.cup_foe2()), 77, 60, 60, m.cup_meter(1), m.cup_meter(2));
+        assert(m.RecordBattle(m.cup_foe(), won, BattleKind::kCup).ok && m.state().battles_total == tb + 1);
+        assert(StageOf(m.tag_ally() % kLocalSpecies) == m.stage());
+
+        // Optional tables plug into the engine.
+        const char* st = "4,17,vaccine,230\n";
+        const char* ad = "1,1,1,5,0,33\n1,2,2,6,1,66\n";
+        const char* co = "1,2v2,1,1,5,2,6,40,50,12\n1,2v2,2,1,7,2,8,40,50,12\n";
+        static BattleTables tables;
+        tables.stats.Parse(st, std::strlen(st));
+        tables.adventure.Parse(ad, std::strlen(ad));
+        tables.colosseum.Parse(co, std::strlen(co));
+        Engine x = PetAt(3, 17);
+        x.SetTables(&tables);
+        assert(x.attr() == Attr::kVaccine && x.stats_of(3, 17).base_power == 230 && x.effective_power() == 230);
+        assert(x.FoeFighter(3 * kLocalSpecies + 17).attr == Attr::kVaccine);
+        assert(x.adventure_waves(1) == 2 && x.adventure_waves(2) == kAreaWaves);
+        assert(x.StartAdventure(1).ok && x.adventure_foe() == 5 && x.adventure_meter() == 33);
+        assert(x.QuitAdventure().ok && x.StartCup(0).ok && x.cup_mode(0) == 2 && x.cup_rounds(0) == 2);
+        assert(x.cup_foe() == 5 && x.cup_foe2() == kLocalSpecies + 6 && x.cup_meter(2) == 50 && x.cup_trophy(0) == 12);
+        Engine copy = x;  // EngineCopy() keeps the table pointer
+        assert(copy.tables() == &tables);
+
+        // Save v5: v4 blobs (NVS and the microSD frame) migrate in place, never back to an egg.
+        static_assert(kSaveVersion == 5 && sizeof(PetState) > sizeof(PetStateV4), "save v5");
+        Engine old = PetAt(5, 9);
+        PetState os = old.state();
+        os.trophies[kCupMegaMasters] = 2;
+        os.credits = 4242;
+        os.wins_total = 7;
+        os.battles_total = 9;
+        PetStateV4 v4;
+        std::memcpy(static_cast<void*>(&v4), &os, sizeof(v4));
+        v4.version = 4;
+        Engine nv;
+        assert(nv.Load(&v4, sizeof(v4)));
+        assert(nv.state().version == kSaveVersion && !nv.state().choosing_egg && nv.state().egg == 5 && nv.state().local == 9);
+        assert(nv.state().credits == 4242 && nv.state().wins_total == 7 && nv.state().dp == kMaxDp);
+        assert(nv.state().areas_cleared == 0 && nv.has_trophy(kTrophyMegaMasters) && (nv.state().trophy_bits & 0x8));
+        std::vector<uint8_t> framed = save_format::FrameBlob(&v4, sizeof(v4));
+        const uint8_t* payload = nullptr;
+        size_t len = 0;
+        assert(save_format::UnframeBlob(framed.data(), framed.size(), &payload, &len) && len == sizeof(PetStateV4));
+        Engine sd;
+        assert(sd.Load(payload, len) && sd.state().local == 9 && sd.state().credits == 4242 && sd.state().dp == kMaxDp);
+        // v5 round trip keeps DP / areas / trophies (NVS blob and SD frame).
+        PetState v5 = a.state();
+        v5.dp = 3;
+        Engine rt;
+        assert(rt.Load(&v5, sizeof(v5)) && rt.state().dp == 3 && rt.area_7_cleared());
+        std::vector<uint8_t> f5 = save_format::FrameBlob(&m.state(), sizeof(PetState));
+        assert(save_format::UnframeBlob(f5.data(), f5.size(), &payload, &len));
+        Engine rt2;
+        assert(rt2.Load(payload, len) && rt2.has_trophy(kTrophyMegaMasters));
+        // Garbage v5 fields are clamped.
+        PetState bad = a.state();
+        bad.dp = 200;
+        bad.areas_cleared = 0xFF;
+        bad.adv_area = 9;
+        Engine cl;
+        assert(cl.Load(&bad, sizeof(bad)) && cl.state().dp == kMaxDp && cl.state().areas_cleared == 0x7F);
+        assert(cl.state().adv_area == 0);
+        std::printf("battle engine ok\n");
+    }
+
+    int main() {
+        ModelTests();
+        TableTests();
+        EngineTests();
         return 0;
     }
     """
@@ -787,11 +1219,14 @@ class TamaBattleTest(unittest.TestCase):
             exe = Path(tmp) / "b"
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
-                            str(BOARD / "tama_battle.cc"), "-o", str(exe)],
+                            str(BOARD / "tama_battle.cc"), str(BOARD / "tama_engine.cc"), str(BOARD / "tama_art.cc"),
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"),
+                            str(BOARD / "save_format.cc"), "-o", str(exe)],
                 check=True,
             )
             out = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
-            self.assertIn("tama battle ok", out.stdout)
+            for line in ("battle model ok", "battle tables ok", "battle engine ok"):
+                self.assertIn(line, out.stdout)
 
 
 class ConvertSpritesTest(unittest.TestCase):
@@ -1017,7 +1452,7 @@ EVO_RULES_TEST = textwrap.dedent(
             "3,13,2,4,1,-1,-1,-1,-1,-1,-1,-1\n"         // line 10: min > max
             "3,13,x,-1,-1,-1,-1,-1,-1,-1,-1,-1\n"       // line 11: not a number
             "3,13,2,-2,-1,-1,-1,-1,-1,-1,-1,-1\n"       // line 12: below -1
-            "3,13,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,7\n"     // line 13: 13 fields
+            "3,13,2,-1,-1,-1,-1,-1,-1,-1,-1,-1,7,1\n"   // line 13: 14 fields
             "7,18,19,-1,-1,-1,-1,-1,-1,-1,-1,25";       // no trailing newline
         EvoRules r;
         EvoParseReport rep = r.Parse(text, std::strlen(text));
@@ -1130,7 +1565,7 @@ class TamaEvoRulesTest(unittest.TestCase):
             exe = Path(tmp) / "r"
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
-                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_engine.cc"),
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_engine.cc"),
                             str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"), "-o", str(exe)],
                 check=True,
             )
@@ -1237,7 +1672,7 @@ class TamaWakeTest(unittest.TestCase):
             exe = Path(tmp) / "w"
             subprocess.run(
                 compiler + ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", f"-I{BOARD}", str(src),
-                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_engine.cc"),
+                            str(BOARD / "tama_evo_rules.cc"), str(BOARD / "tama_tables.cc"), str(BOARD / "tama_engine.cc"),
                             str(BOARD / "tama_battle.cc"), str(BOARD / "tama_art.cc"), "-o", str(exe)],
                 check=True,
             )
@@ -1253,3 +1688,34 @@ class TamaWakeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TamaBattlePurityTest(unittest.TestCase):
+    """PR #35: the battle model and SD tables stay pure and franchise-free."""
+
+    PURE = ("tama_battle.h", "tama_battle.cc", "tama_tables.h", "tama_tables.cc",
+            "tama_evo_rules.h", "tama_evo_rules.cc", "tama_engine.h", "tama_engine.cc")
+
+    def test_pure_includes(self):
+        for name in self.PURE:
+            for line in (BOARD / name).read_text(encoding="utf-8").splitlines():
+                if line.startswith("#include"):
+                    self.assertRegex(line, r'#include (<\w+>|"tama_\w+\.h")', f"{name} must stay pure: {line}")
+
+    def test_no_franchise_names(self):
+        banned = ("digimon", "bandai", "godzilla", "ver.20", "megahit")
+        for name in self.PURE + ("tama_game.cc", "tama_page.cc", "tama_cache.cc"):
+            text = (BOARD / name).read_text(encoding="utf-8").lower()
+            for word in banned:
+                self.assertNotIn(word, text, f"{name} mentions {word}")
+
+    def test_tables_wired(self):
+        cache = (BOARD / "tama_cache.cc").read_text(encoding="utf-8")
+        for name in ("battle_stats.txt", "adventure.txt", "colosseum.txt"):
+            self.assertIn(f'"{name}"', cache)
+        preload = cache.split("LoadEvoRules();", 1)[1]
+        self.assertIn("LoadBattleTables();", preload.split("ready_.store", 1)[0])
+        game = (BOARD / "tama_game.cc").read_text(encoding="utf-8")
+        self.assertIn("engine_.SetTables(battle_tables_)", game)
+        for key in ('"attr"', '"effective_power"', '"dp"', '"battle_stats"', '"areas_cleared"', '"area_7_cleared"'):
+            self.assertIn(key, game)

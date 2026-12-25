@@ -6,12 +6,14 @@
 //
 // One rule per line, CSV, '#' starts a comment, blank lines are ignored:
 //   egg,from_local,to_local,min_cm,max_cm,min_train,max_train,
-//   min_overfeed,max_overfeed,min_disturb,max_disturb,min_battles
+//   min_overfeed,max_overfeed,min_disturb,max_disturb,min_battles[,min_area]
 // egg is 1..7 (egg<E> of the species ids), locals are slots 0..19, and -1
 // means "no limit". All counts are for the current stage. min_battles = -1
 // keeps the stage's default battle requirement (10 / 15 / 20 from Stage IV,
-// none below); a number replaces it. The first matching rule in file order
-// wins; with no match the built-in branches decide.
+// none below); a number replaces it. The optional 13th column min_area
+// (PR #35, -1 or 0..7) needs that many adventure areas cleared in order
+// (Area 1..n); 12-column files work exactly as before. The first matching
+// rule in file order wins; with no match the built-in branches decide.
 
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +30,7 @@ struct EvoRule {
     int16_t min_overfeed, max_overfeed;
     int16_t min_disturb, max_disturb;
     int16_t min_battles;  // -1: the stage's default requirement
+    int8_t min_area;      // -1: none; else highest adventure area cleared (PR #35)
 };
 
 // Per-stage counters a rule is checked against.
@@ -37,6 +40,7 @@ struct EvoStats {
     int overfeeds;
     int disturb;
     int battles;
+    int areas = 0;  // highest adventure area cleared in order (0..7)
 };
 
 struct EvoParseReport {
@@ -48,6 +52,7 @@ struct EvoParseReport {
 class EvoRules {
 public:
     static constexpr int kFields = 12;
+    static constexpr int kMaxFields = 13;  // + optional min_area
     static constexpr int kMaxRules = 512;
 
     // Replaces the table with the rules in `text` (not NUL-terminated).
