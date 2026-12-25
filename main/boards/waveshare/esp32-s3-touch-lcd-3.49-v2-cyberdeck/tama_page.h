@@ -9,10 +9,13 @@
 #include "tama_art.h"
 #include "tama_battle.h"
 #include "tama_engine.h"
+#include "ui_icons.h"
 
 // [ TAMA ] tab (640 x 150 viewport):
 //   habitat 400 x 116 (room, roaming pet + wearable, poop, alerts) | screen panel 232 x 150
-//   [STAT][FEED][ WC ][ ! ][EXPL][ITEM][LOVE][CARE][ VS ]   (9 x 44 icon bar)
+//   9 x 44 pixel-icon bar: status, feed, toilet, alert, explore, items, love,
+//   day care, battle (ui_icons.h); a light / WAKE icon button sits in the
+//   habitat's top-right corner (bulb: lights off, moon: lights on, sun: WAKE)
 // The habitat is composited in software into a PSRAM RGB565 buffer at 8 FPS
 // (game logic stays in TamaGame's one-minute ticks; this is only animation).
 // TRAIN and battles (VS screen) take over the habitat with a timing gauge and
@@ -48,6 +51,9 @@ private:
     enum class BattlePhase : uint8_t { kIntro, kGauge, kMyShot, kFoeShot, kResult };
 
     void BuildIconBar(lv_obj_t* page);
+    void BuildSleepButton(lv_obj_t* page);
+    void UpdateSleepButton();
+    lv_image_dsc_t* IconDsc(ui_icons::Icon icon, uint32_t rgb);
     void ShowScreen(tama::Screen screen);
     void RebuildPanel();
     void BuildStatus();
@@ -87,6 +93,7 @@ private:
     const char* Money() const { return yen_glyph_ ? "\xC2\xA5" : "CR "; }
 
     static void OnIconClicked(lv_event_t* e);
+    static void OnSleepClicked(lv_event_t* e);
     static void OnRowClicked(lv_event_t* e);
     static void OnHabitatPressed(lv_event_t* e);
     static void OnListScroll(lv_event_t* e);
@@ -100,6 +107,22 @@ private:
     lv_obj_t* panel_title_ = nullptr;
     lv_obj_t* panel_list_ = nullptr;
     lv_obj_t* icons_[static_cast<int>(tama::Screen::kCount)] = {};
+    lv_obj_t* icon_imgs_[static_cast<int>(tama::Screen::kCount)] = {};
+    lv_obj_t* sleep_btn_ = nullptr;  // habitat light / WAKE button
+    lv_obj_t* sleep_img_ = nullptr;
+    int sleep_mode_ = -1;            // shown: 0 lights on, 1 lights off, 2 asleep (WAKE), 3 hidden
+    // Pixel icons rendered once (PSRAM ARGB8888, 24 x 24), one per (icon, colour).
+    static constexpr int kIconScale = 2;
+    static constexpr int kIconPx = ui_icons::kGrid * kIconScale;
+    static constexpr int kIconSlots = 24;
+    struct IconSlot {
+        uint8_t icon;
+        uint32_t rgb;
+        lv_image_dsc_t dsc;
+    };
+    IconSlot icon_slots_[kIconSlots] = {};
+    int icon_slot_count_ = 0;
+    uint32_t* icon_px_ = nullptr;
     lv_image_dsc_t habitat_dsc_ = {};
 
     // PSRAM buffers

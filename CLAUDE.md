@@ -52,6 +52,16 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
      `lock_voice` (LOCK VOICE WAKE, default off)
    - the `[ TAMA ]` pet is a separate namespace **`tama`**, one versioned blob `pet`
      (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 4)
+   - **microSD mirror** (PR #31, `save_mirror.*` + pure `save_format.*`): `/sdcard/save/
+     settings.txt` (key=value + `crc=`) and `/sdcard/save/tama.sav` ("TMSV" + length +
+     CRC-32 + the `PetState` blob). NVS stays primary. `RestoreAndStart()` runs in
+     `LateInitialize()` right after the SD mount and **before** `AnyaBehaviorManager::Start`
+     (which loads the pet + affection): settings only if `cyberdeck_cfg` didn't exist
+     (`nvs_was_empty()`), the pet only if NVS has none (`TamaGame::SetSdFallback`, then
+     saved to NVS). Writes go through the `save_mirror` task (core 0, prio 1): settings
+     after each NVS flush, the pet after each NVS save but at most once a minute; never
+     the blank engine before `TamaGame::loaded()`; `.tmp` + rename. PWR power-off calls
+     `SaveMirror::FlushNow()` after `TamaGame::FlushNow()`.
    - NVS keys are persistent API: do not rename them without a migration
 4. **Ghost speech triggers:**
    - `ES7210` mic gain is `24 dB` (`AUDIO_INPUT_GAIN_DB`), not the 30 dB default.
@@ -176,6 +186,15 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       PetStateV3` adds the Stage I-VI / battle fields (rule 22). `Load` copies an older blob's
       bytes, then `InitV4()` sets every v4 field: never set v4 defaults before the copy (the
       compiler may put the first v4 fields in the v3 base's tail padding).
+    - **WAKE** (PR #31): `Engine::WakeUp()` always adds 1 to the stage's `disturb` (the
+      evo_rules counter; no cooldown for an explicit WAKE), sets awake; at night lights on +
+      `wake_left = kWokenMinutes` 30 (then it falls asleep again); a cut nap sets `napped`.
+      `wake_left` reuses the old `reserved4` bytes (uint16 + uint16 `reserved5`), so no
+      save version bump. UI: the habitat light button (bulb / moon / amber sun) and
+      `WAKE UP` rows; voice `self.tama.care action=wake`.
+    - **Icon bar** (PR #31): pixel icons from `ui_icons.h` (pure, 12 x 12, host-tested),
+      rendered once per (icon, colour) into PSRAM ARGB8888 (`TamaPage::IconDsc`, 24 x 24).
+      Icon order = `tama::Screen`. No text labels (fallback only without PSRAM).
     - Tap-to-pet: `TamaGame::PetTap()` (18 s happiness cooldown); the page always
       hops + shows a heart, and the chirp callback is set by `CyberdeckDisplay`
       (idle, no music / clip, DND off).
@@ -227,6 +246,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       on the first UI tick after the finger lifts. The same deferral applies while the screen
       is locked.
 17. **Screen-lock power** (`config.h` "Screen lock power", `cyberdeck_power.*`, PR #21):
+    - **Auto-lock runs in every state** (PR #31): only `cyberdeck::StateHoldsScreenAwake()`
+      (`screen_policy.h`, host-tested: connecting / listening / speaking / upgrading) or an
+      SD clip resets the inactivity timer. Starting, Wi-Fi configuring (pairing),
+      activating and errors must not, or the screen never locks before Wi-Fi is set up.
     - **Intentional wakes only:** PWR press, a **double tap**, or the wake word **only with
       LOCK VOICE WAKE on**. Double tap (`DoubleTapDetector` in `lock_gesture.h`, host-tested,
       PR #22): a tap counts **on release**; the second tap's release within
@@ -336,7 +359,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `RegisterTamaTools` / `RegisterTamaShopTools`, `RegisterAudioTools`): each big
       `PropertyList` set needs its own frame under `-Werror=frame-larger-than=1536`.
     - ANYA tab (same PR): the boredom bar is gone; mood is a bordered badge; the subtitle is a
-      482 × 74 `LONG_WRAP` label in a scroll container that auto-scrolls when it overflows.
+      482 px `LONG_WRAP` label in a scroll container that auto-scrolls when it overflows.
+      Since PR #31 the mood badge's height is the font line height + 2 and the subtitle box
+      starts 4 px under it (`chat_y`), ending above TALK: never overlap the header again.
     - **Stream fixes (PR #26, from the PR #24 device test: some stations broke up):**
       - **Wi-Fi PS_NONE while a stream plays:** `CyberdeckPower::Update()` sets
         `net_streaming()` (streaming + state playing, voice-chat holds included) and
@@ -355,7 +380,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
         (`OnlineAudio::ExitToSd()`): stops DJ mode and the stream (`MusicPlayer::ExitStream`,
         `kExitStream` → `CloseTrack` + `Scan`), clears the online queue and bumps `epoch_`,
         so lookups queued or in flight never start a stream afterwards (`Cancelled()` in
-        `Handle` / `PlayItem`). The SD playlist is left stopped. SD CARD is lit while a
+        `Handle` / `PlayItem`). The SD playlist is left stopped. Since PR #31 RADIO and SD
+        CARD are 60 x 44 icon buttons (`ui_icons::kRadio` / `kSdCard`); the active source
+        is filled (`UpdateSourceButtons`: RADIO while streaming or the list is open, else
+        SD). Before PR #31 SD CARD was lit while a
         stream plays.
       - `StartDj()` (`self.audio.start_dj_session`) stops a playing stream first
         (`ExitStream` is queued before the new source, so the player runs them in order).
@@ -518,7 +546,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     no > 2.2 g sample. 15 s cooldown, cleared when it rests flat again. Reaction: wake screen,
     HAPPY 4 s, +1 AFF and a `[PICKED_UP]` greeting / `picked_up` clip (each at most once a
     minute; the greeting only when idle, no music or clip playing, DND off).
-  - **Still open from the §8 Phase 2 list:** the `/sdcard/save/cyberdeck.sav` save file.
+  - **§8 Phase 2 save file:** replaced by the PR #31 microSD mirror (`/sdcard/save/settings.txt`
+    + `tama.sav`); a single `cyberdeck.sav` with RPG state is still for Phase 4.
 - **Phase 3 — Complete in code (PR #16); on-device check pending.**
   - `[ TAMA ]` virtual pet: 2 eggs (Neon Bio / Chrome Core), each Egg → Baby → 3 Teens (care
     mistakes) → 8 Adults (care mistakes + QMI8658 steps), 24 hatched characters.
@@ -590,6 +619,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   branch rules on separate per-stage counters (cm, trainings, overfeeds, disturbances,
   battles), first match wins, `min_battles` overrides the stage requirement, built-in
   branches as the fallback (§0.2 rule 22). On-device check pending.
+- **Device fixes (PR #31), from the PR #30 device test:** microSD mirror of the settings
+  and the pet (restored after a full flash wiped NVS), auto-lock while starting / pairing,
+  TAMA WAKE (+1 disturbance) with a habitat light / WAKE button, pixel-icon TAMA bar,
+  ANYA mood badge no longer over the subtitles, RADIO / SD CARD icon buttons with an
+  active-source highlight. On-device check pending.
 - **Phase 4 — Planned:** `[ RPG ]` plus unified Cyberpunk HUD visual polish across all 5 tabs.
 
 ### 0.4 Known gaps
@@ -623,6 +657,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     has counts but no browsable list yet
   - voice battles use automatic gauge stops (no timing skill); the new egg lines draw with
     the built-in chibi shapes until SD art is added
+- **microSD save mirror:**
+  - restores only into an empty NVS (it never overrides newer NVS data), and the card must be
+    in at boot (no hot-plug); the pet file can be up to a minute older than NVS
+  - Wi-Fi credentials, the music API and step counts aren't mirrored
 - **Screen lock:**
   - shakes and lifts aren't detected while locked (no DIZZY, and the late-night
     Glitch-Phantom lift event needs the screen awake)

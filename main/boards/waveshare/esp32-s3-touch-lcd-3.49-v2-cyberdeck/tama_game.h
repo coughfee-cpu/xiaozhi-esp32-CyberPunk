@@ -32,6 +32,10 @@ public:
     }
 
     void Load();
+    // The microSD mirror's pet (SaveMirror, before Load()): Load() uses it only
+    // when NVS has no valid pet (a full flash wiped NVS), then saves it to NVS.
+    void SetSdFallback(const void* blob, size_t len);
+    bool loaded() const { return loaded_flag_.load(); }
     void Tick(uint32_t daily_steps, int32_t today);
     void FlushNow();
     // Screen locked: the caller ticks once a minute and the periodic NVS save
@@ -64,7 +68,7 @@ public:
     // self.tama.get_status payload (ownership passes to the caller / MCP).
     cJSON* StatusJson() const;
     // self.tama.care: feed_food, feed_snack, clean_poop, clean_room, play,
-    // daycare_on, daycare_off, explore, lights_off, lights_on. Returns the
+    // daycare_on, daycare_off, explore, lights_off, lights_on, wake. Returns the
     // result message.
     tama::Result Care(const std::string& action);
     // Voice control (self.tama.care): the same actions plus pet and mate, with
@@ -107,6 +111,9 @@ private:
     tama::Engine engine_;
     const tama::EvoRules* evo_rules_ = nullptr;  // never freed once published
     bool loaded_ = false;
+    std::atomic<bool> loaded_flag_{false};  // loaded_ for other tasks (SaveMirror)
+    tama::PetState* sd_fallback_ = nullptr;  // PSRAM copy, freed by Load()
+    size_t sd_fallback_len_ = 0;
     bool dirty_ = false;
     bool save_now_ = false;
     int64_t last_save_us_ = 0;

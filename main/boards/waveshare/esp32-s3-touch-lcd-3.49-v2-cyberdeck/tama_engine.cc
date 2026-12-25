@@ -53,7 +53,8 @@ void Engine::InitV4(PetState& s) {
     s.battles_total = s.wins_total = s.xp = 0;
     memset(s.guide_seen, 0, sizeof(s.guide_seen));
     memset(s.guide_beaten, 0, sizeof(s.guide_beaten));
-    s.reserved4 = 0;
+    s.wake_left = 0;
+    s.reserved5 = 0;
 }
 
 namespace {
@@ -283,6 +284,16 @@ void Engine::UpdateSleep(int minute_of_day) {
     SleepWindow w;
     bool night = SleepWindowFor(s_.egg, s_.local, w) && InWindow(w, minute_of_day);
     const Sleep was = sleep();
+    if (s_.wake_left > 0) {
+        if (night && was == Sleep::kAwake) {
+            s_.wake_left--;  // woken by WAKE: stays up a while, then dozes off
+            if (s_.awake_min < UINT16_MAX) {
+                s_.awake_min++;
+            }
+            return;
+        }
+        s_.wake_left = 0;  // morning came first
+    }
     if (night) {
         if (was != Sleep::kNight) {
             s_.sleep = static_cast<uint8_t>(Sleep::kNight);
@@ -726,6 +737,7 @@ Result Engine::ChooseEgg(int egg) {
     s_.explore_cd = s_.play_cd = 0;
     s_.lights_off = s_.sleep = s_.napped = s_.lights_cm_night = 0;
     s_.awake_min = s_.nap_left = s_.lights_late_min = 0;
+    s_.wake_left = 0;
     // A new pet starts a fresh battle record; trophies and the Field Guide stay.
     s_.trainings = s_.trainings_total = 0;
     s_.effort = s_.overfeeds = s_.disturb = s_.disturb_cd = s_.train_cd = 0;
@@ -1056,6 +1068,31 @@ Result Engine::SetLights(bool off) {
         return Ok(false, "Lights on... %s squints. Zzz", species().name);
     }
     return Ok(false, "Lights on");
+}
+
+Result Engine::WakeUp() {
+    Result r;
+    if (!NeedsPet(r)) {
+        return r;
+    }
+    if (!asleep()) {
+        return Fail("%s is already awake", species().name);
+    }
+    const bool nap = sleep() == Sleep::kNap;
+    s_.disturb = Add(s_.disturb, 1, 255);  // an explicit WAKE always counts
+    s_.disturb_cd = kDisturbCooldownMinutes;
+    s_.sleep = static_cast<uint8_t>(Sleep::kAwake);
+    s_.awake_min = 0;
+    s_.lights_late_min = 0;
+    if (nap) {
+        s_.nap_left = 0;
+        s_.napped = 1;  // cut short, but the baby may still evolve
+        s_.wake_left = 0;
+        return Ok(true, "%s woke up from its nap, grumpy", species().name);
+    }
+    s_.lights_off = 0;
+    s_.wake_left = kWokenMinutes;
+    return Ok(true, "%s is awake... for now (%d min)", species().name, kWokenMinutes);
 }
 
 // ============================================================== training & battles

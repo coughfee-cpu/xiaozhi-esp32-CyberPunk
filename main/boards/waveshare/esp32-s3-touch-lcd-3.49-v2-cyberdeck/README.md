@@ -62,7 +62,9 @@ ES7210 reference channel. The Cyberdeck differences are:
   a Work/DND desk pose, an armored Henshin pose and lip-sync while XiaoZhi speaks.
   The HUD shows live affection (AFF, with its bar) and mood (an outlined badge),
   subtitles, a wide TALK button and a battery chip (tap it to see the exact voltage).
-  Subtitles wrap in a 482 × 74 box that fills the space down to TALK (3–4 lines);
+  Subtitles wrap in a 482 px wide box that starts under the AFF / mood header row
+  (its height follows the font, so the mood badge never covers a line) and fills
+  the space down to TALK (3 lines);
   a longer reply shows its first lines, then glides to the end by itself (and can be
   dragged). Henshin is on a long press of the
   portrait or BOOT.
@@ -105,6 +107,14 @@ ES7210 reference channel. The Cyberdeck differences are:
 - `[ SET ]`: brightness (10–100 %), volume (0–100 %), screen timeout
   (15 s / 30 s / 60 s / never), Wi-Fi, BLE, Work/DND and LOCK VOICE WAKE toggles. These
   are saved in the NVS namespace `cyberdeck_cfg`.
+- **microSD save mirror:** with a card inserted, the settings (brightness,
+  volume, screen timeout, DND, LOCK VOICE WAKE, MP3 repeat / VIZ, ANYA affection)
+  and the TAMA pet are also kept in `/sdcard/save/settings.txt` and
+  `/sdcard/save/tama.sav`. Flashing `merged-binary.bin` at `0x0` erases NVS;
+  on the next boot the settings come back from the card (only when NVS is
+  empty) and so does the pet (only when NVS has none), with the offline time
+  replayed. NVS stays the main store; without a card nothing changes. The pet
+  file is refreshed at most once a minute after a save, and on a PWR power-off.
 - `[ TAMA ]`: Cyberpunk virtual pet (see below). The TAMA tab label blinks red
   when the pet needs care.
 - `[ RPG ]`: placeholder for Phase 4.
@@ -286,12 +296,24 @@ ES7210 reference channel. The Cyberdeck differences are:
 
   At bedtime the pet stops roaming, climbs into bed with Zzz floating up, and
   the `!` alert blinks until you tap **LIGHTS OFF** (WC, CARE or the `!`
-  screen). Lights off dims the room to a night palette and pauses hunger,
+  screen, or the light button in the habitat's top-right corner). Lights off dims the room to a night palette and pauses hunger,
   happiness, poop and neglect until morning, when it wakes and the lights come
   back on. Leaving the lights on keeps the needs dropping and, after 30 min,
   costs 1 care mistake (once a night). A sleeping pet can't eat, play, explore
   or mate (cleaning still works), and taps only get a "Shh...". Evolutions due
   at night happen when it wakes up.
+- **WAKE:** while the pet sleeps the habitat's light button turns into an
+  amber sun (and STAT, WC and CARE show **WAKE UP**). Waking it counts one sleep
+  disturbance (the `disturb` column of `evo_rules.txt`, and the built-in care
+  score). At night the lights come on and it stays up 30 min, then falls asleep
+  again; a Stage I nap that is cut short still counts as its nap. Voice:
+  `self.tama.care` with `action` `wake`.
+- **Light button** (habitat, top right, 34 × 30 with a 48 × 44 touch area):
+  bulb = lights on (tap: off), moon = lights off (tap: on), amber sun = asleep
+  (tap: WAKE). Hidden for an egg and during battles.
+- **Icon bar:** the 9 screens are pixel icons (bar chart STAT, fork + knife
+  FEED, drop WC, warning `!`, map pin EXPL, gift ITEM, heart LOVE, house CARE,
+  crossed blades VS). The open screen is a filled cyan tile.
 - **Screens:**
   - **STAT:** species and stage, GEN, age, hunger / happiness segments, poop,
     care mistakes, credits, stage steps, favourite meal + snack, PLAY (+1
@@ -460,10 +482,12 @@ ES7210 reference channel. The Cyberdeck differences are:
 - **Layout:** 96 × 96 cover, title, artist, album,
   seek bar (`mm:ss / mm:ss`, drag to seek), **PREV / PLAY / NEXT**,
   **RPT** (`OFF` → `ALL` → `ONE`, saved in NVS), the visualizer mode button
-  (`DRIVE` / `MATRIX` / `CITY`; also tap the visualizer), **RADIO** (the station
-  list) and **SD CARD** (leaves radio / podcasts / online music: stops the
-  stream and DJ mode, clears the online queue and reloads the microSD playlist,
-  stopped; it is lit while a stream plays). **RESCAN** is on the "NO SD" panel.
+  (`DRIVE` / `MATRIX` / `CITY`; also tap the visualizer), and two source icon
+  buttons: **RADIO** (radio icon: the station list) and **SD CARD** (card icon:
+  leaves radio / podcasts / online music: stops the stream and DJ mode, clears the
+  online queue and reloads the microSD playlist, stopped). The active source is a
+  filled tile: RADIO while a stream plays or the station list is open, SD CARD
+  otherwise. **RESCAN** is on the "NO SD" panel.
   Radio DJ Host Mode has no button: ask Anya.
 - **Metadata:**
   - ID3v2.2–2.4 (`TIT2`, `TPE1`, `TALB`, `APIC`) and ID3v1 are read.

@@ -46,6 +46,7 @@
 #include "mp3_page.h"
 #include "music_player.h"
 #include "sd_voice.h"
+#include "save_mirror.h"
 #include "tama_cache.h"
 #include "tama_game.h"
 #include "wifi_board.h"
@@ -368,6 +369,7 @@ private:
         deck_backlight()->SetLevel(0);
         CyberdeckSettings::GetInstance().FlushNow();  // pending debounced writes
         TamaGame::GetInstance().FlushNow();           // pet + last simulated RTC minute
+        SaveMirror::GetInstance().FlushNow();         // the same, onto /sdcard/save/
         g_pwr_off_magic = kPwrOffMagic;  // survives a brown-out reset, not a power loss
         // Holding PWR keeps the board powered through the button, so it only
         // switches off once the button is let go. Keep EXIO6 low the whole
@@ -840,14 +842,15 @@ private:
             "hearts; `item` = the partner's name, else the first eligible one; then a new egg "
             "must be chosen with self.tama.select_egg), lights_off / lights_on (at bedtime turn "
             "the lights off, or it costs a care mistake after 30 min; a sleeping pet can't eat or "
-            "play). Returns what happened.",
+            "play), wake (wakes a sleeping pet; counts as a sleep disturbance, and at night it "
+            "falls asleep again after 30 min). Returns what happened.",
             PropertyList({Property("action", kPropertyTypeString), Property("item", kPropertyTypeString, "")}),
             [](const PropertyList& properties) -> ReturnValue {
                 std::string action = Lower(properties["action"].value<std::string>());
                 const std::string item = properties["item"].value<std::string>();
                 static const char* const kActions[] = {
                     "feed_food", "feed_snack", "feed", "pet",     "clean_poop", "clean_room", "play",
-                    "daycare_on", "daycare_off", "explore", "mate", "lights_off", "lights_on"};
+                    "daycare_on", "daycare_off", "explore", "mate", "lights_off", "lights_on", "wake"};
                 bool known = false;
                 for (const char* a : kActions) {
                     known = known || action == a;
@@ -855,7 +858,7 @@ private:
                 if (!known) {
                     return std::string(
                         "error: action must be feed_food, feed_snack, pet, clean_poop, clean_room, play, "
-                        "daycare_on, daycare_off, explore, mate, lights_off or lights_on");
+                        "daycare_on, daycare_off, explore, mate, lights_off, lights_on or wake");
                 }
                 tama::Result r = TamaGame::GetInstance().Care(action, item);
                 return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
@@ -1129,7 +1132,18 @@ private:
         // speaker leak into the ES7210 then triggered barge-in mid-sentence.
         // Feed the voice pipeline silence while the speaker plays + the tail.
         Application::GetInstance().GetAudioService().SetMuteInputDuringPlayback(true);
-        SdVoice::GetInstance().Mount();
+        const bool sd = SdVoice::GetInstance().Mount();
+        // NVS mirror on the card: after a full flash (NVS erased) the settings
+        // and the pet come back from /sdcard/save/. Before the behavior task
+        // starts, which loads the pet and the affection from NVS.
+        SaveMirror::GetInstance().RestoreAndStart(sd, [this](int volume) {
+            if (display_ != nullptr) {
+                display_->ReapplySettings();
+            }
+            if (volume >= 0) {
+                GetAudioCodec()->SetOutputVolume(volume);
+            }
+        });
         TamaCache::GetInstance().StartPreload();  // SD art -> PSRAM, off the LVGL task
         MusicPlayer::GetInstance().Start();  // scans the card; shows "NO SD" without one
         // Online radio / podcasts / music API / DJ (lookups on core 0).

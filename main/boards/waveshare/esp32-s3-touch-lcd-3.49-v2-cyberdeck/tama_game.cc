@@ -5,11 +5,13 @@
 #include <ctime>
 
 #include <cJSON.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <nvs.h>
 
+#include "save_mirror.h"
 #include "tama_battle.h"
 #include "tama_voice.h"
 
@@ -87,8 +89,11 @@ void TamaGame::Load() {
         return;
     }
     loaded_ = true;
+    bool from_nvs = false;
+    bool restored = false;
     nvs_handle_t h;
     if (nvs_open(kNamespace, NVS_READONLY, &h) == ESP_OK) {
+        from_nvs = true;
         tama::PetState blob;
         size_t size = sizeof(blob);
         if (nvs_get_blob(h, kKeyPet, &blob, &size) == ESP_OK && engine_.Load(&blob, size)) {
@@ -96,9 +101,24 @@ void TamaGame::Load() {
                      engine_.state().choosing_egg ? "(egg choice)" : engine_.species().name,
                      static_cast<unsigned long>(engine_.state().credits));
         } else {
-            ESP_LOGI(TAG, "No pet saved yet: egg choice");
+            from_nvs = false;
         }
         nvs_close(h);
+    }
+    if (!from_nvs && sd_fallback_ != nullptr && engine_.Load(sd_fallback_, sd_fallback_len_)) {
+        ESP_LOGI(TAG, "NVS had no pet: restored GEN %u %s from the microSD mirror",
+                 static_cast<unsigned>(engine_.state().gen),
+                 engine_.state().choosing_egg ? "(egg choice)" : engine_.species().name);
+        save_now_ = true;
+        dirty_ = true;
+        restored = true;
+    } else if (!from_nvs) {
+        ESP_LOGI(TAG, "No pet saved yet: egg choice");
+    }
+    if (sd_fallback_ != nullptr) {
+        heap_caps_free(sd_fallback_);
+        sd_fallback_ = nullptr;
+        sd_fallback_len_ = 0;
     }
     // Offline aging: replay the minutes the deck was off (or, if the clock is
     // still unknown, on the first Tick() after it's set).
@@ -106,8 +126,28 @@ void TamaGame::Load() {
         CatchUpLocked(now);
     }
     last_uptime_tick_us_ = esp_timer_get_time();
+    if (restored) {
+        SaveLocked();  // back into NVS at once
+    }
+    loaded_flag_.store(true);
+    SaveMirror::GetInstance().RequestTama();  // first / refreshed microSD backup
     // Any esp_restart() (OTA, settings reboot) saves first. Never block there.
     esp_register_shutdown_handler([]() { TamaGame::GetInstance().FlushNow(); });
+}
+
+void TamaGame::SetSdFallback(const void* blob, size_t len) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (loaded_ || blob == nullptr || len == 0 || len > sizeof(tama::PetState)) {
+        return;
+    }
+    if (sd_fallback_ == nullptr) {
+        sd_fallback_ = static_cast<tama::PetState*>(heap_caps_malloc(sizeof(tama::PetState), MALLOC_CAP_SPIRAM));
+    }
+    if (sd_fallback_ == nullptr) {
+        return;
+    }
+    memcpy(sd_fallback_, blob, len);
+    sd_fallback_len_ = len;
 }
 
 void TamaGame::CatchUpLocked(time_t now) {
@@ -304,6 +344,7 @@ void TamaGame::SaveLocked() {
     dirty_ = false;
     save_now_ = false;
     last_save_us_ = esp_timer_get_time();
+    SaveMirror::GetInstance().RequestTama();  // /sdcard/save/tama.sav, at most once a minute
 }
 
 tama::Result TamaGame::Care(const std::string& action) {
@@ -368,6 +409,9 @@ tama::Result TamaGame::Care(const std::string& action) {
     if (action == "lights_off" || action == "lights_on") {
         bool off = action == "lights_off";
         return Do([off](Engine& e) { return e.SetLights(off); });
+    }
+    if (action == "wake") {
+        return Do([](Engine& e) { return e.WakeUp(); });
     }
     if (action == "pet") {
         return PetTap();

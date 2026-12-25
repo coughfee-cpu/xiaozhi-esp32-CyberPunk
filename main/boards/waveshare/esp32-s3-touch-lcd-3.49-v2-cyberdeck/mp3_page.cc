@@ -12,6 +12,7 @@
 #include "music_player.h"
 #include "online_audio.h"
 #include "stream_util.h"
+#include "ui_icons.h"
 
 namespace {
 
@@ -183,10 +184,25 @@ void Mp3Page::Build(lv_obj_t* page) {
         lv_obj_remove_flag(viz_img_, LV_OBJ_FLAG_CLICKABLE);
     }
     viz_btn_ = Button(page, "DRIVE", 434, 106, 76, 44, kMagenta, kBtnViz, OnButton, this);
-    radio_btn_ = Button(page, "RADIO", 514, 106, 58, 44, kCyan, kBtnRadio, OnButton, this);
-    // SD CARD leaves online mode (radio / podcast / music API) for the microSD
-    // playlist. DJ mode is voice-only (self.audio.start_dj_session).
-    sd_btn_ = Button(page, "SD CARD", 576, 106, 62, 44, kGreen, kBtnSd, OnButton, this);
+    // Source toggles as padded icon buttons (24 px pixel icons in 60 x 44):
+    // RADIO opens the station list; SD CARD leaves online mode (radio / podcast
+    // / music API) for the microSD playlist. The active source is a filled
+    // tile. DJ mode is voice-only (self.audio.start_dj_session).
+    BuildSourceIcons();
+    radio_btn_ = Button(page, src_icon_px_ != nullptr ? "" : "RADIO", 514, 106, 60, 44, kCyan, kBtnRadio,
+                        OnButton, this);
+    sd_btn_ = Button(page, src_icon_px_ != nullptr ? "" : "SD", 578, 106, 60, 44, kGreen, kBtnSd, OnButton,
+                     this);
+    if (src_icon_px_ != nullptr) {
+        radio_img_ = lv_image_create(radio_btn_);
+        lv_image_set_src(radio_img_, &src_icon_dsc_[0]);
+        lv_obj_remove_flag(radio_img_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_center(radio_img_);
+        sd_img_ = lv_image_create(sd_btn_);
+        lv_image_set_src(sd_img_, &src_icon_dsc_[2]);
+        lv_obj_remove_flag(sd_img_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_center(sd_img_);
+    }
 
     // "No SD / no music" overlay over the info + transport area.
     empty_panel_ = lv_obj_create(page);
@@ -283,6 +299,7 @@ void Mp3Page::ShowRadio(bool show) {
     } else {
         lv_obj_add_flag(radio_panel_, LV_OBJ_FLAG_HIDDEN);
     }
+    UpdateSourceButtons(MusicPlayer::GetInstance().streaming());
 }
 
 // ============================================================== refresh
@@ -447,11 +464,7 @@ void Mp3Page::RefreshButtons() {
             lv_obj_remove_flag(seek_slider_, LV_OBJ_FLAG_HIDDEN);
         }
     }
-    // SD CARD lights up while an online stream plays (the way back).
-    if (const int sd = streaming ? 1 : 0; sd != shown_sd_ && sd_btn_ != nullptr) {
-        shown_sd_ = sd;
-        lv_obj_set_style_bg_color(sd_btn_, lv_color_hex(streaming ? 0x0A3A12 : kPanel), 0);
-    }
+    UpdateSourceButtons(streaming);
     if (repeat != shown_repeat_) {
         shown_repeat_ = repeat;
         SetButtonText(repeat_btn_, kRepeatNames[std::clamp(repeat, 0, 2)]);
@@ -461,6 +474,54 @@ void Mp3Page::RefreshButtons() {
     lv_obj_t* label = viz_btn_ != nullptr ? lv_obj_get_child(viz_btn_, 0) : nullptr;
     if (label != nullptr && strcmp(lv_label_get_text(label), viz) != 0) {
         lv_label_set_text(label, viz);
+    }
+}
+
+void Mp3Page::BuildSourceIcons() {
+    constexpr int kScale = 2;
+    constexpr int kSide = ui_icons::kGrid * kScale;
+    constexpr size_t kPx = static_cast<size_t>(kSide) * kSide;
+    src_icon_px_ = static_cast<uint32_t*>(heap_caps_calloc(kPx * 4, 4, MALLOC_CAP_SPIRAM));
+    if (src_icon_px_ == nullptr) {
+        return;  // text buttons instead
+    }
+    const ui_icons::Icon icons[4] = {ui_icons::kRadio, ui_icons::kRadio, ui_icons::kSdCard, ui_icons::kSdCard};
+    const uint32_t inks[4] = {kCyan, kBg, kGreen, kBg};
+    for (int i = 0; i < 4; i++) {
+        uint32_t* px = src_icon_px_ + kPx * i;
+        ui_icons::RenderIcon(icons[i], px, kScale, inks[i]);
+        lv_image_dsc_t& d = src_icon_dsc_[i];
+        d.header.magic = LV_IMAGE_HEADER_MAGIC;
+        d.header.cf = LV_COLOR_FORMAT_ARGB8888;
+        d.header.w = kSide;
+        d.header.h = kSide;
+        d.header.stride = kSide * 4;
+        d.data_size = kPx * 4;
+        d.data = reinterpret_cast<const uint8_t*>(px);
+    }
+}
+
+// The active source is a filled tile with a dark icon: RADIO while a stream
+// plays or the station list is open, else SD CARD.
+void Mp3Page::UpdateSourceButtons(bool streaming) {
+    if (radio_btn_ == nullptr || sd_btn_ == nullptr) {
+        return;
+    }
+    const bool radio_open = radio_panel_ != nullptr && !lv_obj_has_flag(radio_panel_, LV_OBJ_FLAG_HIDDEN);
+    const int src = streaming || radio_open ? 1 : 0;
+    if (src == shown_src_) {
+        return;
+    }
+    shown_src_ = src;
+    lv_obj_set_style_bg_color(radio_btn_, lv_color_hex(src == 1 ? kCyan : kPanel), 0);
+    lv_obj_set_style_bg_color(sd_btn_, lv_color_hex(src == 0 ? kGreen : kPanel), 0);
+    lv_obj_set_style_text_color(radio_btn_, lv_color_hex(src == 1 ? kBg : kCyan), 0);
+    lv_obj_set_style_text_color(sd_btn_, lv_color_hex(src == 0 ? kBg : kGreen), 0);
+    if (radio_img_ != nullptr) {
+        lv_image_set_src(radio_img_, &src_icon_dsc_[src == 1 ? 1 : 0]);
+    }
+    if (sd_img_ != nullptr) {
+        lv_image_set_src(sd_img_, &src_icon_dsc_[src == 0 ? 3 : 2]);
     }
 }
 

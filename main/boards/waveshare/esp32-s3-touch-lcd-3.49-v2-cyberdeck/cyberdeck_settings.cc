@@ -4,7 +4,9 @@
 
 #include <esp_log.h>
 #include <esp_system.h>
+#include <nvs.h>
 
+#include "save_mirror.h"
 #include "settings.h"
 
 #define TAG "CyberdeckSettings"
@@ -36,7 +38,19 @@ int32_t NormalizeTimeout(int32_t seconds) {
 
 void CyberdeckSettings::Load() {
     std::lock_guard<std::mutex> lock(mutex_);
+    {
+        nvs_handle_t h;
+        const esp_err_t err = nvs_open(kNamespace, NVS_READONLY, &h);
+        nvs_was_empty_ = err == ESP_ERR_NVS_NOT_FOUND;
+        if (err == ESP_OK) {
+            nvs_close(h);
+        }
+        if (nvs_was_empty_) {
+            ESP_LOGI(TAG, "NVS %s is empty (first boot or a full flash)", kNamespace);
+        }
+    }
     Settings settings(kNamespace, false);
+    affection_ = std::clamp<int32_t>(settings.GetInt(kKeyAffection, 50), 0, 100);
     cfg_.screen_timeout_s = NormalizeTimeout(settings.GetInt(kKeyTimeout, 30));
     cfg_.brightness = std::clamp<int32_t>(settings.GetInt(kKeyBrightness, 75), 10, 100);
     cfg_.volume = std::clamp<int32_t>(settings.GetInt(kKeyVolume, 70), 0, 100);
@@ -125,6 +139,51 @@ void CyberdeckSettings::SetAffection(int32_t value) {
     MarkDirtyLocked(kDirtyAffection);
 }
 
+int32_t CyberdeckSettings::affection() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return affection_;
+}
+
+void CyberdeckSettings::ApplyMirror(int brightness, int volume, int timeout_s, int dnd, int lock_voice,
+                                    int mp3_repeat, int mp3_viz, int affection) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (brightness >= 0) {
+            cfg_.brightness = std::clamp<int32_t>(brightness, 10, 100);
+            dirty_ |= kDirtyBrightness;
+        }
+        if (volume >= 0) {
+            cfg_.volume = std::clamp<int32_t>(volume, 0, 100);
+            dirty_ |= kDirtyVolume;
+        }
+        if (timeout_s >= 0) {
+            cfg_.screen_timeout_s = NormalizeTimeout(timeout_s);
+            dirty_ |= kDirtyTimeout;
+        }
+        if (dnd >= 0) {
+            cfg_.dnd = dnd != 0;
+            dirty_ |= kDirtyDnd;
+        }
+        if (lock_voice >= 0) {
+            cfg_.lock_voice_wake = lock_voice != 0;
+            dirty_ |= kDirtyLockVoice;
+        }
+        if (mp3_repeat >= 0) {
+            cfg_.mp3_repeat = std::clamp<int32_t>(mp3_repeat, 0, 2);
+            dirty_ |= kDirtyMp3Repeat;
+        }
+        if (mp3_viz >= 0) {
+            cfg_.mp3_viz = std::clamp<int32_t>(mp3_viz, 0, 2);
+            dirty_ |= kDirtyMp3Viz;
+        }
+        if (affection >= 0) {
+            affection_ = std::clamp<int32_t>(affection, 0, 100);
+            dirty_ |= kDirtyAffection;
+        }
+    }
+    FlushNow();  // before AnyaBehaviorManager reads "affection" from NVS
+}
+
 void CyberdeckSettings::MarkDirtyLocked(uint32_t bits) {
     dirty_ |= bits;
     if (save_timer_ == nullptr) {
@@ -175,4 +234,5 @@ void CyberdeckSettings::FlushNow() {
         settings.SetString(kKeyMusicSource, cfg_.music_source);
     }
     dirty_ = 0;
+    SaveMirror::GetInstance().RequestSettings();  // /sdcard/save/settings.txt (writer task)
 }

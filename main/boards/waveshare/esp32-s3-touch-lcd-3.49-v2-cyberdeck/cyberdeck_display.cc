@@ -1,4 +1,5 @@
 #include "cyberdeck_display.h"
+#include "screen_policy.h"
 
 #include <algorithm>
 #include <atomic>
@@ -710,6 +711,13 @@ void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
     lv_obj_set_style_pad_hor(mood_label_, 4, 0);
     lv_obj_set_style_bg_color(mood_label_, lv_color_hex(kColorBg), 0);
     lv_obj_set_style_bg_opa(mood_label_, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_ver(mood_label_, 0, 0);
+    // Header row height from the real font: the badge (text + 1 px border top
+    // and bottom) must end above the subtitle box, or long replies run under it.
+    const lv_font_t* hud_font = lv_obj_get_style_text_font(mood_label_, LV_PART_MAIN);
+    const int line_h = hud_font != nullptr ? lv_font_get_line_height(hud_font) : 16;
+    const int badge_h = line_h + 2;
+    lv_obj_set_height(mood_label_, badge_h);
     lv_obj_set_pos(mood_label_, 176, 1);
 
     anya_status_label_ = MakeLabel(hud, "", kColorCyan);
@@ -718,13 +726,15 @@ void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
     lv_obj_set_style_text_align(anya_status_label_, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_pos(anya_status_label_, 304, 2);
 
-    // Streaming subtitles: a wrapped label in a 482 x 74 box that fills the
+    // Streaming subtitles: a wrapped label in a 482 x ~70 box that fills the
     // space down to TALK / battery (3-4 lines). Text that doesn't fit scrolls
     // up by itself (AutoScrollSubtitle) and can be dragged.
     chat_scroll_ = lv_obj_create(hud);
     lv_obj_remove_style_all(chat_scroll_);
-    lv_obj_set_pos(chat_scroll_, 6, 24);
-    lv_obj_set_size(chat_scroll_, 482, 74);
+    // Starts 4 px under the header badge, ends 3 px above TALK (y 98).
+    const int chat_y = std::max(24, 1 + badge_h + 4);
+    lv_obj_set_pos(chat_scroll_, 6, chat_y);
+    lv_obj_set_size(chat_scroll_, 482, 95 - chat_y);
     lv_obj_set_scroll_dir(chat_scroll_, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(chat_scroll_, LV_SCROLLBAR_MODE_OFF);
     lv_obj_remove_flag(chat_scroll_, LV_OBJ_FLAG_SCROLL_ELASTIC);
@@ -1622,6 +1632,23 @@ void CyberdeckDisplay::OnSleepCheck() {
     }
     auto& app = Application::GetInstance();
 
+    // Settings restored from the microSD mirror (SaveMirror) after an NVS wipe:
+    // apply the brightness (unless locked: the wake fade uses the new level)
+    // and refresh the SET tab widgets.
+    if (reapply_settings_.exchange(false)) {
+        const int level = static_cast<int>(CyberdeckSettings::GetInstance().Get().brightness);
+        if (g_boot_level.load() >= 0) {
+            g_boot_level.store(level);  // still waiting for the first frame
+        } else if (g_wake_level.load() >= 0) {
+            g_wake_level.store(level);
+        } else if (!asleep_ && backlight_ != nullptr) {
+            backlight_->SetLevel(static_cast<uint8_t>(level));
+        }
+        if (setup_ui_called_) {
+            RefreshSettingsWidgets();
+        }
+    }
+
     // The built-in MCP tool self.screen.set_brightness drives the backlight
     // directly; adopt its level as the saved user brightness (clamped to the
     // 10-100 % slider range, so the 40 % duty floor still applies).
@@ -1661,9 +1688,11 @@ void CyberdeckDisplay::OnSleepCheck() {
         }
         lv_display_trigger_activity(display_);
     }
-    // Keep the screen awake while XiaoZhi or an offline clip is active
-    // (doesn't wake a locked screen: only the inactivity timer is reset).
-    if (state != kDeviceStateIdle || SdVoice::GetInstance().IsPlaying()) {
+    // Keep the screen awake while a voice session, an OTA or an offline clip
+    // is active (doesn't wake a locked screen: only the inactivity timer is
+    // reset). Starting / Wi-Fi pairing / activating never hold it: the
+    // auto-lock runs before Wi-Fi is set up too.
+    if (cyberdeck::StateHoldsScreenAwake(state) || SdVoice::GetInstance().IsPlaying()) {
         if (!asleep_) {
             lv_display_trigger_activity(display_);
         }
