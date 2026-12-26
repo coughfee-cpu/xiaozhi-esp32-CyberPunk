@@ -120,9 +120,10 @@
 #define LVGL_SCROLL_THROW       11   // % slow-down per step after a flick (lower = longer coast)
 #define LVGL_TASK_PRIORITY      3    // above anya_behavior (2) / battery (1), below audio_output (4)
 #define LVGL_TASK_CORE          1    // audio_input + AFE live on core 0
-#define LVGL_FLUSH_TASK_PRIORITY 4   // wakes on DMA completion; below audio_input (8)
+// PR #49: 6, above the AFE / MultiNet task (5), which now runs on core 0 too
+// (frame_policy.h kTaskPlan); below audio_input (8). Mostly blocked on DMA.
+#define LVGL_FLUSH_TASK_PRIORITY 6
 // Core 0: LVGL renders frame N+1 on core 1 while frame N is rotated + sent here.
-// It is mostly blocked on DMA; above the unpinned AFE task (3), which can move to core 1.
 #define LVGL_FLUSH_TASK_CORE    0
 #define LVGL_FLUSH_TASK_STACK   3072
 

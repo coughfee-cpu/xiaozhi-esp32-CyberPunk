@@ -1,6 +1,7 @@
 #ifndef CYBERDECK_TAMA_PAGE_H
 #define CYBERDECK_TAMA_PAGE_H
 
+#include "frame_policy.h"
 #include <cstdint>
 #include <functional>
 
@@ -36,6 +37,8 @@ public:
     static constexpr uint32_t kBattleTickMs = 40;  // 25 FPS while the gauge sweeps
     // The owner re-times the page timer to this after every Tick().
     uint32_t period_ms() const { return fight_shown() ? kBattleTickMs : kTickMs; }
+    // PR #49: a fight is on the VS screen (wake word GAME park).
+    bool fight_on_screen() const { return fight_shown(); }
     // PR #48: habitat frames not invalidated because they matched the last one.
     uint32_t habitat_skipped() const { return habitat_gate_.skipped(); }
 
@@ -322,6 +325,8 @@ private:
 
     // Battle / training view (PR #36: tama_vs_flow.h drives the phases)
     tama::vs::Flow flow_;
+    // PR #49: fight steps from elapsed ms (fixed 40 ms steps, <= 250 ms catch-up).
+    framepolicy::FixedStepClock battle_clock_{kBattleTickMs, 250};
     tama::vs::EncounterBeat encounter_;  // angry once per opponent (PR #40)
     uint32_t run_serial_ = 0;            // bumped by a fresh fight / run, not CONTINUE
     VsView vs_view_ = VsView::kMenu;

@@ -1,4 +1,5 @@
 #include "audio_service.h"
+#include "audio_task_cores.h"
 #include <esp_log.h>
 #include <algorithm>
 #include <cstring>
@@ -134,14 +135,14 @@ void AudioService::Start() {
         },
         "audio_input", 2048 * 3, this, 8, &audio_input_task_handle_, 0);
 
-    /* Start the audio output task */
-    xTaskCreate(
+    /* Start the audio output task (core: audio_task_cores.h) */
+    xTaskCreatePinnedToCore(
         [](void* arg) {
             AudioService* audio_service = (AudioService*)arg;
             audio_service->AudioOutputTask();
             vTaskDelete(NULL);
         },
-        "audio_output", 2048 * 2, this, 4, &audio_output_task_handle_);
+        "audio_output", 2048 * 2, this, 4, &audio_output_task_handle_, AUDIO_HEAVY_TASK_CORE);
 #else
     /* Start the audio input task */
     xTaskCreate(
@@ -163,13 +164,13 @@ void AudioService::Start() {
 #endif
 
     /* Start the opus codec task */
-    xTaskCreate(
+    xTaskCreatePinnedToCore(
         [](void* arg) {
             AudioService* audio_service = (AudioService*)arg;
             audio_service->OpusCodecTask();
             vTaskDelete(NULL);
         },
-        "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_);
+        "opus_codec", 2048 * 12, this, 2, &opus_codec_task_handle_, AUDIO_HEAVY_TASK_CORE);
 }
 
 void AudioService::Stop() {

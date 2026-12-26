@@ -26,6 +26,9 @@ struct CyberdeckConfig {
     // Wake word while the screen is locked. OFF (default): the ES7210 and the
     // wake-word engine stop while locked so the chip can light-sleep.
     bool lock_voice_wake = false;
+    // PR #49: wake word during a real-time TAMA fight / RPG combat. OFF
+    // (default): parked there (frame_policy.h kParkGame), never mid-session.
+    bool game_voice_wake = false;
     // Online music search (self.audio.play_music): a user-hosted API.
     // Empty URL = not configured. Type: auto / netease / meting / gd / xiaozhi
     // (stream_util::MusicApi). Source: netease / tencent / kugou / kuwo / baidu.
@@ -56,6 +59,7 @@ public:
     void SetMp3Repeat(int32_t mode);
     void SetMp3Viz(int32_t mode);
     void SetLockVoiceWake(bool enabled);
+    void SetGameVoiceWake(bool enabled);
     void SetMusicApi(const std::string& url, const std::string& type, const std::string& source);
     // ANYA affection (0..100). The value lives in AnyaBehaviorManager; this only
     // persists it (key "affection") through the same debounced writer.
@@ -87,6 +91,7 @@ private:
         kDirtyAffection = 1u << 8,
         kDirtyLockVoice = 1u << 9,
         kDirtyMusicApi = 1u << 10,
+        kDirtyGameVoice = 1u << 11,
     };
 
     CyberdeckSettings() = default;

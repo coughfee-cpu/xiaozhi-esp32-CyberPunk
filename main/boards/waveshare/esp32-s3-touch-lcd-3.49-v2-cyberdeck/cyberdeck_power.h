@@ -83,8 +83,20 @@ public:
     // check, and when music starts or stops.
     void Update();
 
-    // Wake word deliberately stopped for the screen lock.
+    // Wake word deliberately stopped (PR #49: for the lock, offline, or a
+    // real-time game screen; frame_policy.h ParkReasons).
     bool mic_parked() const { return mic_parked_.load(); }
+    uint8_t park_reasons() const { return park_reasons_.load(); }
+    // The TAMA fight / RPG combat is on screen (LVGL task, from the page ticks).
+    // A change re-evaluates the wake word at once.
+    void SetGameRealtime(bool on);
+    bool game_realtime() const { return game_realtime_.load(); }
+    // Station has an IP (Wi-Fi board). Any task.
+    static bool NetworkUp();
+    // Awake UI diag (main task only): busy share of both cores and the top
+    // `n` tasks by CPU since the previous call, e.g.
+    // "cpu0 41.2% cpu1 63.0% | taskLVGL c1 p3 55.1%, audio_afe c0 p5 30.4%, ...".
+    void AwakeTaskLine(char* out, size_t len, int n = 3);
     // Screen locked with LOCK VOICE WAKE on: Wi-Fi stays at MIN_MODEM.
     bool locked_listening() const { return locked_listening_.load(); }
     // An online stream (radio / podcast / music API) is playing: Wi-Fi power
@@ -109,6 +121,8 @@ private:
     bool awake_held_ = false;
     bool audio_held_ = false;
     std::atomic<bool> mic_parked_{false};
+    std::atomic<uint8_t> park_reasons_{0};
+    std::atomic<bool> game_realtime_{false};
     std::atomic<bool> locked_listening_{false};
     std::atomic<bool> touch_locked_{false};
     std::atomic<bool> net_streaming_{false};
@@ -139,6 +153,8 @@ private:
     std::mutex audit_mutex_;
     std::vector<lockpwr::TaskRow> audit_start_;
     uint32_t audit_start_clock_ = 0;
+    std::vector<lockpwr::TaskRow> awake_audit_;  // AwakeTaskLine baseline (main task)
+    uint32_t awake_audit_clock_ = 0;
 #if CONFIG_PM_ENABLE
     esp_pm_lock_handle_t awake_lock_ = nullptr;
     esp_pm_lock_handle_t audio_cpu_lock_ = nullptr;

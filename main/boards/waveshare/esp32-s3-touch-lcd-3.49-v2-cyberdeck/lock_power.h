@@ -251,6 +251,7 @@ struct TaskRow {
     uint32_t id = 0;      // stable per task (xTaskNumber)
     uint32_t run = 0;     // ulRunTimeCounter (esp_timer us, wraps after ~71 min)
     int8_t core = -1;     // pinned core, -1 = no affinity
+    uint8_t prio = 0;     // current priority (PR #49 awake audit)
     char state = '?';     // R ready, B blocked, S suspended, X running, D deleted
     char name[16] = {};
 };

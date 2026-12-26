@@ -46,15 +46,16 @@ enum class Step : uint8_t {
     kOpenInput,
     kCloseInput,   // raw close (no PR #47 force-off in the middle of a plan)
     kCloseOutput,
-    kDeferClose,   // keep the output open (input running, screen awake)
+    kDeferClose,   // keep the output open (screen awake)
     kForceOff,     // both devices closed: PR #47 ForceI2sOffIfIdleLocked
 };
 
 struct DuplexState {
     bool in_open = false;
     bool out_open = false;
-    // Screen awake: the output stays open while the input runs, so a sound
-    // never reconfigures TX mid-stream and SFX start without the codec open.
+    // Screen awake: the output stays open (PR #48: while the input runs; PR #49:
+    // always), so a sound never reconfigures TX mid-stream and SFX start
+    // without the codec open.
     bool keep_output = false;
 };
 
@@ -101,7 +102,10 @@ constexpr Plan PlanOpenOutput(const DuplexState& s) {
 constexpr Plan PlanCloseOutput(const DuplexState& s) {
     Plan p;
     if (!s.out_open) return p;
-    if (s.in_open && s.keep_output) {
+    // PR #49: deferred whenever the screen is awake, input open or not, so a
+    // parked wake word (input closed by the 15 s power timer) never makes the
+    // next sound reopen the codec. Locked: keep is off and it closes.
+    if (s.keep_output) {
         p.Add(Step::kDeferClose);
         return p;
     }
@@ -298,14 +302,16 @@ constexpr SfxBlock SfxGate(bool state_allows, bool music_audible, bool clip_play
 constexpr bool SfxShouldWait(SfxBlock b) { return b == SfxBlock::kBusy; }
 
 // ------------------------------------------------------------ task priorities
-// Real-time audio outranks UI rendering (LVGL 3, lcd_flush 4) but stays below
-// audio_input (8), the music decoder / writer (6 / 7) and the main task (10).
+// Real-time audio outranks UI rendering (LVGL 3) but stays below audio_input
+// (8). PR #49: these tasks are created on core 0 (audio_task_cores.h), so the
+// boosts no longer preempt LVGL on core 1; lcd_flush (core 0) rose to 6, above
+// them (frame_policy.h kTaskPlan).
 struct PrioBoost {
     const char* task;
     uint32_t priority;
 };
 constexpr uint32_t kLvglPriority = 3;
-constexpr uint32_t kFlushPriority = 4;
+constexpr uint32_t kFlushPriority = 6;
 constexpr uint32_t kAudioInputPriority = 8;
 constexpr PrioBoost kPrioBoosts[] = {
     {"audio_afe", 5},   // AFE fetch + MultiNet wake word (stock 3)

@@ -49,7 +49,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 3. **NVS persistence** is in namespace **`cyberdeck_cfg`** (not `"cyberdeck"`):
    - keys: `brightness` (default 75), `volume`, `timeout_s`, `wifi_on`, `bt_on`, `dnd`,
      `affection`, `mp3_repeat`, `mp3_viz`, `steps`, `steps_day` (yyyymmdd),
-     `lock_voice` (LOCK VOICE WAKE, default off)
+     `lock_voice` (LOCK VOICE WAKE, default off), `game_voice` (GAME VOICE WAKE, default off,
+     PR #49; MCP only, not in the SD mirror)
    - the `[ TAMA ]` pet is a separate namespace **`tama`**, one versioned blob `pet`
      (`tama::PetState`, `kSaveMagic` "TMA1", `kSaveVersion` 8)
    - **microSD mirror** (PR #31, `save_mirror.*` + pure `save_format.*`): `/sdcard/save/
@@ -1252,6 +1253,57 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       both only read the card / write PCM, never flash. Other internal buffers (QSPI DMA chunks,
       audio_input / writer stacks, the AFE's static stack) stay internal on purpose.
 
+38. **UI frame rate, wake word parking, offline MQTT (PR #49)**, from the PR #48 device logs
+    (Wi-Fi on: ANYA 8.0 fps / tick gap 130 ms, TAMA 8.3-9.1 fps / 199-319 ms; Wi-Fi off: TAMA
+    11.8 fps / 148 ms, 8.2 fps / 309 ms in a battle; habitat skipped ~5 %; sfx 72 played / 0
+    dropped; offline the wake word stayed on and MQTT looped `getaddrinfo() 202` -> "Failed to
+    resolve MQTT host" 7 s -> "DNS resolution failed" 7 s -> an alert; the first diag after a
+    wake said `tick gap 19810 ms` for a 19773 ms lock). Saves unchanged (tama.sav v8, rpg.sav
+    v2). Pure parts in `frame_policy.h`, host-tested by `test_cyberdeck_frame_policy.py`.
+    - **What "fps" means:** frames flushed. The idle habitat is 8 FPS by design (125 ms page
+      timer), battles / RPG 25 FPS (40 ms); the UI tick is 100 ms, so a ~100-130 ms tick gap
+      is normal. The real loss: audio tasks preempting LVGL (prio 3) on core 1, MultiNet
+      running offline, and fights stepping once per page tick (a third of real time at 8 fps).
+    - **Cores / priorities** (`framepolicy::kTaskPlan`, `PlanKeepsLvglFree()` static_asserted):
+      `audio_afe` (5, MultiNet inline), `opus_codec` (4), `audio_output` (4) and `sfx` (4) are
+      created **pinned to core 0** (`AUDIO_HEAVY_TASK_CORE` in `main/audio/audio_task_cores.h`,
+      0 only for this board; IDF affinity is fixed at creation). taskLVGL stays on core 1;
+      `lcd_flush` (core 0) **6** (was 4: above the AFE, below `audio_input` 8). Wi-Fi / lwIP /
+      MQTT / TLS stay on core 0. `ApplyAudioPriorities` logs each task's core.
+    - **Wake word parking** (`ParkReasons` / `DecidePark`): locked (LOCK VOICE WAKE off, rule
+      17), **offline** (Wi-Fi off in [ SET ] or no IP: nothing could answer) and **game** (a
+      TAMA fight on the VS screen, or RPG lane combat with the drawer closed; `GameRealtime`,
+      fed by `CyberdeckDisplay::UpdateGameRealtime()` from the TAMA / RPG ticks and the sleep
+      check). Park / restore only in idle (never connecting / listening / speaking); restore
+      waits for music (MusicPlayer keeps its own pause). Parking stops inference only: the
+      codec is untouched while awake. `game_voice` on (`self.cyberdeck.set_game_voice_wake`,
+      noinline `RegisterGameVoiceTool`; no SET switch, the row has no room) keeps it running
+      mid-fight. TALK works either way. Log: `Wake word parked (offline game): no MultiNet
+      inference, codec untouched` / `Wake word restored`; status `power.park_reasons`.
+    - **Output kept open while awake** (`PlanCloseOutput`): deferred whenever `keep_output`,
+      also with the mic closed (parked), so SFX never open the codec; locked = PR #47's full
+      release (both devices closed, `kForceOff`). **Silence fast path:** a buffer of zeros
+      with the high-pass + limiter at rest (`at_rest()`, |y| < 16) skips both filters
+      (`framepolicy::AllZero`, `HighPass150::Settle()`).
+    - **MQTT gate:** `MqttProtocol::NetworkReady()` (non-Wi-Fi boards: true; else the STA
+      netif up with an IP). The reconnect timer returns at once offline (one log: `No network:
+      MQTT reconnect paused until Wi-Fi connects`); `StartMqttClient` fails fast without DNS
+      (an alert only for an explicit open: TALK / wake word). `Protocol::OnNetworkUp()` (from
+      `Application::HandleNetworkConnectedEvent`) restarts it at once when idle.
+    - **Time-based fights:** `TamaPage::Tick` runs `TickBattle()` (one 40 ms `Flow::Update`)
+      `battle_clock_.Advance(lv_tick_get())` times (`FixedStepClock`, 40 ms steps, <= 250 ms
+      catch-up, reset when no fight runs), then renders once: the meter sweep, volleys and the
+      4 s timeout keep real time at 8 or 25 fps. Taps still lock the meter at once. The RPG
+      engine already took elapsed ms (PR #43).
+    - **Diagnostics:** the tick-gap tracker resets on lock and on wake (`ResetUiDiagWindow`),
+      so a lock is never a gap. A second line follows each `UI diag`: `UI frame (tab|periodic):
+      render a/max ms, flush a/max, wait a/max, touch gap N ms, slowest cb <timer> N ms, wake
+      word <reasons> | cpu0 x% cpu1 y% | top 3 tasks (name cN pP z%)` (render = REFR_START ->
+      flush callback; flush = rotate + QSPI on the flush task; wait = FlushWaitCallback; the
+      task line from `CyberdeckPower::AwakeTaskLine` on the main task). A tick gap >= 150 ms
+      prints `UI spike: tick gap N ms (<tab>, wake word ...)` with the same fields since the
+      previous tick (at most one per 2 s).
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1444,6 +1496,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   IDLE0 watchdog), AFE + Opus decoder above LVGL, TAMA / RPG SFX through a non-blocking queue
   with a 400 ms TTL, hidden ANYA work and unchanged habitat / lane frames skipped, `UI diag`
   lines, SD clip index (henshin logged once) (§0.2 rule 37). On-device check pending.
+- **UI frame rate + offline MQTT (PR #49), from the PR #48 device logs:** audio tasks pinned
+  to core 0 (LVGL alone on core 1 above its own work), panel flush priority 6, wake word
+  parked offline and during real-time TAMA / RPG fights (idle only; `game_voice` MCP toggle),
+  speaker kept open while awake with a silence fast path, no MQTT reconnect / DNS without an
+  IP (resumes on connect), fights stepped by elapsed time, tick gaps reset on wake, `UI frame`
+  / `UI spike` lines with render / flush / wait / touch / timer / per-task CPU (§0.2 rule 38).
+  On-device check pending.
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
@@ -1512,8 +1571,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     (target < 300 ms) are host-tested / reasoned only until a device log confirms them
   - PR #48's audio fixes are host-tested only: the AFE(FEED) / IDLE0 cure, SFX latency, the
     `UI diag` fps and the wake word with the output kept open need a Wi-Fi + wake word device log
-  - while the screen is awake the ES8311 output stays open whenever the mic runs (silent DMA,
-    no PM cost while awake); with LOCK VOICE WAKE on, the first sound after locking briefly
+  - PR #49 is host-tested only: the fps gain, the core 0 pinning, the offline / game park and
+    the MQTT gate need a device log (`UI frame` / `UI spike` lines, Wi-Fi on and off); an
+    explicit TALK offline still shows one fast "can't connect" error (no DNS wait)
+  - `game_voice` (GAME VOICE WAKE) is set by voice / MCP only (no SET switch) and isn't
+    mirrored to the SD card
+  - while the screen is awake the ES8311 output stays open (since PR #49 also with the mic
+    parked; silent DMA, no PM cost while awake); with LOCK VOICE WAKE on, the first sound after locking briefly
     closes / reopens the mic (a few ms of missed wake word audio)
   - battery % / mV deltas are skewed by USB-C (charging raises the voltage; no VBUS pin, so
     `usb` is the voltage-rise heuristic): the mA estimate is suppressed then

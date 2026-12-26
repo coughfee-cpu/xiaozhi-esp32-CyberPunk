@@ -174,7 +174,10 @@ CPP_TEST = textwrap.dedent(
             assert(m.not_enabled_errors == 0);
             Model n;  // same, output first (a sound before the wake word)
             n.Run(PlanOpenOutput(n.State(true)));
+            // PR #49: awake, the output stays open even without the input.
             n.Run(PlanCloseOutput(n.State(true)));
+            assert(n.out_open && n.tx_on);
+            n.Run(PlanCloseOutput(n.State(false)));  // locked: it closes
             assert(!n.tx_on && !n.rx_on);
             n.Run(PlanOpenOutput(n.State(true)));
             assert(n.not_enabled_errors == 0);
@@ -360,8 +363,10 @@ CPP_TEST = textwrap.dedent(
         bool afe = false, opus = false;
         for (const auto& b : kPrioBoosts) {
             assert(b.priority > kLvglPriority && b.priority < kAudioInputPriority);
-            if (std::strcmp(b.task, "audio_afe") == 0) afe = b.priority > kFlushPriority;
-            if (std::strcmp(b.task, "opus_codec") == 0) opus = b.priority >= kFlushPriority;
+            // PR #49: both now run on core 0 (frame_policy.h), where lcd_flush
+            // (6) outranks them so frame sends never wait behind MultiNet.
+            if (std::strcmp(b.task, "audio_afe") == 0) afe = b.priority > kLvglPriority && b.priority < kFlushPriority;
+            if (std::strcmp(b.task, "opus_codec") == 0) opus = b.priority > kLvglPriority && b.priority < kFlushPriority;
         }
         assert(afe && opus);
     }

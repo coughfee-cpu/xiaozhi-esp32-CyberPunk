@@ -1,6 +1,7 @@
 #ifndef CYBERDECK_DISPLAY_H
 #define CYBERDECK_DISPLAY_H
 
+#include "frame_policy.h"
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -91,6 +92,15 @@ private:
                                    esp_lcd_panel_io_event_data_t* edata, void* user_ctx);
     static void FlushCallback(lv_display_t* drv, const lv_area_t* area, uint8_t* color_map);
     static void FlushWaitCallback(lv_display_t* drv);
+    static void OnRefrStart(lv_event_t* e);
+
+public:
+    // PR #49 UI diag: the touch read callback (LVGL task) reports each read,
+    // and every LVGL timer callback reports its run time.
+    static void NoteTouchRead();
+    static void NoteTimer(framepolicy::TimerId id, int64_t start_us);
+
+private:
 
     void BuildStatusBar(lv_obj_t* screen);
     void BuildAnyaPage(lv_obj_t* page);
@@ -219,8 +229,14 @@ private:
     // PR #48 UI diagnostics (LVGL task): frames flushed, the UI tick's worst
     // late interval, logged (on the main task) on a tab switch and every 30 s.
     void LogUiDiag(const char* reason);
-    int64_t last_ui_tick_us_ = 0;
-    uint32_t max_tick_gap_ms_ = 0;
+    // PR #49: tick gaps are measured between two awake ticks only (Reset on
+    // lock and wake: the first post-wake diag no longer reports the lock).
+    framepolicy::TickGapTracker tick_gap_;
+    framepolicy::SpikeLimiter spike_;
+    void ResetUiDiagWindow();
+    void LogUiSpike(uint32_t gap);
+    // TAMA fight / RPG combat on screen -> CyberdeckPower (wake word GAME park).
+    void UpdateGameRealtime();
     int64_t diag_window_us_ = 0;
     uint32_t diag_frames_ = 0;
     uint32_t anya_skipped_ticks_ = 0;

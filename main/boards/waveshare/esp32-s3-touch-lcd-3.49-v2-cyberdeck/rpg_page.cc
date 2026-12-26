@@ -946,6 +946,7 @@ void RpgPage::Tick() {
             safe[i] = static_cast<int8_t>(p >= 0 && ((avail >> p) & 1) ? p : kNoPiece);
         }
         accent = eng.safehouse_accent();
+        combat_ = eng.in_combat() && !drawer_open_;  // PR #49: wake word park (GAME)
         seq = eng.message_seq();
         if (seq != msg_seq_) snprintf(msg, sizeof(msg), "%s", eng.message());
     });

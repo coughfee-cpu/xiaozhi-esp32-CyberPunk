@@ -4,6 +4,7 @@
 #include "settings.h"
 
 #include <esp_log.h>
+#include <esp_netif.h>
 #include <esp_random.h>
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -24,6 +25,14 @@ MqttProtocol::MqttProtocol() {
             [](void* arg) {
                 MqttProtocol* protocol = (MqttProtocol*)arg;
                 auto& app = Application::GetInstance();
+                if (!NetworkReady()) {
+                    // Offline (Wi-Fi off / no IP): no DNS, no retry loop, no
+                    // alert. OnNetworkUp() reconnects once Wi-Fi is back.
+                    if (!protocol->retry_paused_.exchange(true)) {
+                        ESP_LOGI(TAG, "No network: MQTT reconnect paused until Wi-Fi connects");
+                    }
+                    return;
+                }
                 if (app.GetDeviceState() == kDeviceStateIdle) {
                     ESP_LOGI(TAG, "Reconnecting to MQTT server");
                     auto alive = protocol->alive_;  // Capture alive flag
@@ -80,7 +89,51 @@ MqttProtocol::~MqttProtocol() {
 
 bool MqttProtocol::Start() { return StartMqttClient(false); }
 
+bool MqttProtocol::NetworkReady() {
+    if (Board::GetInstance().GetBoardType() != "wifi") {
+        return true;  // cellular / Ethernet boards: stock behaviour
+    }
+    esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (netif == nullptr || !esp_netif_is_netif_up(netif)) {
+        return false;
+    }
+    esp_netif_ip_info_t ip = {};
+    return esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0;
+}
+
+void MqttProtocol::OnNetworkUp() {
+    // Only a retry this gate paused: the normal start path (first connect)
+    // and a client that is already up are left alone.
+    if (!retry_paused_.exchange(false)) {
+        return;
+    }
+    if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+        esp_timer_start_once(reconnect_timer_, 1000000);  // retry soon, gated again
+        return;
+    }
+    ESP_LOGI(TAG, "Network up: reconnecting to MQTT server now");
+    esp_timer_stop(reconnect_timer_);
+    auto alive = alive_;
+    Application::GetInstance().Schedule([this, alive]() {
+        if (*alive && (mqtt_ == nullptr || !mqtt_->IsConnected())) {
+            StartMqttClient(false);
+        }
+    });
+}
+
 bool MqttProtocol::StartMqttClient(bool report_error) {
+    if (!NetworkReady()) {
+        // PR #49: fail fast instead of two 7 s DNS timeouts. A background
+        // retry stays silent; only an explicit open (TALK) reports it.
+        if (!retry_paused_.exchange(true)) {
+            ESP_LOGI(TAG, "No network: MQTT connect skipped until Wi-Fi connects");
+        }
+        if (report_error) {
+            SetError(Lang::Strings::SERVER_NOT_CONNECTED);
+        }
+        return false;
+    }
+    retry_paused_.store(false);
     if (mqtt_ != nullptr) {
         ESP_LOGW(TAG, "Mqtt client already started");
         mqtt_.reset();
