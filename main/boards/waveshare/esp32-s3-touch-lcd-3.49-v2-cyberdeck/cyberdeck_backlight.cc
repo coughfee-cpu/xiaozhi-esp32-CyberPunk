@@ -72,6 +72,8 @@ void CyberdeckBacklight::SetBrightnessImpl(uint8_t brightness) {
     ledc_update_duty(mode_, channel_);
 }
 
+uint32_t CyberdeckBacklight::duty() const { return ledc_get_duty(mode_, channel_); }
+
 bool CyberdeckBacklight::TakeExternalLevel(uint8_t& percent) {
     uint8_t target = target_brightness_;
     if (target == level_target_) {

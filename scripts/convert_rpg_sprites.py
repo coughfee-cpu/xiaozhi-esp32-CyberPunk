@@ -683,11 +683,14 @@ class Converter:
     """Writes .bin files + index.txt. Every written item is logged, recorded
     for --dump-manifest (`items`) and for the debug overlay (`kept`)."""
 
-    def __init__(self, out_root, face="right"):
+    def __init__(self, out_root, face="right", proj_face="left"):
         self.root = os.path.join(out_root, "rpg_assets")
         self.index_path = os.path.join(self.root, "index.txt")
         self.entries = read_index(self.index_path)
         self.face = face
+        # Projectiles are drawn pointing left by default; the firmware mirrors
+        # one only when it flies right (sprite_facing.h ProjectileFlip).
+        self.proj_face = proj_face
         self.written = []   # (id, rel, w, h)
         self.items = []     # manifest items
         self.kept = []      # (box, number)
@@ -748,7 +751,7 @@ class Converter:
         if ident is None:
             ident = "proj_%02d" % next(next_number(self.entries, "proj_", 16))
         self._add(ident, "weapons/%s.bin" % ident, PROJ, PROJ, place(sprite, PROJ, PROJ, up, down),
-                  [box], {"id": ident, "box": list(box[:4])}, (up, down), (sw, sh))
+                  [box], {"id": ident, "box": list(box[:4])}, (up, down), (sw, sh), self.proj_face)
         return True
 
     def explosion(self, frames, ident, boxes=None):
@@ -1003,6 +1006,8 @@ def main(argv=None):
     ap.add_argument("--out", default="out_sd")
     ap.add_argument("--ids", help="NPC ids for the detected characters, comma separated")
     ap.add_argument("--face", choices=("left", "right"), default="right", help="facing of the NPC art")
+    ap.add_argument("--proj-face", choices=("left", "right"), default="left",
+                    help="which way the projectile art points (default left, written to index.txt)")
     ap.add_argument("--exclude", type=parse_box, action="append", default=[], help="extra skip box x0,y0,x1,y1")
     ap.add_argument("--merge-gap", type=int, default=None,
                     help="join pieces up to N empty px apart (default 0; 1 only for broken-up sprites; max 3)")
@@ -1034,7 +1039,7 @@ def main(argv=None):
         ap.error("unknown preset %r" % name)
     preset = PRESETS[name]
     w, h, px = load(args.sheet)
-    conv = Converter(args.out, args.face)
+    conv = Converter(args.out, args.face, args.proj_face)
     if manifest is not None and not args.auto:
         n = convert_manifest(w, h, px, preset, conv, manifest)
     else:

@@ -1,7 +1,11 @@
 #include "tama_cache.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+
+#include <dirent.h>
 
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -48,13 +52,19 @@ bool TamaCache::LoadBin(const char* path, uint16_t* dst, uint16_t* dst2, int w, 
     int sheet_w = dst2 != nullptr ? w * 2 : w;
     bool ok = fread(hdr, 1, 8, f) == 8 && memcmp(hdr, "TMA1", 4) == 0 &&
               (hdr[4] | (hdr[5] << 8)) == sheet_w && (hdr[6] | (hdr[7] << 8)) == h;
+    const size_t px = static_cast<size_t>(w) * h;
     if (ok && dst2 == nullptr) {
-        ok = fread(dst, 2, static_cast<size_t>(w) * h, f) == static_cast<size_t>(w) * h;
+        ok = fread(dst, 2, px, f) == px;  // one large read straight into PSRAM
     } else if (ok) {
-        for (int y = 0; y < h && ok; y++) {
-            ok = fread(dst + y * w, 2, w, f) == static_cast<size_t>(w) &&
-                 fread(dst2 + y * w, 2, w, f) == static_cast<size_t>(w);
+        // 2w x h sheet: one read of the whole sheet, then split the rows (PR
+        // #46: was 2 x h small reads of 64 bytes each).
+        uint16_t* both = Alloc(px * 2);
+        ok = both != nullptr && fread(both, 2, px * 2, f) == px * 2;
+        for (int y = 0; ok && y < h; y++) {
+            memcpy(dst + y * w, both + y * 2 * w, static_cast<size_t>(w) * 2);
+            memcpy(dst2 + y * w, both + y * 2 * w + w, static_cast<size_t>(w) * 2);
         }
+        heap_caps_free(both);
     }
     fclose(f);
     if (!ok) {
@@ -63,11 +73,23 @@ bool TamaCache::LoadBin(const char* path, uint16_t* dst, uint16_t* dst2, int w, 
     return ok;
 }
 
-void TamaCache::StartPreload() {
+void TamaCache::StartPreload(bool sd_mounted) {
     if (started_) {
         return;
     }
     started_ = true;
+    sd_ = sd_mounted;
+    if (!sd_mounted) {
+        // No card: nothing to wait for, every asset is the built-in art.
+        for (auto& st : pet_state_) st.store(static_cast<uint8_t>(assets::LoadState::kMissing));
+        for (auto& st : bg_state_) st.store(static_cast<uint8_t>(assets::LoadState::kMissing));
+        indexed_.store(true, std::memory_order_release);
+        preloaded_.store(true, std::memory_order_release);
+        ready_.store(true, std::memory_order_release);
+        tier1_ms_ = tier2_ms_ = 0;
+        ESP_LOGI(TAG, "No microSD: TAMA uses the built-in art");
+        return;
+    }
     if (xTaskCreate(
             [](void* arg) {
                 static_cast<TamaCache*>(arg)->Load();
@@ -75,7 +97,94 @@ void TamaCache::StartPreload() {
             },
             "tama_cache", kLoaderStack, this, kLoaderPriority, nullptr) != pdPASS) {
         ESP_LOGW(TAG, "No loader task: TAMA uses the built-in art");
+        sd_ = false;
+        for (auto& st : pet_state_) st.store(static_cast<uint8_t>(assets::LoadState::kMissing));
+        for (auto& st : bg_state_) st.store(static_cast<uint8_t>(assets::LoadState::kMissing));
+        indexed_.store(true, std::memory_order_release);
+        preloaded_.store(true, std::memory_order_release);
         ready_.store(true, std::memory_order_release);
+    }
+}
+
+namespace {
+// "pet_3_07.bin" -> 3 * kLocalSpecies + 7; "egg4_12" -> (4 - 1) * kLocalSpecies + 12; -1 otherwise.
+int ParsePetFile(const char* name) {
+    int egg = -1, local = -1;
+    char tail[8] = {};
+    if (sscanf(name, "pet_%d_%d.%7s", &egg, &local, tail) != 3 || strcmp(tail, "bin") != 0) {
+        return -1;
+    }
+    return egg >= 0 && egg < tama::kEggTypes && local >= 0 && local < tama::kLocalSpecies
+               ? egg * tama::kLocalSpecies + local
+               : -1;
+}
+int ParseSetDir(const char* name) {
+    int egg = -1, local = -1;
+    char extra = 0;
+    if (sscanf(name, "egg%d_%d%c", &egg, &local, &extra) != 2) {
+        return -1;
+    }
+    return egg >= 1 && egg <= tama::kEggTypes && local >= 0 && local < tama::kLocalSpecies
+               ? (egg - 1) * tama::kLocalSpecies + local
+               : -1;
+}
+}  // namespace
+
+// One readdir per folder instead of ~150 failing fopen()s (each a FAT
+// directory walk): which pet sheets, rooms and frame-set folders exist.
+void TamaCache::ScanIndex() {
+    if (DIR* d = opendir(TAMA_SD_ROOT "/pet"); d != nullptr) {
+        while (struct dirent* e = readdir(d)) {
+            const int i = ParsePetFile(e->d_name);
+            if (i >= 0) pet_files_[i >> 5] |= 1u << (i & 31);
+        }
+        closedir(d);
+    }
+    if (DIR* d = opendir(TAMA_SD_ROOT "/bg"); d != nullptr) {
+        while (struct dirent* e = readdir(d)) {
+            int n = 0;
+            char tail[8] = {};
+            if (sscanf(e->d_name, "bg_%d.%7s", &n, tail) == 2 && strcmp(tail, "bin") == 0 && n >= 1 &&
+                n <= tama::kBackgrounds) {
+                bg_files_ |= 1u << (n - 1);
+            }
+        }
+        closedir(d);
+    }
+    if (DIR* d = opendir(TAMA_SPRITE_ROOT); d != nullptr) {
+        while (struct dirent* e = readdir(d)) {
+            const int i = ParseSetDir(e->d_name);
+            if (i >= 0) set_dirs_[i >> 5] |= 1u << (i & 31);
+        }
+        closedir(d);
+    }
+    // Nothing on the card for these: settled as missing right away.
+    for (int i = 0; i < kPets; i++) {
+        if (!Present(pet_files_, i)) pet_state_[i].store(static_cast<uint8_t>(assets::LoadState::kMissing));
+    }
+    for (int i = 0; i < tama::kBackgrounds; i++) {
+        if (((bg_files_ >> i) & 1u) == 0) bg_state_[i].store(static_cast<uint8_t>(assets::LoadState::kMissing));
+    }
+    indexed_.store(true, std::memory_order_release);
+}
+
+void TamaCache::LoadPetSheet(int i) {
+    if (i < 0 || i >= kPets ||
+        pet_state_[i].load(std::memory_order_acquire) != static_cast<uint8_t>(assets::LoadState::kUnloaded)) {
+        return;  // already settled (or not on the card)
+    }
+    constexpr size_t kSpr = static_cast<size_t>(tama::art::kSprite) * tama::art::kSprite;
+    char path[64];
+    snprintf(path, sizeof(path), TAMA_SD_ROOT "/pet/pet_%d_%02d.bin", i / tama::kLocalSpecies,
+             i % tama::kLocalSpecies);
+    uint16_t* sheet = Alloc(kSpr * 2);
+    if (sheet != nullptr && LoadBin(path, sheet, sheet + kSpr, tama::art::kSprite, tama::art::kSprite)) {
+        pets_[i][0] = sheet;
+        pets_[i][1] = sheet + kSpr;
+        pet_state_[i].store(static_cast<uint8_t>(assets::LoadState::kReady), std::memory_order_release);
+    } else {
+        heap_caps_free(sheet);
+        pet_state_[i].store(static_cast<uint8_t>(assets::LoadState::kMissing), std::memory_order_release);
     }
 }
 
@@ -84,26 +193,56 @@ void TamaCache::Load() {
     char path[64];
     int files = 0;
     size_t bytes = 0;
-    constexpr size_t kSpr = static_cast<size_t>(tama::art::kSprite) * tama::art::kSprite;
+    ScanIndex();
+
+    // ---- Tier 1: the active pet (frame set + sheet), so the first TAMA visit
+    // never shows the built-in art first. Wait for TamaGame to load the save,
+    // never longer than kTier1CapMs.
+    auto& game = TamaGame::GetInstance();
+    for (int waited = 0;; waited += assets::kTier1PollMs) {
+        const assets::Tier1 step = assets::Tier1Step(game.loaded(), waited);
+        if (step == assets::Tier1::kWait) {
+            vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(assets::kTier1PollMs)));
+            continue;
+        }
+        if (step == assets::Tier1::kGo) {
+            const tama::PetState st = game.Snapshot();
+            if (!st.choosing_egg) {
+                const int species = st.egg * tama::kLocalSpecies + st.local;
+                sprite_want_[0].store(species);  // the page asks for the same one
+                LoadSprites();                   // slot 0 (+ a foe asked for already)
+                LoadPetSheet(species);
+            }
+        } else {
+            ESP_LOGW(TAG, "Tier 1: no pet after %d ms, going on", assets::kTier1CapMs);
+            LoadSprites();
+        }
+        break;
+    }
+    tier1_ms_ = static_cast<int>((esp_timer_get_time() - t0) / 1000);
+    preloaded_.store(true, std::memory_order_release);
+    KickSpriteTask();  // anything asked for during Tier 1 (runs beside Tier 2)
+
+    // ---- Tier 2: everything else, at idle priority.
     for (int i = 0; i < kPets; i++) {
-        snprintf(path, sizeof(path), TAMA_SD_ROOT "/pet/pet_%d_%02d.bin", i / tama::kLocalSpecies,
-                 i % tama::kLocalSpecies);
-        uint16_t* sheet = Alloc(kSpr * 2);
-        if (sheet != nullptr && LoadBin(path, sheet, sheet + kSpr, tama::art::kSprite, tama::art::kSprite)) {
-            pets_[i][0] = sheet;
-            pets_[i][1] = sheet + kSpr;
+        LoadPetSheet(i);
+        if (pets_[i][0] != nullptr) {
             files++;
-            bytes += kSpr * 4;
-        } else if (sheet != nullptr) {
-            heap_caps_free(sheet);
+            bytes += static_cast<size_t>(tama::art::kSprite) * tama::art::kSprite * 4;
         }
     }
     for (int i = 0; i < tama::kBackgrounds; i++) {
+        if (bg_state_[i].load() == static_cast<uint8_t>(assets::LoadState::kMissing)) {
+            continue;  // not on the card (ScanIndex)
+        }
         snprintf(path, sizeof(path), TAMA_SD_ROOT "/bg/bg_%02d.bin", i + 1);
         if ((bg_[i] = LoadOne(path, tama::art::kHabitatW, tama::art::kHabitatH)) != nullptr) {
             files++;
             bytes += static_cast<size_t>(tama::art::kHabitatW) * tama::art::kHabitatH * 2;
         }
+        bg_state_[i].store(static_cast<uint8_t>(bg_[i] != nullptr ? assets::LoadState::kReady
+                                                                  : assets::LoadState::kMissing),
+                           std::memory_order_release);
     }
     for (int i = 0; i < tama::kFoodIcons; i++) {
         const bool meal = i < tama::kFoods;
@@ -123,27 +262,61 @@ void TamaCache::Load() {
     }
     LoadEvoRules();
     LoadBattleTables();
+    tier2_ms_ = static_cast<int>((esp_timer_get_time() - t0) / 1000);
     ready_.store(true, std::memory_order_release);
-    preloaded_.store(true, std::memory_order_release);
-    LoadSprites();  // anything the page asked for before the card was mounted
-    ESP_LOGI(TAG, "%d SD images cached (%u KB PSRAM) in %lld ms", files,
-             static_cast<unsigned>(bytes / 1024), static_cast<long long>((esp_timer_get_time() - t0) / 1000));
+    KickSpriteTask();
+    ESP_LOGI(TAG, "%d SD images cached (%u KB PSRAM): Tier 1 in %d ms, all in %d ms", files,
+             static_cast<unsigned>(bytes / 1024), tier1_ms_, tier2_ms_);
 }
 
 const uint16_t* TamaCache::pet(int egg, int local, int frame) const {
     int i = egg * tama::kLocalSpecies + local;
-    if (!ready() || i < 0 || i >= kPets || frame < 0 || frame > 1) {
+    if (i < 0 || i >= kPets || frame < 0 || frame > 1 ||
+        pet_state_[i].load(std::memory_order_acquire) != static_cast<uint8_t>(assets::LoadState::kReady)) {
         return nullptr;
     }
     return pets_[i][frame];
 }
 
 const uint16_t* TamaCache::background(int index) const {
-    return ready() && index >= 0 && index < tama::kBackgrounds ? bg_[index] : nullptr;
+    return index >= 0 && index < tama::kBackgrounds &&
+                   bg_state_[index].load(std::memory_order_acquire) ==
+                       static_cast<uint8_t>(assets::LoadState::kReady)
+               ? bg_[index]
+               : nullptr;
 }
 
 const uint16_t* TamaCache::food(int icon) const {
     return ready() && icon >= 0 && icon < tama::kFoodIcons ? food_[icon] : nullptr;
+}
+
+assets::LoadState TamaCache::pet_state(int i) const {
+    if (i < 0 || i >= kPets) {
+        return assets::LoadState::kMissing;
+    }
+    const auto st = static_cast<assets::LoadState>(pet_state_[i].load(std::memory_order_acquire));
+    return st == assets::LoadState::kUnloaded ? assets::LoadState::kLoading : st;
+}
+
+assets::LoadState TamaCache::background_state(int index) const {
+    if (index < 0 || index >= tama::kBackgrounds) {
+        return assets::LoadState::kMissing;
+    }
+    const auto st = static_cast<assets::LoadState>(bg_state_[index].load(std::memory_order_acquire));
+    return st == assets::LoadState::kUnloaded ? assets::LoadState::kLoading : st;
+}
+
+assets::LoadState TamaCache::sprite_state(int slot, int species) const {
+    if (slot < 0 || slot >= kSpriteSlots || species < 0 || species >= kPets) {
+        return assets::LoadState::kMissing;
+    }
+    if (indexed_.load(std::memory_order_acquire) && (!sd_ || !Present(set_dirs_, species))) {
+        return assets::LoadState::kMissing;  // no folder for it: no reason to wait
+    }
+    if (sprite_have_[slot].load(std::memory_order_acquire) == species) {
+        return sprite_mask_[slot] != 0 ? assets::LoadState::kReady : assets::LoadState::kMissing;
+    }
+    return sprite_want_[slot].load() == species ? assets::LoadState::kLoading : assets::LoadState::kUnloaded;
 }
 
 // A small optional text file from the sprite folder, in PSRAM (nullptr if
@@ -318,6 +491,47 @@ void TamaCache::KickSpriteTask() {
     }
 }
 
+// /sdcard/tama_sprites/<id>/pack.bin (asset_state.h): the whole frame set in
+// one open + one read. False (nothing written) when there is no valid pack.
+bool TamaCache::LoadPack(int slot, const char* id, uint32_t& mask, bool& shot_ok) {
+    char path[80];
+    snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/pack.bin", id);
+    FILE* f = fopen(path, "rb");
+    if (f == nullptr) {
+        return false;
+    }
+    constexpr size_t kSpr = static_cast<size_t>(tama::art::kSprite) * tama::art::kSprite;
+    uint8_t hdr[assets::kPackHeader];
+    assets::PackInfo info;
+    bool ok = fread(hdr, 1, sizeof(hdr), f) == sizeof(hdr) &&
+              assets::ParsePackHeader(hdr, sizeof(hdr), tama::art::kSprite, tama::art::kSprite, kSpriteFrames,
+                                      tama::kShotSize * tama::kShotSize, info) &&
+              (info.mask & 1u) != 0;  // idle_0 is required, like the loose files
+    uint32_t got = 0;
+    for (int fr = 0; ok && fr < kSpriteFrames; fr++) {
+        if ((info.mask >> fr) & 1u) {
+            ok = fread(sprites_[slot] + kSpr * fr, 2, kSpr, f) == kSpr;
+            got |= ok ? 1u << fr : 0u;
+        }
+    }
+    bool shot = false;
+    if (ok && info.shot && sprite_shot_[slot] == nullptr) {
+        sprite_shot_[slot] = Alloc(static_cast<size_t>(tama::kShotSize) * tama::kShotSize);
+    }
+    if (ok && info.shot && sprite_shot_[slot] != nullptr) {
+        const size_t n = static_cast<size_t>(tama::kShotSize) * tama::kShotSize;
+        shot = fread(sprite_shot_[slot], 2, n, f) == n;
+    }
+    fclose(f);
+    if (!ok) {
+        ESP_LOGW(TAG, "Ignoring %s (bad pack), reading the loose frames", path);
+        return false;
+    }
+    mask = got;
+    shot_ok = shot;
+    return true;
+}
+
 void TamaCache::LoadSprites() {
     constexpr size_t kSpr = static_cast<size_t>(tama::art::kSprite) * tama::art::kSprite;
     char path[80];
@@ -329,12 +543,16 @@ void TamaCache::LoadSprites() {
             uint32_t mask = 0;
             bool shot_ok = false;
             bool left = false;
-            if (want >= 0) {
+            const bool on_card = want >= 0 && want < kPets &&
+                                 (!indexed_.load(std::memory_order_acquire) || Present(set_dirs_, want));
+            bool packed = false;
+            if (on_card) {
                 if (sprites_[slot] == nullptr) {
                     sprites_[slot] = Alloc(kSpr * kSpriteFrames);
                 }
                 SpeciesId(want, id, sizeof(id));
-                for (int f = 0; f < kSpriteFrames && sprites_[slot] != nullptr; f++) {
+                packed = sprites_[slot] != nullptr && LoadPack(slot, id, mask, shot_ok);
+                for (int f = 0; !packed && f < kSpriteFrames && sprites_[slot] != nullptr; f++) {
                     snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/%s.bin", id, SpriteFrameName(f));
                     if (LoadBin(path, sprites_[slot] + kSpr * f, nullptr, tama::art::kSprite, tama::art::kSprite)) {
                         mask |= 1u << f;
@@ -346,17 +564,20 @@ void TamaCache::LoadSprites() {
                 if (sprite_shot_[slot] == nullptr) {
                     sprite_shot_[slot] = Alloc(static_cast<size_t>(tama::kShotSize) * tama::kShotSize);
                 }
-                snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/shot.bin", id);
-                shot_ok = sprite_shot_[slot] != nullptr &&
-                          LoadBin(path, sprite_shot_[slot], nullptr, tama::kShotSize, tama::kShotSize);
+                if (!shot_ok) {  // not in pack.bin (or no pack): the loose shot.bin
+                    snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/shot.bin", id);
+                    shot_ok = sprite_shot_[slot] != nullptr &&
+                              LoadBin(path, sprite_shot_[slot], nullptr, tama::kShotSize, tama::kShotSize);
+                }
                 if (mask != 0) {
                     // Which way the frames face (sprite_facing.h): folder, root, else left.
                     snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/facing.txt", id);
                     left = tama::FacesLeft(ReadFacing(path), ReadFacing(TAMA_SPRITE_ROOT "/facing.txt"));
                 }
                 if (mask != 0 || shot_ok) {
-                    ESP_LOGI(TAG, "Sprites %s: %d frames%s%s", id, __builtin_popcount(static_cast<unsigned>(mask)),
-                             mask != 0 ? (left ? ", facing left" : ", facing right") : "", shot_ok ? " + shot" : "");
+                    ESP_LOGI(TAG, "Sprites %s: %d frames%s%s%s", id, __builtin_popcount(static_cast<unsigned>(mask)),
+                             mask != 0 ? (left ? ", facing left" : ", facing right") : "", shot_ok ? " + shot" : "",
+                             packed ? " (pack.bin)" : "");
                 }
             }
             sprite_mask_[slot] = mask;

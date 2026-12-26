@@ -3,7 +3,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
+
+#include <cJSON.h>
 
 #include <sdkconfig.h>
 #if CONFIG_PM_ENABLE
@@ -27,6 +30,13 @@
 // both codec devices closed both I2S channels are disabled, which releases the
 // I2S driver's own PM lock. The screen waking restores the wake word.
 // Diagnostics: esp_pm_dump_locks() is logged 3 s, 20 s and 60 s after locking.
+// PR #46 (lock_power.h): a one-line peripheral snapshot (battery mV / %, Wi-Fi,
+// BLE, I2S, IMU mode, backlight duty + enable, panel, touch) at lock, in the
+// dumps and at wake, with the GPIO4 mV change over the lock and a rough mA
+// estimate; MCP get_status.power returns the last one. The backlight enable
+// (TCA9554 EXIO1) drops once the fade has finished and comes back first thing
+// on wake. Deep standby: after LOCK_DEEP_STANDBY_S with no audio the touch
+// poll stops (PWR wakes).
 class CyberdeckPower {
 public:
     static CyberdeckPower& GetInstance() {
@@ -36,6 +46,22 @@ public:
 
     // Configure esp_pm and create the locks. Call once (LateInitialize).
     void Initialize();
+
+    // Board probes for the diagnostics (LateInitialize; all optional).
+    struct Probes {
+        std::function<void(int& mv, int& pct)> battery;
+        std::function<const char*()> wifi;        // "off", "connected", "searching", "pairing"
+        std::function<const char*()> imu;         // Qmi8658::ModeName()
+        std::function<uint32_t()> backlight_duty; // LEDC duty (10-bit)
+        std::function<void(bool on)> backlight_enable;  // TCA9554 EXIO1
+        std::function<void()> radio_off;          // idempotent: Wi-Fi OFF in [ SET ] -> station stopped
+    };
+    void SetProbes(Probes probes);
+    // Deep standby (lock_power.h DeepStandby): the touch poll should stop.
+    // Read by the display's sleep check (LVGL task), which pauses / resumes it.
+    bool touch_should_stop() const { return touch_stop_.load(); }
+    // MCP get_status.power (the live values + the lock / wake battery marks).
+    cJSON* StatusJson();
     // Screen lock / wake (any task; never blocks on the LVGL lock).
     void SetScreenAwake(bool awake);
     // Re-evaluate audio and mic state: every 500 ms from the display's sleep
@@ -75,6 +101,16 @@ private:
     int64_t last_power_down_us_ = 0;
     int next_dump_ = 0;  // index into the post-lock esp_pm_dump_locks() schedule
     void LogLockState(int64_t locked_for_us);
+    void LogSnapshot(const char* tag);
+    void BatteryNow(int& mv, int& pct);
+    Probes probes_;
+    std::atomic<bool> touch_stop_{false};
+    bool bl_enable_off_ = false;      // EXIO1 dropped for this lock
+    bool bl_enable_pending_ = false;  // drop it on the next Update (after the fade)
+    int lock_mv_ = 0, lock_pct_ = -1;
+    int64_t lock_us_ = 0;
+    int wake_mv_ = 0, wake_pct_ = -1, last_lock_ma_ = 0;
+    int64_t last_lock_s_ = 0;
 #if CONFIG_PM_ENABLE
     esp_pm_lock_handle_t awake_lock_ = nullptr;
     esp_pm_lock_handle_t audio_cpu_lock_ = nullptr;

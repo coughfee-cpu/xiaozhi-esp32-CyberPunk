@@ -161,7 +161,7 @@ private:
     bool low_power_ = false;
     bool fifo_steps_ = false;       // locked: steps from the QMI8658 FIFO, 1 s drains
     StepDetector locked_steps_;     // fed with the FIFO's 62.5 Hz samples
-    int64_t fifo_last_ms_ = 0;      // timestamp of the newest FIFO sample fed
+    FifoClock fifo_clock_{Qmi8658::kLowPowerSampleMs};  // sample-counted FIFO timestamps
     int64_t locked_step_total_ = 0; // steps counted while this lock lasts (log)
     int32_t fifo_mag_[Qmi8658::kFifoSamples] = {};
     int slow_ticks_ = 0;            // seconds since the last locked 60 s tick

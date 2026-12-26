@@ -30,7 +30,7 @@ import sys
 from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from convert_tama_sprites import KEY, Pixels, _regular_chain, _runs, rgb565  # noqa: E402
+from convert_tama_sprites import KEY, Pixels, _regular_chain, _runs, rgb565, write_pack  # noqa: E402
 
 SHOT = 16
 MAX_SHOTS = 44
@@ -240,6 +240,10 @@ def main():
             raise SystemExit("--single: tile 0..%d" % (len(cells) - 1))
         write_shot(args.to, to_shot(cells[args.single], args.cells or icon_cells(cells)))
         print("wrote %s" % args.to)
+        folder = os.path.dirname(os.path.abspath(args.to))
+        if os.path.basename(args.to) == "shot.bin" and os.path.exists(os.path.join(folder, "pack.bin")):
+            write_pack(folder)  # keep the frame-set pack in step with the new shot
+            print("updated %s" % os.path.join(folder, "pack.bin"))
         return
     if not args.out:
         raise SystemExit("--out is required (or --show-grid / --single)")

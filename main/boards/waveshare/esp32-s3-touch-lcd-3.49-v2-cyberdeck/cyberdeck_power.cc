@@ -9,6 +9,7 @@
 #include "board.h"
 #include "config.h"
 #include "cyberdeck_settings.h"
+#include "lock_power.h"
 #include "music_player.h"
 #include "sd_voice.h"
 
@@ -57,7 +58,21 @@ void CyberdeckPower::Initialize() {
 #endif
 }
 
+void CyberdeckPower::SetProbes(Probes probes) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    probes_ = std::move(probes);
+}
+
+void CyberdeckPower::BatteryNow(int& mv, int& pct) {
+    mv = 0;
+    pct = -1;
+    if (probes_.battery) {
+        probes_.battery(mv, pct);
+    }
+}
+
 void CyberdeckPower::SetScreenAwake(bool awake) {
+    bool enable_backlight = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (awake == screen_awake_) {
@@ -70,9 +85,114 @@ void CyberdeckPower::SetScreenAwake(bool awake) {
         locked_listening_ = listening;
         next_dump_ = 0;
         ApplyLocksLocked(now);  // waking: full clock before the backlight comes back
+        // lock_power.h PlanWake: awake lock, then the backlight enable (EXIO1)
+        // before any frame or fade. PlanLock drops it after the fade (Update).
+        enable_backlight = awake && bl_enable_off_;
+        bl_enable_off_ = false;
+        bl_enable_pending_ = !awake;
+        touch_stop_ = false;
+    }
+    if (enable_backlight && probes_.backlight_enable) {
+        probes_.backlight_enable(true);
+    }
+    int mv = 0, pct = -1;
+    BatteryNow(mv, pct);
+    char line[112];
+    const int64_t now = esp_timer_get_time();
+    if (!awake) {
+        lock_mv_ = mv;
+        lock_pct_ = pct;
+        lock_us_ = now;
+        lockpwr::FormatBatteryLine(line, sizeof(line), "lock", mv, pct, false, 0, 0, 0);
+        ESP_LOGI(TAG, "%s", line);
+        LogSnapshot("lock");
+        // Radios: Wi-Fi OFF in [ SET ] must mean esp_wifi stopped (idempotent).
+        if (probes_.radio_off && !CyberdeckSettings::GetInstance().Get().wifi_enabled) {
+            Application::GetInstance().Schedule([this]() {
+                if (probes_.radio_off) probes_.radio_off();
+            });
+        }
+    } else if (lock_pct_ >= 0) {
+        const int64_t secs = (now - lock_us_) / 1000000;
+        lockpwr::FormatBatteryLine(line, sizeof(line), "wake", mv, pct, true, lock_mv_, lock_pct_, secs);
+        wake_mv_ = mv;
+        wake_pct_ = pct;
+        last_lock_s_ = secs;
+        last_lock_ma_ = lockpwr::EstimateMilliAmps(lock_pct_ - pct, secs);
+        ESP_LOGI(TAG, "%s%s", line, last_lock_ma_ > 0 ? "" : " (too short to estimate mA)");
+        if (last_lock_ma_ > 0) {
+            ESP_LOGI(TAG, "Locked drain estimate: ~%d mA (1000 mAh cell, %% curve)", last_lock_ma_);
+        }
+        LogSnapshot("wake");
     }
     ScheduleWifiPowerSave();
     Update();
+}
+
+void CyberdeckPower::LogSnapshot(const char* tag) {
+    auto* codec = Board::GetInstance().GetAudioCodec();
+    int mv = 0, pct = -1;
+    BatteryNow(mv, pct);
+    bool awake_held, audio_held, bl_off, touch_stop;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        awake_held = awake_held_;
+        audio_held = audio_held_;
+        bl_off = bl_enable_off_;
+        touch_stop = touch_stop_.load();
+    }
+    ESP_LOGI(TAG,
+             "Power %s: battery %d mV %d %%, wifi %s, ble %s, i2s in %s out %s, imu %s, bl duty %u enable %s, "
+             "lcd %s, touch %s, deck_awake %s, deck_audio %s",
+             tag, mv, pct, probes_.wifi ? probes_.wifi() : "?",
+#if defined(CONFIG_BT_ENABLED) && CONFIG_BT_ENABLED
+             CyberdeckSettings::GetInstance().Get().bt_enabled ? "on" : "off",
+#else
+             "not compiled",
+#endif
+             codec != nullptr && codec->input_enabled() ? "on" : "off",
+             codec != nullptr && codec->output_enabled() ? "on" : "off", probes_.imu ? probes_.imu() : "?",
+             static_cast<unsigned>(probes_.backlight_duty ? probes_.backlight_duty() : 0), bl_off ? "low" : "high",
+             LCD_SLEEP_ON_LOCK && !screen_awake_ ? "sleep (SLPIN)" : "on (no frames while locked)",
+             touch_stop ? "stopped (PWR wakes)" : screen_awake_ ? "100 Hz" : "12.5 Hz",
+             awake_held ? "HELD" : "free", audio_held ? "HELD" : "free");
+}
+
+cJSON* CyberdeckPower::StatusJson() {
+    auto* codec = Board::GetInstance().GetAudioCodec();
+    int mv = 0, pct = -1;
+    BatteryNow(mv, pct);
+    cJSON* o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "battery_mv", mv);
+    cJSON_AddNumberToObject(o, "battery_percent", pct);
+    cJSON_AddStringToObject(o, "wifi_state", probes_.wifi ? probes_.wifi() : "unknown");
+#if defined(CONFIG_BT_ENABLED) && CONFIG_BT_ENABLED
+    cJSON_AddStringToObject(o, "ble_state", CyberdeckSettings::GetInstance().Get().bt_enabled ? "on" : "off");
+#else
+    cJSON_AddStringToObject(o, "ble_state", "not compiled");
+#endif
+    cJSON_AddBoolToObject(o, "i2s_active", codec != nullptr && (codec->input_enabled() || codec->output_enabled()));
+    cJSON_AddStringToObject(o, "imu_mode", probes_.imu ? probes_.imu() : "unknown");
+    cJSON_AddNumberToObject(o, "lcd_bl_duty", probes_.backlight_duty ? probes_.backlight_duty() : 0);
+    std::lock_guard<std::mutex> lock(mutex_);
+    cJSON_AddBoolToObject(o, "lcd_bl_enable", !bl_enable_off_);
+    cJSON_AddStringToObject(o, "lcd_sleep_state",
+                            LCD_SLEEP_ON_LOCK && !screen_awake_ ? "sleep" : screen_awake_ ? "on" : "on, no frames");
+    cJSON_AddBoolToObject(o, "screen_locked", !screen_awake_);
+    cJSON_AddBoolToObject(o, "touch_polling", !touch_stop_.load());
+    cJSON_AddBoolToObject(o, "deck_awake_lock", awake_held_);
+    cJSON_AddBoolToObject(o, "deck_audio_lock", audio_held_);
+    cJSON_AddBoolToObject(o, "mic_parked", mic_parked_.load());
+    if (lock_pct_ >= 0) {
+        cJSON_AddNumberToObject(o, "lock_battery_mv", lock_mv_);
+        cJSON_AddNumberToObject(o, "lock_battery_percent", lock_pct_);
+    }
+    if (wake_pct_ >= 0) {
+        cJSON_AddNumberToObject(o, "last_wake_battery_mv", wake_mv_);
+        cJSON_AddNumberToObject(o, "last_lock_seconds", static_cast<double>(last_lock_s_));
+        cJSON_AddNumberToObject(o, "last_lock_estimated_ma", last_lock_ma_);
+    }
+    return o;
 }
 
 void CyberdeckPower::ScheduleWifiPowerSave() {
@@ -120,6 +240,7 @@ void CyberdeckPower::Update() {
     bool power_down = false;
     int64_t locked_for = 0;
     bool dump = false;
+    bool drop_backlight = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         audio_active_ = music_audible || voice_session || clip || (!screen_awake_ && wake_word);
@@ -151,6 +272,19 @@ void CyberdeckPower::Update() {
             last_power_down_us_ = now;
             power_down = true;
         }
+        // Deep standby (lock_power.h): touch polling stops after a long quiet lock.
+        const bool stop = !screen_awake_ &&
+                          (LCD_SLEEP_ON_LOCK ||
+                           lockpwr::DeepStandby((now - asleep_since_us_) / 1000, audio_active_, LOCK_DEEP_STANDBY_S));
+        if (touch_stop_.exchange(stop) != stop && stop) {
+            ESP_LOGI(TAG, "Deep standby: touch polling stops, PWR wakes");
+        }
+        // Backlight enable (EXIO1) off once the fade is over (awake lock gone).
+        if (LOCK_BACKLIGHT_ENABLE_OFF && !screen_awake_ && bl_enable_pending_ && !awake_held_) {
+            bl_enable_pending_ = false;
+            bl_enable_off_ = true;
+            drop_backlight = true;
+        }
         if (!screen_awake_ && next_dump_ < kDumpCount &&
             now - asleep_since_us_ >= kDumpAtUs[next_dump_]) {
             locked_for = now - asleep_since_us_;
@@ -160,8 +294,12 @@ void CyberdeckPower::Update() {
             }
         }
     }
+    if (drop_backlight && probes_.backlight_enable) {
+        probes_.backlight_enable(false);
+    }
     if (dump) {
         LogLockState(locked_for);
+        LogSnapshot("locked");
     }
     if (power_down) {
         app.Schedule([]() {

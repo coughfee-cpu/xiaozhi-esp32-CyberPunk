@@ -1051,6 +1051,74 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `RpgGame::Action` (RPG lock only). Status adds tier, age_stage, weather, active_event,
       chests_ready, life_skills, safehouse_slots, assets {hero, enemy}, credits_today "n/250".
 
+35. **Zero sprite flash, projectile facing, locked drain (PR #46).** Saves unchanged (tama.sav
+    v8, rpg.sav v2).
+    - **Load states** (`asset_state.h`, pure, host-tested): `kUnloaded` / `kLoading` / `kReady` /
+      `kMissing` per SD item; `assets::Decide(state, have_previous)`: ready = SD art, missing =
+      built-in / procedural art, otherwise **hold** the previous SD frame of that actor or draw
+      **nothing**. Never draw the built-in art while an item may still load (that was the flash:
+      the page drew built-in art until `TamaCache::ready()`, then swapped).
+      - `TamaCache`: `pet_state(species)`, `background_state(i)`, `sprite_state(slot, species)`
+        (atomics). `ScanIndex()` lists `/sdcard/tama/pet`, `/tama/bg` and `/tama_sprites` once
+        (readdir), so absent files are `kMissing` at once (no per-file fopen probes); no card =
+        everything `kMissing` immediately (`StartPreload(false)`). `pet()` / `background()`
+        return art per item as soon as it is ready (not after the whole preload).
+      - `TamaPage`: `PetFrame` returns the SD frame (copied into `held_`), `held_` while the
+        set loads, nullptr (habitat skips the pet; `RenderSleeper` waits) or the built-in art
+        only when confirmed missing. `FoeFrame` / 2v2 extras draw nothing until settled; an SD
+        room keeps the previous / dark room while loading; festival rooms are procedural.
+        `RenderBattle` re-runs `LoadFoe` each frame (cheap once loaded).
+      - `RpgPage::Tick` holds a dark `LOADING` lane until `RpgCache::ready()` (procedural art
+        only for what the card doesn't have).
+    - **Two tiers** (`kTier1CapMs` 1500, `kTier1PollMs` 20, `Tier1Step`, `kPreloadOrder`):
+      Tier 1 waits for `TamaGame::loaded()` / `RpgGame::loaded()` (never longer than 1.5 s),
+      then loads the active pet's frame set + `/sdcard/tama/pet` sheet, the active job's hero
+      strip (or `hero_00`) and the equipped weapon icon; Tier 2 = everything else (rooms, food,
+      shots, other sheets, evo rules / tables, NPCs, enemies, maps). `RpgCache` reads
+      `index.txt` **once** into a PSRAM list both tiers walk. Encounter warm-up: `WarmFoe()`
+      (VS screen shown) requests slot 1 for the waiting wild foe / adventure foe / cup foe.
+      Sheets are read whole (one fread) into PSRAM, then split. Log: `Tier 1 in N ms`.
+    - **pack.bin** (optional, `tools/convert_tama_sprites.py` writes it by default, `--no-pack`
+      skips, `--repack DIR` rebuilds): `"TPK1"` u16 32 u16 32 u32 mask + frames in pose order
+      (+ a 16 x 16 shot, bit 31); one fopen instead of up to 19. `ParsePackHeader` is pure; the
+      loose `.bin` files stay supported, pack wins. `convert_tama_fx.py --single` refreshes an
+      existing pack's shot.
+    - **Projectile facing** (`sprite_facing.h`): every projectile sheet natively points
+      **left** (`tama::kShotArtFacesLeft`); `ProjectileFlip(art_faces_left, dx)` =
+      `MirrorFor(dx < 0, art_faces_left)`: left art flips only when it travels right. RPG
+      `proj_NN` entries are left unless tagged `right` in `index.txt`
+      (`ProjectileArtFacesLeft`); the converter writes ` left` (`--proj-face`). The procedural
+      RPG shot faces right (unchanged). Fighter facing (`MirrorFor(!mine, art_left)`, PR #32)
+      was already right: before PR #46 the TAMA page mirrored only the foe's shot, so with
+      left art **both** shots flew backwards.
+    - **Locked power** (`lock_power.h`, pure: `PlanLock` / `PlanWake` step order,
+      `DeepStandby`, `Es7210Healthy`, `FormatBatteryLine`, `EstimateMilliAmps`):
+      - lock: backlight 0 (the 40 % duty floor is for the lit screen only) -> LVGL timers
+        paused -> touch 80 ms -> [panel sleep with the toggle] -> awake PM lock released after
+        the fade -> radio check (Wi-Fi OFF in [ SET ] = `esp_wifi` stopped; BT not compiled) ->
+        codecs closed (no PA pin; `PowerDownIdleAudio`) -> IMU FIFO -> **EXIO1 (backlight
+        enable) low** (`LOCK_BACKLIGHT_ENABLE_OFF` 1, after the awake lock is gone).
+      - wake: awake lock -> EXIO1 high -> [SLPOUT + `LCD_SLPOUT_DELAY_MS` 150 settle] -> touch
+        100 Hz -> LVGL resumes -> fresh frame -> [DISPON] -> backlight fade -> ES7210 chip id
+        read-back (`CyberdeckAudioCodec::EnableInput`, 0x3D / 0x3E = 0x72 / 0x10; one close /
+        reopen if wrong) -> IMU normal.
+      - **Deep standby:** locked `LOCK_DEEP_STANDBY_S` 300 s with no audio (music, clip, voice,
+        locked wake word) -> the touch read timer stops (`touch_should_stop()` ->
+        `SetTouchReadPaused` in `OnSleepCheck`); PWR wakes. The double tap works for the first
+        5 minutes of a lock; `LCD_SLEEP_ON_LOCK 1` stops touch at once (same chip).
+      - **Diagnostics:** `Power lock|locked|wake:` lines (battery mV / %, wifi, ble, i2s in /
+        out, imu mode, bl duty + enable, lcd, touch, PM locks) at lock, with the 3 / 20 / 60 s
+        `esp_pm_dump_locks` dumps (task context only) and at wake; `Battery lock: ...` /
+        `Battery wake: ... (-13 mV, -1 % in 312 s)` + `Locked drain estimate: ~N mA`;
+        `self.cyberdeck.get_status.power`. Board probes via `CyberdeckPower::SetProbes`.
+      - `skip_unhandled_events` on the periodic RTC sync esp_timer.
+      - **FIFO step clock:** `FifoClock` (`motion_detect.h`) timestamps each FIFO burst by
+        sample count (contiguous 16 ms steps, resync on overflow / drift), so burst reads count
+        exactly what continuous polling counts (host-tested with jittered bursts).
+    - **`LCD_SLEEP_ON_LOCK` stays 0** (rule 17). It is now the documented rollback / experiment
+      toggle: with 1 the wake runs SLPOUT -> 150 ms -> frame -> DISPON -> backlight, and touch
+      stops while locked. Only flip it after a hardware test shows a clean wake.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1218,12 +1286,19 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   5-tier loot + Relic pity + SALVAGE ALL, Anya Data-Snacks, shared TAMA wallet (`earn::kRpg`),
   pet-care buff, step Athletics XP, `rpg` NVS + `/sdcard/save/rpg.sav`, optional SD art from
   `scripts/convert_rpg_sprites.py` (§0.2 rule 33, §6). On-device check pending.
-- **Phase 4B — Complete in code (this PR); on-device check pending:** hand-pixelled heroes for
+- **Phase 4B — Complete in code (PR #45); on-device check pending:** hand-pixelled heroes for
   the 5 jobs (11 poses, tier trims / capes, rarity-tinted weapons), Tier 2 / 3 promotions with
   trophy prestige, 6 life skills + halal cooking into TAMA FEED + crafting, deterministic weather
   and world events, RTC aging, daily step chests, a 3-spot Safehouse of TAMA FURN pieces with REST
   and an ANYA accent, optional SD hero / enemy strips + converter presets, `self.rpg.claim_chests`
   / `self.rpg.action`, rpg.sav v2 (§0.2 rule 34). **Phase 4 is complete in code.**
+
+- **Sprite flash, projectile facing, locked drain (PR #46):** SD load states + Tier 1 preload
+  (no built-in art before SD art), optional `pack.bin` frame sets, left-native projectiles
+  pointing at their targets (TAMA 1v1 / 2v2 / ADVENTURE / COLOSSEUM, RPG), lock / wake power
+  diagnostics + mA estimate + MCP `power`, EXIO1 off while locked, deep standby touch stop,
+  ES7210 read-back, burst-accurate FIFO step clock (§0.2 rule 35). On-device check pending
+  (live locked mA, deep standby, EXIO1, Tier 1 timing, pack loading, ES7210 check).
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
@@ -1285,6 +1360,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     in at boot (no hot-plug); the pet file can be up to a minute older than NVS
   - Wi-Fi credentials, the music API and step counts aren't mirrored
 - **Screen lock:**
+  - the locked current after PR #46 (EXIO1 off, deep standby) is unmeasured: compare the
+    `Battery wake` mV / mA lines before and after; `LCD_SLEEP_ON_LOCK 1` is untested since PR #22
+  - after 5 minutes locked (deep standby) only PWR wakes: the double tap is off until then
+  - while SD art loads, a pet / foe / room can show blank for up to the Tier 1 cap (1.5 s) on a
+    slow card instead of the built-in art
   - shakes and lifts aren't detected while locked (no DIZZY, and the late-night
     Glitch-Phantom lift event needs the screen awake)
   - with LOCK VOICE WAKE off the ES7210 and ES8311 close right after locking, and

@@ -121,7 +121,7 @@ void AnyaBehaviorManager::SetLowPower(bool low_power) {
         // every sample, drained once a second.
         fifo_steps_ = imu_ != nullptr && imu_->EnterLowPower();
         locked_steps_ = StepDetector();
-        fifo_last_ms_ = 0;
+        fifo_clock_.Reset();
         locked_step_total_ = 0;
         ESP_LOGI(TAG, "Screen locked: IMU %s",
                  fifo_steps_ ? "accel 62.5 Hz FIFO, steps drained every 1 s, 2 Hz loop"
@@ -163,19 +163,14 @@ void AnyaBehaviorManager::DrainStepFifo() {
     if (n <= 0) {
         return;
     }
-    // The newest sample was taken about now; the others are 16 ms apart before
-    // it. Timestamps never go backwards (the detector measures step intervals).
+    // Sample-counted timestamps (motion_detect.h FifoClock): bursts line up
+    // exactly like continuous 62.5 Hz polling, whatever the drain jitter.
     int64_t now_us = esp_timer_get_time();
-    int64_t newest_ms = now_us / 1000;
-    int64_t t = newest_ms - static_cast<int64_t>(n - 1) * Qmi8658::kLowPowerSampleMs;
-    if (t <= fifo_last_ms_) {
-        t = fifo_last_ms_ + Qmi8658::kLowPowerSampleMs;
-    }
+    int64_t t = fifo_clock_.Burst(n, now_us / 1000);
     int added = 0;
     for (int i = 0; i < n; i++, t += Qmi8658::kLowPowerSampleMs) {
         added += locked_steps_.Feed(fifo_mag_[i], t);
     }
-    fifo_last_ms_ = t - Qmi8658::kLowPowerSampleMs;
     locked_step_total_ += added;
     AddSteps(added, now_us);
 }

@@ -186,6 +186,7 @@ private:
     DoubleTapDetector unlock_tap_{LOCK_DOUBLE_TAP_MS * 1000LL, LOCK_DOUBLE_TAP_PX,
                                   LOCK_TAP_DEBOUNCE_MS * 1000LL, LOCK_TAP_MAX_HOLD_MS * 1000LL};
     std::atomic<bool> asleep_{false};
+    bool touch_paused_ = false;  // deep standby: touch read timer stopped (PR #46, LVGL task)
     bool was_in_chat_ = false;  // OnSleepCheck: last state was listening / speaking
     bool system_message_shown_ = false;  // an alert is in the subtitle box
     lv_timer_t* ui_timer_ = nullptr;

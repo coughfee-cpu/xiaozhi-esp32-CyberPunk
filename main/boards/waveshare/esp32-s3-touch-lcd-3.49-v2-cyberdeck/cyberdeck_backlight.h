@@ -30,6 +30,12 @@ public:
     // brightness so sleep/wake and reboots restore it.
     bool TakeExternalLevel(uint8_t& percent);
 
+    // Diagnostics (PR #46): the LEDC duty now (0..1023, 10-bit) and the level
+    // the fade is heading for. Locked: both 0 (the duty floor applies only to
+    // an unlocked, lit screen).
+    uint32_t duty() const;
+    uint8_t level_target() const { return level_target_; }
+
 protected:
     void SetBrightnessImpl(uint8_t brightness) override;
 

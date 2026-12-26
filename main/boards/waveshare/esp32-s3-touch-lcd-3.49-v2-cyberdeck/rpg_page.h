@@ -95,6 +95,7 @@ private:
     int held_dir_ = 0;          // finger held on a lane edge: keep walking
     bool drawer_open_ = false;
     bool dirty_ = false;
+    bool loading_drawn_ = false;  // PR #46: dark LOADING lane until RpgCache is ready
     bool cache_applied_ = false;
     bool yen_ = false;          // the theme font has the yen glyph
     uint32_t hud_wallet_ = UINT32_MAX;

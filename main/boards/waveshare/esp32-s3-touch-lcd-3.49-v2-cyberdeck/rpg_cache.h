@@ -26,9 +26,14 @@ public:
         bool ok() const { return px != nullptr; }
     };
 
-    void StartPreload();  // LateInitialize(), after SdVoice::Mount()
+    // LateInitialize(), after SdVoice::Mount(). sd_mounted false: ready at once,
+    // every asset missing (procedural art). PR #46: index.txt is read once,
+    // Tier 1 (active hero strip + equipped weapon icon) loads before Tier 2.
+    void StartPreload(bool sd_mounted);
     bool ready() const { return ready_.load(std::memory_order_acquire); }
     int files() const { return files_; }
+    int tier1_ms() const { return tier1_ms_; }
+    int tier2_ms() const { return tier2_ms_; }
 
     // Valid after ready(); empty Image when the card has no override.
     const Image& weapon(int kind) const;      // 24 x 24
@@ -47,11 +52,15 @@ public:
 private:
     RpgCache() = default;
     void Load();
+    void LoadEntry(const rpg::index::Entry& e);
+    static bool IsTier1(const rpg::index::Entry& e, int job, int weapon);
     static bool LoadImage(const char* path, Image& out, int max_w, int max_h, int need_w, int need_h);
 
     std::atomic<bool> ready_{false};
     bool started_ = false;
     int files_ = 0;
+    int tier1_ms_ = -1;
+    int tier2_ms_ = -1;
     Image weapons_[rpg::index::kMaxWeapons];
     Image projectiles_[rpg::index::kMaxProjectiles];
     Image fx_[2];

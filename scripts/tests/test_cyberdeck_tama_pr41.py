@@ -582,7 +582,7 @@ class TamaPr41WiringTest(unittest.TestCase):
         self.assertIn("UpdateOutingCard();", tick)
         self.assertIn("outing_cd_ms_ = lv_tick_get();", tick)
         render = _body(self.page, "void TamaPage::Render() {", "\nvoid TamaPage::RenderSleeper")
-        self.assertEqual(render.count("DrawOutingBadge();"), 2)  # awake and asleep paths
+        self.assertEqual(render.count("DrawOutingBadge();"), 3)  # awake, asleep, SD art loading (PR #46)
         badge = _body(self.page, "void TamaPage::DrawOutingBadge() {", "\n}\n")
         self.assertIn("fight_shown()", badge)  # never over the shot meter / HP bars
         self.assertIn("constexpr int kX = kHabW - 27, kY = 67;", badge)  # under the light button

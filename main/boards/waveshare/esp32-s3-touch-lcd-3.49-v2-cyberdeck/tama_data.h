@@ -353,6 +353,9 @@ inline int Advantage(Attr a, Attr b) {
 // folder's own shot.bin overrides this (TamaCache::shot).
 constexpr int kShots = 44;
 constexpr int kShotSize = 16;
+// Every TAMA shot sheet (fx/shot_NN.bin, <species>/shot.bin) is drawn pointing
+// LEFT; the page mirrors it only when it flies right (sprite_facing.h).
+constexpr bool kShotArtFacesLeft = true;
 inline int ShotFor(int egg, int local) {
     if (!AtLeast(StageOf(local), Stage::kTeen)) return 0;
     return (egg * 5 + local) % (kShots - 1) + 1;

@@ -166,7 +166,16 @@ ES7210 reference channel. The Cyberdeck differences are:
   released during boot).
 - **Checking the locked current:** the serial log prints a `Locked N s:` line and the
   list of power-management locks 3 s, 20 s and 60 s after each lock. Locked and idle,
-  nothing should hold the CPU or the audio path.
+  nothing should hold the CPU or the audio path. Since PR #46 a `Power lock:` /
+  `Power wake:` line lists battery mV / %, Wi-Fi, BLE, I2S, the motion sensor mode,
+  backlight duty / enable, panel and touch state, and `Battery wake: 3861 mV 60 % (-13 mV,
+  -1 % in 312 s)` plus `Locked drain estimate: ~N mA` compare the battery at lock and wake.
+  The same values are in `self.cyberdeck.get_status` under `power`.
+- **Deeper standby (PR #46):** the backlight driver's enable line also switches off while
+  locked, and after 5 minutes locked with nothing playing the touch controller stops being
+  polled: then only PWR unlocks (the double tap works for the first 5 minutes). When the
+  microphones come back after a lock, the ES7210 is checked and re-initialised if it lost its
+  setup.
 
 ### Boot and voice sessions
 
@@ -563,14 +572,22 @@ ES7210 reference channel. The Cyberdeck differences are:
   its own shots) in battles: a folder without `facing.txt` (converted before it
   existed) is taken as facing left, unless `/sdcard/tama_sprites/facing.txt`
   says otherwise. Only convert art you have the rights to use.
+- **Loading without the flash (PR #46):** the deck lists the card's sprite folders once at
+  boot and loads the current pet's frames (and the RPG hero + weapon) first, within about
+  1.5 s; until a frame set is in memory the pet is held / left out instead of showing the
+  built-in art for a moment. The built-in art only appears for what the card doesn't have.
+  The converter also writes `pack.bin` (all poses + `shot.bin` in one file, faster to load;
+  `--no-pack` to skip, `--repack <card>/tama_sprites` to add it to existing folders).
 - **Battle projectiles (optional):** `/sdcard/tama_sprites/fx/shot_00.bin` ..
   `shot_43.bin` (16 × 16 TMA1, loaded into PSRAM with the other SD art).
   Stage I-II pets always blow `shot_00` (the bubble); Stage III and later use
   `shot_<(egg × 5 + slot) mod 43 + 1>`, where egg is 0-6 and slot is the `NN` of
   the species id. A species folder can hold its own
   `/sdcard/tama_sprites/egg<E>_<NN>/shot.bin`, which wins. The shot flies in an
-  arc from the attacker's attack pose to the defender, drawn 2× (mirrored when
-  the foe fires). Dark pixels take the attacker's accent colour, so monochrome
+  arc from the attacker's attack pose to the defender, drawn 2×. Shot icons are
+  taken to point left (like most icon sheets) and are mirrored whenever they fly right,
+  so every shot points at its target: the player's toward the foe, the foe's back
+  (PR #46; before, both flew backwards). Dark pixels take the attacker's accent colour, so monochrome
   icons show up on the dark arenas. A CRITICAL is drawn 3× and flickers white /
   hot pink. A missing file uses the built-in glowing orb. Make the set from your
   own icon sheet with
@@ -855,7 +872,8 @@ labelled). Fix a bad crop with `--dump-manifest boxes.json`, edit the boxes, the
 `--manifest boxes.json`. Each written item is printed with its source box, scale and output
 size, and warnings flag merged-looking or too-small crops. Copy `out_sd/rpg_assets/` to the card.
 It writes `index.txt` (`id=path [left|right]`), `weapons/wpn_NN.bin` (24 × 24),
-`weapons/proj_NN.bin` (16 × 16), `weapons/fx_exp_*.bin` and `npcs/<id>.bin` (three 32 × 32
+`weapons/proj_NN.bin` (16 × 16; drawn pointing left unless `index.txt` tags the entry
+`right`, and flipped to point where it flies), `weapons/fx_exp_*.bin` and `npcs/<id>.bin` (three 32 × 32
 frames), `hero/<id>.bin` (up to 11 × 32 × 32) and `enemies/<id>.bin` (idle | step |
 telegraph). `/sdcard/maps/zone_1.bin` .. `zone_5.bin` (TMA1, 96 px high) replace the far skyline.
 Anything missing is drawn procedurally.

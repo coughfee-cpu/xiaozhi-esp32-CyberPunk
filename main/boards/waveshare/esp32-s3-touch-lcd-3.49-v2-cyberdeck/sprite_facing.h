@@ -63,4 +63,15 @@ constexpr bool FacesLeft(Facing folder, Facing root) {
 // Mirror flag for a Blit so the art faces the logical direction.
 constexpr bool MirrorFor(bool want_left, bool art_faces_left) { return want_left != art_faces_left; }
 
+// Projectiles (PR #46): every TAMA shot (fx/shot_NN.bin, <species>/shot.bin)
+// and every SD RPG proj_NN.bin is drawn pointing LEFT ("<-") unless its
+// index.txt entry says "right". A shot must point where it travels:
+//   left-facing art:  dx < 0 -> no mirror,  dx > 0 -> mirror
+//   right-facing art: dx > 0 -> no mirror,  dx < 0 -> mirror
+// dx == 0 counts as travelling right. Before PR #46 the TAMA page mirrored
+// the foe's shot and not the pet's, so both flew backwards.
+constexpr bool ProjectileFlip(bool art_faces_left, int dx) { return MirrorFor(dx < 0, art_faces_left); }
+// Native facing of SD projectile art: left unless the entry says right.
+constexpr bool ProjectileArtFacesLeft(Facing tag) { return tag != Facing::kRight; }
+
 }  // namespace tama
