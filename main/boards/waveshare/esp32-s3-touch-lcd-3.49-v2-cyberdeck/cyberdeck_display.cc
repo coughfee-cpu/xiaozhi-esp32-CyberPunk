@@ -1177,7 +1177,7 @@ void CyberdeckDisplay::ResetUiDiagWindow() {
 }
 
 void CyberdeckDisplay::UpdateGameRealtime() {
-    const bool on = !asleep_ && framepolicy::GameRealtime(active_tab_ == kTabTama, tama_page_.fight_shown(),
+    const bool on = !asleep_ && framepolicy::GameRealtime(active_tab_ == kTabTama, tama_page_.fight_on_screen(),
                                                           active_tab_ == kTabRpg, rpg_page_.in_combat());
     CyberdeckPower::GetInstance().SetGameRealtime(on);
 }

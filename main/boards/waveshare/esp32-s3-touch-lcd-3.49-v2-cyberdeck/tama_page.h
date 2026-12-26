@@ -37,6 +37,8 @@ public:
     static constexpr uint32_t kBattleTickMs = 40;  // 25 FPS while the gauge sweeps
     // The owner re-times the page timer to this after every Tick().
     uint32_t period_ms() const { return fight_shown() ? kBattleTickMs : kTickMs; }
+    // PR #49: a fight is on the VS screen (wake word GAME park).
+    bool fight_on_screen() const { return fight_shown(); }
     // PR #48: habitat frames not invalidated because they matched the last one.
     uint32_t habitat_skipped() const { return habitat_gate_.skipped(); }
 
