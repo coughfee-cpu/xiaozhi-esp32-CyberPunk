@@ -1,5 +1,6 @@
 #include "sd_voice.h"
 
+#include <dirent.h>
 #include <sys/stat.h>
 #include <algorithm>
 #include <cstdio>
@@ -7,12 +8,15 @@
 #include <vector>
 
 #include <driver/sdmmc_host.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_random.h>
 #include <esp_vfs_fat.h>
+#include <freertos/task.h>
 #include <sdmmc_cmd.h>
 
 #include "application.h"
+#include "audio_guard.h"
 #include "audio_codec.h"
 #include "board.h"
 #include "config.h"
@@ -20,8 +24,11 @@
 #define TAG "SdVoice"
 
 namespace {
+// The event name only: the file is resolved on the sd_voice task (PR #48), so
+// the caller (an LVGL callback for the portrait long press) never touches the
+// card.
 struct ClipRequest {
-    char path[96];
+    char event[32];
 };
 
 bool FileExists(const std::string& path) {
@@ -66,17 +73,53 @@ bool SdVoice::Mount() {
     mounted_ = true;
     ESP_LOGI(TAG, "MicroSD mounted at %s", SD_MOUNT_POINT);
 
+    ScanClips();
     queue_ = xQueueCreate(2, sizeof(ClipRequest));
-    if (queue_ == nullptr ||
-        xTaskCreate([](void* arg) { static_cast<SdVoice*>(arg)->Task(); }, "sd_voice",
-                    SD_VOICE_TASK_STACK, this, 3, nullptr) != pdPASS) {
+    // PR #48: the stack lives in PSRAM (8 KB of internal SRAM back for Wi-Fi +
+    // the wake word); the task reads the card and writes PCM, no flash writes.
+    auto* stack = static_cast<StackType_t*>(heap_caps_malloc(SD_VOICE_TASK_STACK, MALLOC_CAP_SPIRAM));
+    auto* tcb = static_cast<StaticTask_t*>(heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    TaskHandle_t task = nullptr;
+    if (queue_ != nullptr && stack != nullptr && tcb != nullptr) {
+        task = xTaskCreateStaticPinnedToCore([](void* arg) { static_cast<SdVoice*>(arg)->Task(); }, "sd_voice",
+                                             SD_VOICE_TASK_STACK, this, 3, stack, tcb, tskNO_AFFINITY);
+    }
+    if (task == nullptr) {
         ESP_LOGE(TAG, "Failed to start SD voice task");
+        heap_caps_free(stack);
+        heap_caps_free(tcb);
         if (queue_ != nullptr) {
             vQueueDelete(queue_);
             queue_ = nullptr;
         }
     }
     return true;
+}
+
+// /sdcard/voice is listed once at mount (LateInitialize, not an LVGL callback).
+void SdVoice::ScanClips() {
+    const std::string dir = std::string(SD_MOUNT_POINT) + "/voice";
+    DIR* d = opendir(dir.c_str());
+    if (d == nullptr) {
+        ESP_LOGI(TAG, "No %s folder: offline voice clips are off", dir.c_str());
+        return;
+    }
+    while (struct dirent* e = readdir(d)) {
+        if (e->d_name[0] != '.') {
+            clip_files_.emplace_back(e->d_name);
+        }
+    }
+    closedir(d);
+    ESP_LOGI(TAG, "%u file(s) in %s", static_cast<unsigned>(clip_files_.size()), dir.c_str());
+}
+
+bool SdVoice::HasClip(const std::string& event) const {
+    for (const auto& f : clip_files_) {
+        if (audioguard::ClipMatches(f.c_str(), event.c_str())) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::string SdVoice::ResolveClip(const std::string& event) {
@@ -106,13 +149,18 @@ bool SdVoice::PlayVoice(const std::string& event) {
     if (app.GetDeviceState() != kDeviceStateIdle || !app.GetAudioService().IsPlaybackIdle()) {
         return false;
     }
-    std::string path = ResolveClip(event);
-    if (path.empty()) {
-        ESP_LOGW(TAG, "No clip for event '%s'", event.c_str());
+    // Clips are optional (e.g. "henshin" for the BOOT / portrait long press):
+    // a missing one is logged once per event, never on every press.
+    if (!HasClip(event)) {
+        std::lock_guard<std::mutex> lock(missing_mutex_);
+        if (std::find(missing_logged_.begin(), missing_logged_.end(), event) == missing_logged_.end()) {
+            missing_logged_.push_back(event);
+            ESP_LOGI(TAG, "No optional clip /voice/%s{_master,_coughfee,}.wav (logged once)", event.c_str());
+        }
         return false;
     }
     ClipRequest req = {};
-    strncpy(req.path, path.c_str(), sizeof(req.path) - 1);
+    strncpy(req.event, event.c_str(), sizeof(req.event) - 1);
     return xQueueSend(queue_, &req, 0) == pdTRUE;
 }
 
@@ -126,9 +174,13 @@ void SdVoice::Task() {
         if (codec == nullptr) {
             continue;
         }
+        const std::string path = ResolveClip(req.event);  // card access on this task only
+        if (path.empty()) {
+            continue;
+        }
         playing_ = true;
         stop_requested_ = false;
-        PlayWav(req.path, codec);
+        PlayWav(path, codec);
         playing_ = false;
     }
 }

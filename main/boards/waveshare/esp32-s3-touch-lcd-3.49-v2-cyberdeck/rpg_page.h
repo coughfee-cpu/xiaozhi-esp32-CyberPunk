@@ -7,6 +7,7 @@
 #include <functional>
 #include <utility>
 
+#include "audio_guard.h"
 #include "rpg_render.h"
 
 // [ RPG ] tab (Phase 4A): side-scrolling lane on the left (kLaneW x 150,
@@ -80,6 +81,7 @@ private:
     lv_obj_t* chest_count_ = nullptr;
 
     uint16_t* frame_ = nullptr;     // kLaneW x kLaneH (PSRAM)
+    audioguard::RedrawGate lane_gate_;  // PR #48: an unchanged lane frame isn't invalidated
     uint16_t* pool_ = nullptr;      // procedural art (PSRAM)
     uint16_t* icons_ = nullptr;     // drawer icons on the panel colour (PSRAM)
     lv_image_dsc_t lane_dsc_{};

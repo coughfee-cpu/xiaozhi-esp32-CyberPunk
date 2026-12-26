@@ -186,6 +186,16 @@ ES7210 reference channel. The Cyberdeck differences are:
   for a lock of at least 15 minutes on battery whose mV and % agree (otherwise `none (<why>)`).
   The shown % moves 1 % per 5 s at most (only upward on USB), so it can lag the voltage.
 
+- **Wi-Fi / wake word lag fixes (PR #48):** with Wi-Fi and the wake word running, the first
+  TAMA sound used to reconfigure the speaker channel under the live microphone; the mic task
+  then spun, the wake word buffer overflowed (`AFE(FEED) full`), the watchdog fired and TAMA
+  sounds stayed silent until the ANYA tab. Now the speaker opens together with the mic while
+  the screen is awake, a failing mic read sleeps instead of spinning, the wake word and sound
+  decoder run above the UI, sounds go through a small queue (dropped after 0.4 s instead of
+  playing late), the hidden ANYA portrait and unchanged TAMA / RPG frames aren't redrawn, and
+  a `UI diag` line (fps, free SRAM, codec, sound queue) is logged on each tab switch and every
+  30 s. A missing optional clip such as `henshin` is noted once.
+
 ### Boot and voice sessions
 
 - The screen always starts unlocked. The backlight comes on at your saved brightness

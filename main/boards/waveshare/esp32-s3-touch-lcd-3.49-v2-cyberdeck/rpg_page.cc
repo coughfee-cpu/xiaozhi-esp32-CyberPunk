@@ -992,5 +992,9 @@ void RpgPage::Tick() {
     UpdateHud();
     if (drawer_open_) return;  // the drawer covers the lane: no need to compose
     RpgGame::GetInstance().Run([&](Engine& eng) { render::ComposeLane(frame_, eng, assets_, fx_, tick_); });
-    lv_obj_invalidate(lane_);
+    // PR #48: FULL render redraws the whole screen per invalidation; skip a
+    // lane frame identical to the last one.
+    if (lane_gate_.Changed(audioguard::HashFrame(frame_, static_cast<size_t>(art::kLaneW) * art::kLaneH), false)) {
+        lv_obj_invalidate(lane_);
+    }
 }

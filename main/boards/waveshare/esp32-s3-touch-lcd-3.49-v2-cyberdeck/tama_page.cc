@@ -2360,7 +2360,10 @@ void TamaPage::Tick() {
         UpdateRoaming();
         Render();
     }
-    if (habitat_img_ != nullptr) {
+    // PR #48: invalidate only a changed frame (a hidden page / a woken screen
+    // is redrawn whole by LVGL anyway). ~46k pixels hashed: well under 1 ms.
+    if (habitat_img_ != nullptr &&
+        habitat_gate_.Changed(audioguard::HashFrame(frame_, static_cast<size_t>(kHabW) * kHabH), false)) {
         lv_obj_invalidate(habitat_img_);
     }
 

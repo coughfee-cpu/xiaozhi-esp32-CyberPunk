@@ -6,6 +6,7 @@
 
 #include <lvgl.h>
 
+#include "audio_guard.h"
 #include "tama_art.h"
 #include "tama_battle.h"
 #include "tama_engine.h"
@@ -35,6 +36,8 @@ public:
     static constexpr uint32_t kBattleTickMs = 40;  // 25 FPS while the gauge sweeps
     // The owner re-times the page timer to this after every Tick().
     uint32_t period_ms() const { return fight_shown() ? kBattleTickMs : kTickMs; }
+    // PR #48: habitat frames not invalidated because they matched the last one.
+    uint32_t habitat_skipped() const { return habitat_gate_.skipped(); }
 
     void Build(lv_obj_t* page);
     void Tick();
@@ -201,6 +204,9 @@ private:
 
     // PSRAM buffers
     uint16_t* frame_ = nullptr;      // 400 x 116 composited frame
+    // PR #48: FULL render redraws the whole screen for any invalidation, so an
+    // unchanged habitat frame (pet standing still, asleep) is not invalidated.
+    audioguard::RedrawGate habitat_gate_;
     uint16_t* room_ = nullptr;       // 400 x 116 background cache
     uint16_t* pet_[2] = {};          // 32 x 32 frames
     uint16_t* furn_ = nullptr;       // kFurnW x kFurnH placed furniture (PR #42)

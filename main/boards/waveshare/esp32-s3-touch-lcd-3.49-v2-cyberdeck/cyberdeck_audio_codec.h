@@ -11,7 +11,11 @@
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <esp_timer.h>
 
+#include <atomic>
+
+#include "audio_guard.h"
 #include "codecs/box_audio_codec.h"
 #include "lock_power.h"
 
@@ -170,33 +174,77 @@ public:
           i2c_bus_(static_cast<i2c_master_bus_handle_t>(i2c_master_handle)),
           es7210_addr_(es7210_addr) {}
 
+    // PR #48: every open / close runs an audio_guard.h plan under power_mutex_:
+    // TX (the duplex clock master) is configured before RX, so esp_codec_dev
+    // never re-slots TX under a running TDM RX; channels PR #47 forced off are
+    // enabled again just before esp_codec_dev's open disables them (no
+    // "channel has not been enabled yet" errors); and while the screen is awake
+    // the output stays open as long as the input runs (no mid-stream TX
+    // reconfiguration on the first sound, SFX start at once).
+    //
     // The ES7210 is closed while the screen is locked (rule 20). After a long
     // standby, check that it answers with its chip id when the mic comes back
     // (lock_power.h Es7210Healthy) and close / reopen it once if it doesn't,
     // so a mic that lost its state never leaves the wake word deaf.
     void EnableInput(bool enable) override {
         std::lock_guard<std::mutex> lock(power_mutex_);
-        const bool was_enabled = input_enabled();
-        BoxAudioCodec::EnableInput(enable);
+        const audioguard::DuplexState state = DuplexStateLocked();
         if (!enable) {
-            if (was_enabled) {
-                ForceI2sOffIfIdleLocked();
-            }
+            RunPlanLocked(audioguard::PlanCloseInput(state));
             return;
         }
-        if (was_enabled || !input_enabled()) {
+        if (state.in_open) {
             return;
         }
-        i2s_forced_off_ = false;
+        RunPlanLocked(audioguard::PlanOpenInput(state));
+        if (!input_enabled()) {
+            return;
+        }
+        pacer_.Reset(esp_timer_get_time());
         if (Es7210Ok()) {
             return;
         }
         ESP_LOGW("CyberdeckCodec", "ES7210 chip id check failed after enable: re-initialising");
         BoxAudioCodec::EnableInput(false);
         vTaskDelay(2);
+        EnsureChannelLocked(rx_handle_);
+        EnsureChannelLocked(tx_handle_);
         BoxAudioCodec::EnableInput(true);
         ESP_LOGI("CyberdeckCodec", "ES7210 re-init %s", Es7210Ok() ? "ok" : "failed (mic may be silent)");
     }
+
+    // Screen awake (CyberdeckPower::SetScreenAwake): keep the output open with
+    // the input. Off while locked, so the codecs still close (rule 20, PR #47).
+    void SetKeepOutputWithInput(bool keep) { keep_output_.store(keep); }
+
+    // audio_input (prio 8, core 0) reads through here. BoxAudioCodec::Read
+    // returns 0 for a failed / closed read; either way the task sleeps instead
+    // of spinning, and reads that run ahead of the wall clock (a broken RX
+    // clock) are paced back to real time (audio_guard.h InputPacer).
+    int Read(int16_t* dest, int samples) override {
+        const int got = BoxAudioCodec::Read(dest, samples);
+        if (got <= 0) {
+            vTaskDelay(audioguard::SleepTicks(pacer_.OnError(), configTICK_RATE_HZ));
+            return 0;
+        }
+        const int channels = input_channels() > 0 ? input_channels() : 1;
+        const int64_t now = esp_timer_get_time();
+        const int sleep_ms = pacer_.OnRead(now, static_cast<uint32_t>(got / channels),
+                                           static_cast<uint32_t>(input_sample_rate()));
+        if (sleep_ms > 0) {
+            if (now - last_pace_log_us_ > 10 * 1000 * 1000) {
+                last_pace_log_us_ = now;
+                ESP_LOGW("CyberdeckCodec", "audio_input ran ahead of real time: paced %d ms (throttled %u, errors %u)",
+                         sleep_ms, static_cast<unsigned>(pacer_.throttled()), static_cast<unsigned>(pacer_.errors()));
+            }
+            vTaskDelay(audioguard::SleepTicks(sleep_ms, configTICK_RATE_HZ));
+        }
+        return got;
+    }
+    uint32_t input_throttled() const { return pacer_.throttled(); }
+    uint32_t input_errors() const { return pacer_.errors(); }
+    uint32_t i2s_reenabled() const { return reenabled_.load(); }
+    uint32_t output_close_deferred() const { return deferred_.load(); }
 
     // PR #47: both I2S channels are off (no "i2s_driver" PM lock) once both
     // codec devices are closed. Diagnostics read this.
@@ -227,24 +275,77 @@ public:
 
     void EnableOutput(bool enable) override {
         std::lock_guard<std::mutex> lock(power_mutex_);
-        bool was_enabled = output_enabled();
-        BoxAudioCodec::EnableOutput(enable);
-        if (!enable) {
-            if (was_enabled) {
-                ForceI2sOffIfIdleLocked();
-            }
-            return;
-        }
-        if (!was_enabled && output_enabled()) {
-            i2s_forced_off_ = false;
-            high_pass_ = HighPass150(output_sample_rate());
-            limiter_ = PeakLimiter(output_sample_rate());
-            std::vector<int16_t> silence(AUDIO_CODEC_DMA_DESC_NUM * AUDIO_CODEC_DMA_FRAME_NUM, 0);
-            BoxAudioCodec::OutputData(silence);
-        }
+        const audioguard::DuplexState state = DuplexStateLocked();
+        RunPlanLocked(enable ? audioguard::PlanOpenOutput(state) : audioguard::PlanCloseOutput(state));
     }
 
 private:
+    audioguard::DuplexState DuplexStateLocked() const {
+        audioguard::DuplexState st;
+        st.in_open = input_enabled();
+        st.out_open = output_enabled();
+        st.keep_output = keep_output_.load();
+        return st;
+    }
+
+    void RunPlanLocked(const audioguard::Plan& plan) {
+        using audioguard::Step;
+        for (int i = 0; i < plan.count; i++) {
+            switch (plan.steps[i]) {
+                case Step::kEnsureTx:
+                    EnsureChannelLocked(tx_handle_);
+                    break;
+                case Step::kEnsureRx:
+                    EnsureChannelLocked(rx_handle_);
+                    break;
+                case Step::kOpenOutput:
+                    BoxAudioCodec::EnableOutput(true);
+                    if (output_enabled()) {
+                        i2s_forced_off_ = false;
+                        high_pass_ = HighPass150(output_sample_rate());
+                        limiter_ = PeakLimiter(output_sample_rate());
+                        std::vector<int16_t> silence(AUDIO_CODEC_DMA_DESC_NUM * AUDIO_CODEC_DMA_FRAME_NUM, 0);
+                        BoxAudioCodec::OutputData(silence);
+                    }
+                    break;
+                case Step::kOpenInput:
+                    BoxAudioCodec::EnableInput(true);
+                    if (input_enabled()) {
+                        i2s_forced_off_ = false;
+                    }
+                    break;
+                case Step::kCloseInput:
+                    BoxAudioCodec::EnableInput(false);
+                    break;
+                case Step::kCloseOutput:
+                    BoxAudioCodec::EnableOutput(false);
+                    break;
+                case Step::kDeferClose:
+                    deferred_.fetch_add(1);
+                    break;
+                case Step::kForceOff:
+                    ForceI2sOffIfIdleLocked();
+                    break;
+            }
+        }
+    }
+
+    // Enable a channel that is off (PR #47 forced it off, or esp_codec_dev's
+    // close disabled it) right before esp_codec_dev's open disables it again.
+    // An already running channel returns "already enabled": expected, quiet.
+    void EnsureChannelLocked(i2s_chan_handle_t handle) {
+        if (handle == nullptr) {
+            return;
+        }
+        const esp_log_level_t level = esp_log_level_get("i2s_common");
+        esp_log_level_set("i2s_common", ESP_LOG_NONE);
+        const bool enabled = i2s_channel_enable(handle) == ESP_OK;
+        esp_log_level_set("i2s_common", level);
+        if (enabled) {
+            reenabled_.fetch_add(1);
+        }
+    }
+
     // Both codec devices closed: disable both I2S channels whatever
     // esp_codec_dev did (lock_power.h I2sChannels). BoxAudioCodec enabled them
     // itself at creation, and opening the input re-enables TX as the duplex
@@ -308,6 +409,11 @@ private:
     std::mutex power_mutex_;  // EnableInput / EnableOutput run on different tasks
     bool i2s_forced_off_ = false;
     int i2s_forced_releases_ = 0;
+    std::atomic<bool> keep_output_{false};
+    std::atomic<uint32_t> reenabled_{0};
+    std::atomic<uint32_t> deferred_{0};
+    audioguard::InputPacer pacer_;  // audio_input task only
+    int64_t last_pace_log_us_ = 0;
 };
 
 #endif  // CYBERDECK_AUDIO_CODEC_H

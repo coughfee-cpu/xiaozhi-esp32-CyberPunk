@@ -2,7 +2,9 @@
 #define CYBERDECK_SD_VOICE_H
 
 #include <atomic>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -29,7 +31,9 @@ public:
     bool mounted() const { return mounted_; }
 
     // Queue an offline clip, e.g. PlayVoice("henshin"). Returns false if the
-    // clip could not be queued (no card, busy, not idle).
+    // clip could not be queued (no card, no such clip, busy, not idle). Never
+    // touches the card: the clip list is read at mount, the file is opened on
+    // the sd_voice task (safe from LVGL callbacks).
     bool PlayVoice(const std::string& event);
     bool IsPlaying() const { return playing_; }
     void Stop() { stop_requested_ = true; }
@@ -42,12 +46,17 @@ private:
     void Task();
     bool PlayWav(const std::string& path, AudioCodec* codec);
     std::string ResolveClip(const std::string& event);
+    void ScanClips();
+    bool HasClip(const std::string& event) const;
 
     bool mounted_ = false;
     std::atomic<bool> playing_{false};
     std::atomic<bool> stop_requested_{false};
     const char* last_nickname_ = "Master";
     QueueHandle_t queue_ = nullptr;
+    std::vector<std::string> clip_files_;  // /sdcard/voice, listed once at mount
+    std::mutex missing_mutex_;
+    std::vector<std::string> missing_logged_;
 };
 
 #endif  // CYBERDECK_SD_VOICE_H

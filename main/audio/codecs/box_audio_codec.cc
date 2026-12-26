@@ -262,8 +262,15 @@ void BoxAudioCodec::EnableOutput(bool enable) {
 }
 
 int BoxAudioCodec::Read(int16_t* dest, int samples) {
-    if (input_enabled_) {
-        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t)));
+    // A failed or skipped read must not look like audio: the caller would loop
+    // straight back (audio_input runs at priority 8) and feed stale data.
+    if (!input_enabled_) {
+        return 0;
+    }
+    int ret = esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t));
+    if (ret != ESP_CODEC_DEV_OK) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(ret);
+        return 0;
     }
     return samples;
 }

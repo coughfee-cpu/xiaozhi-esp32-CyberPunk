@@ -568,7 +568,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `CyberdeckDisplay` plays them when `cyberdeck::StateAllowsSfx()` (`screen_policy.h`:
       idle, **starting, Wi-Fi configuring**; not voice sessions, activating, notifying,
       upgrading, errors), no music / SD clip, DND off; pop / exclamation / vibration /
-      success OGGs via `Application::Schedule(PlaySound)`; taps / buttons / hits at most every
+      success OGGs via the `SfxPlayer` queue (PR #48, rule 37; was `Application::Schedule(PlaySound)`); taps / buttons / hits at most every
       `TAMA_SFX_MIN_GAP_MS` 150 ms. The old gate was `state == idle`, so nothing played before
       Wi-Fi was set up.
 
@@ -1187,6 +1187,71 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - `LCD_SLEEP_ON_LOCK` stays 0; A/B test = flip that one line in `config.h`, rebuild, lock
       >= 15 min on battery each way and compare the `Locked drain estimate` lines.
 
+37. **Wi-Fi / Anya-connected lag, IDLE0 watchdog, AFE(FEED) overflow, late SFX (PR #48)**, from
+    the PR #47 device log (lock / wake verified; then with Wi-Fi + the MultiNet wake word:
+    `AFE(FEED) full` x 20, `task_wdt` IDLE0 with `audio_input` on core 0 / `taskLVGL` on core 1,
+    TAMA laggy and its sounds silent until the ANYA tab, `i2s_channel_disable ... not been
+    enabled yet` on reopen, free SRAM ~51 KB). Saves unchanged (tama.sav v8, rpg.sav v2). Pure
+    parts in `audio_guard.h`, host-tested by `test_cyberdeck_audio_guard.py` (incl. a model of
+    esp_codec_dev 1.6's I2S_IF).
+    - **Root cause:** the wake word opens the input first, so esp_codec_dev configures TX (the
+      duplex clock master) from the TDM record format. The first TAMA sound opened the output
+      while TDM RX streamed, and esp_codec_dev disabled + re-slotted TX under the running RX
+      (`extended slot bits from 32 to 64`, 467516); RX then misbehaved and
+      `BoxAudioCodec::Read` returned the sample count even for a failed read, so `audio_input`
+      (prio 8, core 0) spun and fed the AFE faster than real time -> AFE(FEED) full -> IDLE0
+      starved. Separately the AFE task (MultiNet runs inline, prio 3 = LVGL) and `opus_codec`
+      (prio 2, decodes every SFX) lost the CPU to TAMA's 8 FPS full-frame redraws: SFX were
+      `Schedule`d, demuxed, then sat undecoded until the static ANYA tab freed the CPU and
+      played late in a burst. Offline the app stays in `starting` (no MultiNet), so none of it
+      showed without Wi-Fi.
+    - **Duplex plans** (`audioguard::PlanOpenInput / PlanOpenOutput / PlanCloseInput /
+      PlanCloseOutput`, run by `CyberdeckAudioCodec::RunPlanLocked` under `power_mutex_`): TX is
+      always configured before RX; `kEnsureTx` / `kEnsureRx` enable a channel PR #47 forced off
+      right before esp_codec_dev's open disables it (`i2s_common` logging silenced only for that
+      call: no more "not been enabled yet"); **while the screen is awake the output is opened
+      with the input and its close is deferred** (`SetKeepOutputWithInput`, set by
+      `CyberdeckPower::SetScreenAwake` via `Probes::keep_output`, true at boot), so a sound never
+      reconfigures TX mid-stream and SFX need no codec open. An output opened while the input
+      runs (keep off: locked with LOCK VOICE WAKE) closes the input, opens the output, reopens
+      the input. Locked: keep is off, both devices close, `kForceOff` = PR #47
+      `ForceI2sOffIfIdleLocked` (RX then TX): both `i2s_driver` locks still go to 0. TX idles on
+      `auto_clear_after_cb` silence. High-pass / limiter reset + the 60 ms DMA silence on every
+      output open and the ES7210 chip-id check are unchanged.
+    - **Read guard:** `BoxAudioCodec::Read` (shared code, now `protected`) returns 0 when the
+      input is closed or `esp_codec_dev_read` fails. `CyberdeckAudioCodec::Read` sleeps >= 1
+      tick on a failed read (`InputPacer::OnError`, 10 ms) and paces reads that run ahead of the
+      wall clock by more than 120 ms back to real time (max 50 ms per read, a > 1 s stall
+      resyncs; warning at most every 10 s). Real-time reads never sleep (host-tested).
+    - **Priorities** (`audioguard::kPrioBoosts`, applied by `CyberdeckBoard::ApplyAudioPriorities`
+      from a 2 s `audio_prio` esp_timer until both tasks exist, then stopped): `audio_afe` 3 -> 5,
+      `opus_codec` 2 -> 4; between LVGL (3) / lcd_flush (4) and `audio_input` (8),
+      `static_assert`ed against `config.h`. audio_input / audio_output / music tasks unchanged.
+    - **SFX** (`sfx_player.*`): the TAMA / RPG `SetSfx` lambdas keep their early gate (rule 23)
+      and the 150 ms gap, then only `SfxPlayer::Post()` (mutex + task notify, never the codec,
+      the main task or a wait). The `sfx` task (PSRAM stack, prio 4) re-checks
+      `StateAllowsSfx` / music / SD clip / DND at play time, waits only while the previous sound
+      is still playing (`IsPlaybackIdle`, 20 ms polls), drops anything older than
+      `kSfxTtlUs` 400 ms, coalesces the same sound, a full queue (4) drops its oldest; then
+      `Application::PlaySound`. Counters `queued / played / dropped`.
+    - **Less UI work:** the ANYA portrait + 1 Hz HUD only run with the ANYA tab shown
+      (`AnyaWorkDue`; showing it forces a refresh; the battery icon / SET label still update
+      every 1 s). `TamaPage::Tick` and `RpgPage::Tick` hash their frame (`HashFrame`, FNV over
+      pixel pairs) and skip `lv_obj_invalidate` for an identical one (`RedrawGate`): with FULL
+      render any invalidation redraws + rotates + sends the whole 640 x 172 screen.
+    - **Diagnostics:** `UI diag (tab|periodic): tab, fps (frames flushed), tick gap (worst UI
+      tick interval), sram free / min, psram KB, state, i2s in / out, sfx queued / played /
+      dropped, input throttled / errors, habitat skipped`, on every tab switch and every 30 s
+      awake, printed via `Application::Schedule` (formatted on LVGL, `char line[320]`).
+    - **SD clips:** `/sdcard/voice` is listed once at mount (`SdVoice::ScanClips`);
+      `PlayVoice` checks the list (`ClipMatches`, case-insensitive `_master` / `_coughfee` /
+      plain `.wav`) and queues the event name; the file is resolved on the `sd_voice` task (no
+      SD `stat` from the LVGL portrait long press). A missing optional clip (e.g. `henshin`) is
+      one INFO line per event, not a warning per press. Still no HENSHIN! button (rule 5).
+    - **SRAM:** the `sd_voice` (8 KB) and new `sfx` (4 KB) stacks are in PSRAM (TCBs internal);
+      both only read the card / write PCM, never flash. Other internal buffers (QSPI DMA chunks,
+      audio_input / writer stacks, the AFE's static stack) stay internal on purpose.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1373,6 +1438,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   snapshot taken before the restore, the LVGL task woken at once on wake (no 430 ms fallback),
   31.25 Hz / 3 s locked step FIFO with a 1 Hz loop, raw mV + USB flag in the battery lines and
   no mA figure for short / USB / inconsistent locks (§0.2 rule 36). On-device check pending.
+- **Audio / UI fixes (PR #48), from the PR #47 device log:** TX-before-RX duplex plans with the
+  output kept open while awake (no TX re-slot under the running mic, no reopen errors), a
+  failing / runaway `audio_input` read sleeps instead of spinning (no AFE(FEED) overflow /
+  IDLE0 watchdog), AFE + Opus decoder above LVGL, TAMA / RPG SFX through a non-blocking queue
+  with a 400 ms TTL, hidden ANYA work and unchanged habitat / lane frames skipped, `UI diag`
+  lines, SD clip index (henshin logged once) (§0.2 rule 37). On-device check pending.
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
@@ -1439,6 +1510,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     `LCD_SLEEP_ON_LOCK 1` is untested since PR #22
   - the I2S release, the task audit numbers, the 31.25 Hz step count and the wake-frame latency
     (target < 300 ms) are host-tested / reasoned only until a device log confirms them
+  - PR #48's audio fixes are host-tested only: the AFE(FEED) / IDLE0 cure, SFX latency, the
+    `UI diag` fps and the wake word with the output kept open need a Wi-Fi + wake word device log
+  - while the screen is awake the ES8311 output stays open whenever the mic runs (silent DMA,
+    no PM cost while awake); with LOCK VOICE WAKE on, the first sound after locking briefly
+    closes / reopens the mic (a few ms of missed wake word audio)
   - battery % / mV deltas are skewed by USB-C (charging raises the voltage; no VBUS pin, so
     `usb` is the voltage-rise heuristic): the mA estimate is suppressed then
   - after 5 minutes locked (deep standby) only PWR wakes: the double tap is off until then
