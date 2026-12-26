@@ -227,6 +227,22 @@ void SetTouchReadPeriod(uint32_t ms) {
     }
 }
 
+// Deep standby: stop / restart the pointer read timer itself.
+void SetTouchReadPaused(bool paused) {
+    for (lv_indev_t* indev = lv_indev_get_next(nullptr); indev != nullptr;
+         indev = lv_indev_get_next(indev)) {
+        if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
+            if (lv_timer_t* read = lv_indev_get_read_timer(indev); read != nullptr) {
+                if (paused) {
+                    lv_timer_pause(read);
+                } else {
+                    lv_timer_resume(read);
+                }
+            }
+        }
+    }
+}
+
 void FlushTask(void*) {
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -1745,10 +1761,22 @@ void CyberdeckDisplay::OnSleepCheck() {
     }
     // Wake fallback: if no frame reached the panel in time, light it anyway.
     if (int level = g_wake_level.load(); level >= 0 && !asleep_ &&
-        esp_timer_get_time() >= g_wake_deadline_us.load() && backlight_ != nullptr &&
+        esp_timer_get_time() >= g_wake_deadline_us.load() + (LCD_SLEEP_ON_LOCK ? LCD_SLPOUT_DELAY_MS * 1000LL : 0) &&
+        backlight_ != nullptr &&
         g_wake_level.compare_exchange_strong(level, -1)) {
         ESP_LOGW(TAG, "Wake: no frame yet, backlight on anyway");
         backlight_->SetLevel(static_cast<uint8_t>(level));
+    }
+    // Deep standby (CyberdeckPower, lock_power.h): after a long quiet lock the
+    // touch read timer stops (no more 12.5 Hz I2C polls); PWR still wakes.
+    // Back to the locked 80 ms poll if audio starts (e.g. LOCK VOICE WAKE).
+    if (asleep_) {
+        const bool stop = CyberdeckPower::GetInstance().touch_should_stop();
+        if (stop != touch_paused_) {
+            touch_paused_ = stop;
+            SetTouchReadPaused(stop);
+            unlock_tap_.Reset();
+        }
     }
     auto& app = Application::GetInstance();
 
@@ -1891,6 +1919,10 @@ void CyberdeckDisplay::ExitSleepLocked() {
     unlock_tap_.Reset();
     lvgl_port_resume();
     PanelSetSleep(false);
+    if (touch_paused_) {
+        touch_paused_ = false;
+        SetTouchReadPaused(false);  // out of deep standby
+    }
     SetTouchReadPeriod(LVGL_TOUCH_READ_MS);
     if (lv_timer_t* anim = lv_anim_get_timer(); anim != nullptr) {
         lv_timer_resume(anim);

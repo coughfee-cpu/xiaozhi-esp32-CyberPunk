@@ -58,6 +58,13 @@ public:
     // Returns the count (0 when empty), or -1 on a bus error.
     int ReadFifoMagnitudes(int32_t* mag_mg, int max);
     bool fifo_on() const { return fifo_on_; }
+    // Diagnostics (PR #46): what the IMU runs right now.
+    const char* ModeName() const {
+        return !ready_     ? "absent"
+               : fifo_on_  ? "accel 62.5 Hz FIFO, gyro off"
+               : gyro_ok_  ? "accel + gyro ~117 Hz, polled 20 Hz"
+                           : "accel only, polled 20 Hz";
+    }
 
 private:
     bool Ctrl9Command(uint8_t cmd);

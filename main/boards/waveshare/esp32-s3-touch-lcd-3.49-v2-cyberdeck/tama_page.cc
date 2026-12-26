@@ -178,7 +178,7 @@ void TamaPage::Build(lv_obj_t* page) {
     frame_ = static_cast<uint16_t*>(heap_caps_calloc(hab, 2, MALLOC_CAP_SPIRAM));
     room_ = static_cast<uint16_t*>(heap_caps_calloc(hab, 2, MALLOC_CAP_SPIRAM));
     uint16_t* small = static_cast<uint16_t*>(heap_caps_calloc(
-        spr * (13 + 2 * kEggTypes) + art::kPoopSize * art::kPoopSize * 2 + art::kIconSize * art::kIconSize * 3 +
+        spr * (14 + 2 * kEggTypes) + art::kPoopSize * art::kPoopSize * 2 + art::kIconSize * art::kIconSize * 3 +
             art::kBedW * art::kBedH,
         2,
         MALLOC_CAP_SPIRAM));
@@ -210,6 +210,7 @@ void TamaPage::Build(lv_obj_t* page) {
     foe2_[1] = foe2_[0] + spr;
     ally_[0] = foe2_[1] + spr;
     ally_[1] = ally_[0] + spr;
+    held_ = ally_[1] + spr;
     for (int e = 0; e < kEggTypes; e++) {
         for (int f = 0; f < 2; f++) {
             art::DrawPet(eggs_ + spr * (e * 2 + f), e, 0, f, false, false, 0);
@@ -542,6 +543,9 @@ void TamaPage::ShowScreen(Screen screen) {
         love_sel_ = -1;
     }
     screen_ = screen;
+    if (screen == Screen::kBattle) {
+        WarmFoe();  // PR #46: the next foe's SD frames load while the menu shows
+    }
     for (int i = 0; i < static_cast<int>(Screen::kCount); i++) {
         if (icons_[i] == nullptr) {
             continue;
@@ -1796,14 +1800,20 @@ void TamaPage::LoadAssets() {
     bool sick = st_.sick != 0;
     bool accent = st_.has_accent != 0;
     constexpr size_t kSprBytes = static_cast<size_t>(art::kSprite) * art::kSprite * 2;
-    if (species != asset_species_ || sick != asset_sick_ || accent != asset_accent_) {
+    if (species != requested_species_) {
         cache.RequestSprites(0, choosing ? -1 : species);  // optional /sdcard/tama_sprites/ frame set
+        requested_species_ = species;
+    }
+    if (species != asset_species_ || sick != asset_sick_ || accent != asset_accent_ || pet_filled_ != species) {
         if (choosing) {
             // The 7 eggs are pre-drawn in eggs_ (Build).
-        } else {
+            pet_filled_ = species;
+        } else if (cache.pet_state(species) != assets::LoadState::kLoading) {
             // /sdcard/tama/pet art is used sick or not (PR #37: sick no longer
             // bypasses SD art); it has no sick variant, so Render adds the
-            // distress cue. The built-in art draws its own sick face.
+            // distress cue. The built-in art draws its own sick face, and
+            // only once the SD sheet is confirmed missing (PR #46: never
+            // while the card is still being read, so it can't flash up).
             const uint16_t* f0 = cache.pet(st_.egg, st_.local, 0);
             const uint16_t* f1 = cache.pet(st_.egg, st_.local, 1);
             pet_from_sd_ = f0 != nullptr && f1 != nullptr;
@@ -1815,9 +1825,10 @@ void TamaPage::LoadAssets() {
                     art::DrawPet(pet_[f], st_.egg, st_.local, f, sick, accent, st_.accent);
                 }
             }
-            if (asset_species_ >= 0 && asset_species_ != species) {
-                flash_ticks_ = 16;  // evolution flash
-            }
+            pet_filled_ = species;
+        }
+        if (asset_species_ >= 0 && asset_species_ != species && !choosing) {
+            flash_ticks_ = 16;  // evolution flash
         }
         asset_species_ = species;
         asset_sick_ = sick;
@@ -1833,13 +1844,22 @@ void TamaPage::LoadAssets() {
     if (bg < 0 || bg >= kRooms) {
         bg = 0;
     }
-    if (bg != asset_bg_) {
+    if (bg != asset_bg_ || room_filled_ != bg) {
+        // An SD room still loading keeps the previous room (or a dark one on
+        // the first draw); the built-in room only once the SD one is missing.
+        const assets::LoadState rs =
+            bg >= kBackgrounds ? assets::LoadState::kMissing : cache.background_state(bg);
         if (bg >= kBackgrounds) {
             art::DrawFestival(room_, kHabW, kHabH, bg - kBackgrounds + 1);
+            room_filled_ = bg;
         } else if (const uint16_t* sd = cache.background(bg); sd != nullptr) {
             memcpy(room_, sd, static_cast<size_t>(kHabW) * kHabH * 2);
-        } else {
+            room_filled_ = bg;
+        } else if (rs == assets::LoadState::kMissing) {
             art::DrawBackground(room_, kHabW, kHabH, bg);
+            room_filled_ = bg;
+        } else if (room_filled_ < 0) {
+            memset(room_, 0, static_cast<size_t>(kHabW) * kHabH * 2);  // dark until the SD room arrives
         }
         festival_ = bg >= kBackgrounds ? bg - kBackgrounds + 1 : 0;
         asset_bg_ = bg;
@@ -2063,6 +2083,17 @@ void TamaPage::Render() {
         pose = TamaCache::kSad;
     }
     const uint16_t* sprite = PetFrame(pose, st_.sick ? static_cast<int>((ticks_ / 4) & 1) : frame);
+    if (sprite == nullptr) {
+        // PR #46: its SD art is still loading (no built-in flash): the room,
+        // poop and badges only for now.
+        RenderFlush();
+        if (st_.lights_off) {
+            art::NightTint(frame_, kHabW * kHabH);
+            RelightFurniture();
+        }
+        DrawOutingBadge();
+        return;
+    }
     bool white = false;
     if (flash_ticks_ > 0) {
         flash_ticks_--;
@@ -2167,6 +2198,10 @@ void TamaPage::RenderSleeper(int x, bool in_bed) {
         memcpy(sleep_pet_, sd, static_cast<size_t>(art::kSprite) * art::kSprite * 2);  // drawn asleep already
     } else {
         const uint16_t* idle = cache.sprite(0, species, TamaCache::kIdle0);
+        if (idle == nullptr && (cache.sprite_state(0, species) != assets::LoadState::kMissing ||
+                                pet_filled_ != species)) {
+            return;  // PR #46: SD art still loading, never the built-in sleeper first
+        }
         memcpy(sleep_pet_, idle != nullptr ? idle : pet_[0], static_cast<size_t>(art::kSprite) * art::kSprite * 2);
         art::CloseEyes(sleep_pet_, a);
     }
@@ -2523,13 +2558,37 @@ const uint16_t* TamaPage::PetFrame(int sd_frame, int fallback) const {
     if (!st_.choosing_egg) {
         auto& cache = TamaCache::GetInstance();
         const int species = st_.egg * kLocalSpecies + st_.local;
-        const pose::Pick pick = pose::PickPetPose(cache.sprite_frames(0, species), sd_frame, fallback & 1, st_.sick != 0);
-        if (pick.frame >= 0) {
-            if (const uint16_t* sd = cache.sprite(0, species, pick.frame); sd != nullptr) {
-                pet_art_left_ = cache.sprite_faces_left(0, species);
-                pet_distress_ = pick.distress;
-                pet_from_frames_ = true;
-                return sd;
+        const assets::LoadState state = cache.sprite_state(0, species);
+        if (state == assets::LoadState::kReady) {
+            const pose::Pick pick =
+                pose::PickPetPose(cache.sprite_frames(0, species), sd_frame, fallback & 1, st_.sick != 0);
+            if (pick.frame >= 0) {
+                if (const uint16_t* sd = cache.sprite(0, species, pick.frame); sd != nullptr) {
+                    pet_art_left_ = cache.sprite_faces_left(0, species);
+                    pet_distress_ = pick.distress;
+                    pet_from_frames_ = true;
+                    if (held_ != nullptr) {  // kept for the next frame-set load (evolution)
+                        memcpy(held_, sd, static_cast<size_t>(art::kSprite) * art::kSprite * 2);
+                        held_ok_ = true;
+                        held_left_ = pet_art_left_;
+                    }
+                    return sd;
+                }
+            }
+        }
+        // PR #46 (asset_state.h): while its frame set (or its /sdcard/tama/pet
+        // sheet) is still being read, hold the last SD frame or draw nothing,
+        // never the built-in art.
+        const bool loading = state == assets::LoadState::kLoading || state == assets::LoadState::kUnloaded ||
+                             pet_filled_ != species;
+        if (loading) {
+            switch (assets::Decide(assets::LoadState::kLoading, held_ok_)) {
+                case assets::Show::kHold:
+                    pet_art_left_ = held_left_;
+                    pet_from_frames_ = true;
+                    return held_;
+                default:
+                    return nullptr;
             }
         }
     }
@@ -2543,24 +2602,49 @@ const uint16_t* TamaPage::PetFrame(int sd_frame, int fallback) const {
 // happy), else built-in.
 const uint16_t* TamaPage::FoeFrame(int sd_frame, int fallback) const {
     auto& cache = TamaCache::GetInstance();
+    const assets::LoadState state = cache.sprite_state(1, bfoe_);
     foe_art_left_ = cache.sprite_faces_left(1, bfoe_);
-    const pose::Pick pick = pose::PickPetPose(cache.sprite_frames(1, bfoe_), sd_frame, fallback & 1, false);
-    if (pick.frame >= 0) {
-        if (const uint16_t* sd = cache.sprite(1, bfoe_, pick.frame); sd != nullptr) {
-            return sd;
+    if (state == assets::LoadState::kReady) {
+        const pose::Pick pick = pose::PickPetPose(cache.sprite_frames(1, bfoe_), sd_frame, fallback & 1, false);
+        if (pick.frame >= 0) {
+            if (const uint16_t* sd = cache.sprite(1, bfoe_, pick.frame); sd != nullptr) {
+                return sd;
+            }
         }
+    } else if (state != assets::LoadState::kMissing || bfoe_loaded_ != bfoe_) {
+        return nullptr;  // PR #46: still loading -> not drawn yet (never the built-in art first)
     }
     foe_art_left_ = false;
     return foe_[fallback & 1];
+}
+
+// Encounter warm-up (PR #46): on the VS screen, ask for the likely next foe's
+// frame set (a waiting wild foe, the current adventure wave / cup round) so
+// the fight opens with its SD art already in PSRAM.
+void TamaPage::WarmFoe() {
+    if (flow_.active()) {
+        return;  // the fight's own foe is in slot 1
+    }
+    const Engine probe = TamaGame::GetInstance().EngineCopy();
+    int foe = probe.state().pending_foe >= 0 ? probe.state().pending_foe
+              : probe.state().adv_area > 0   ? probe.adventure_foe()
+              : probe.state().cup_active > 0 ? probe.cup_foe()
+                                             : -1;
+    if (foe >= 0) {
+        TamaCache::GetInstance().RequestSprites(1, foe);  // no-op if slot 1 has it already
+    }
 }
 
 void TamaPage::LoadFoe(int foe, uint16_t* const dst[2], int& loaded) {
     if (foe < 0 || foe == loaded || dst[0] == nullptr) {
         return;
     }
+    auto& cache = TamaCache::GetInstance();
+    if (cache.pet_state(foe) == assets::LoadState::kLoading) {
+        return;  // retried from RenderBattle once its /sdcard/tama/pet sheet is settled
+    }
     loaded = foe;
     const int egg = foe / kLocalSpecies, local = foe % kLocalSpecies;
-    auto& cache = TamaCache::GetInstance();
     for (int f = 0; f < 2; f++) {
         if (const uint16_t* sd = cache.pet(egg, local, f); sd != nullptr) {
             memcpy(dst[f], sd, static_cast<size_t>(art::kSprite) * art::kSprite * 2);
@@ -3029,7 +3113,11 @@ void TamaPage::DrawActor(int actor, int x, int y, int anim) {
             art_left = foe_art_left_;
         }
     } else {
-        // The 2v2 extras use the built-in art (it faces right / front).
+        // The 2v2 extras use the built-in art (it faces right / front), or
+        // their /sdcard/tama/pet sheet once it is settled (PR #46).
+        if (actor == vs::kAlly ? bally_loaded_ != bally_ : bfoe2_loaded_ != bfoe2_) {
+            return;
+        }
         uint16_t* const* frames = actor == vs::kAlly ? ally_ : foe2_;
         spr = frames[(attacking ? 1 : anim) & 1];
     }
@@ -3060,6 +3148,10 @@ void TamaPage::RenderBattle() {
     if (frame_ == nullptr || room_ == nullptr) {
         return;
     }
+    // Foe sheets that were still loading when the fight was set up (PR #46).
+    LoadFoe(bfoe_, foe_, bfoe_loaded_);
+    LoadFoe(bfoe2_, foe2_, bfoe2_loaded_);
+    LoadFoe(bally_, ally_, bally_loaded_);
     memcpy(frame_, room_, static_cast<size_t>(kHabW) * kHabH * 2);
     if (flow_.phase == vs::Phase::kBanner) {
         RenderBanner();
@@ -3166,13 +3258,15 @@ void TamaPage::RenderBattle() {
             if (shot != nullptr) {
                 // SD projectile (16 x 16, drawn 2x, 3x on a CRITICAL): dark ink takes
                 // the attacker's accent; a CRITICAL flickers white / hot pink.
-                // Mirrored when a foe fires.
+                // Shot art points LEFT: mirrored only when it flies right
+                // (sprite_facing.h ProjectileFlip), so the pet's shot and the
+                // foe's both point at their target.
                 const uint16_t ink = v.crit ? ((vt_ & 1) ? 0xFFFF : C565(0xFF2E97)) : C565(sp.accent);
                 TintShot(shot_buf_, shot, ink, v.crit && (vt_ & 1));
                 const int scale = v.crit ? 3 : 2;
                 const int half = tama::kShotSize * scale / 2;
                 art::Blit(frame_, kHabW, kHabH, shot_buf_, tama::kShotSize, tama::kShotSize, x - half, y - half, scale,
-                          !mine);
+                          ProjectileFlip(kShotArtFacesLeft, tx - x0));
             } else {
                 const uint16_t c = v.crit ? ((vt_ & 1) ? 0xFFFF : C565(0xFF2E97)) : C565(sp.accent);
                 FillCircle(frame_, x, y, v.crit ? 6 : 4, c);

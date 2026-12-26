@@ -191,4 +191,41 @@ private:
     int64_t last_fire_ms_ = -1;
 };
 
+// Timestamps for accelerometer FIFO bursts (screen lock, rule 20). The chip
+// samples at a fixed rate, so the n-th sample is n periods after the first:
+// the clock counts samples instead of anchoring each burst to "now" (PR #25
+// did, so a drain that came early or late squeezed or stretched the gap
+// between bursts and the step intervals with it). It resyncs to the wall
+// clock only when a burst arrives far later than the samples it carries
+// (FIFO overflow: samples were lost, so the old count is wrong) or when the
+// counted time has run ahead of the wall clock. Fed burst by burst, a
+// StepDetector then sees exactly the timestamps of continuous polling.
+class FifoClock {
+public:
+    explicit FifoClock(int period_ms = 16, int slack_ms = 600) : period_(period_ms), slack_(slack_ms) {}
+
+    void Reset() { next_ms_ = -1; }
+
+    // Timestamp of the first of `n` samples read at `now_ms`; the rest follow
+    // at period_ms steps. Advances the clock past the burst.
+    int64_t Burst(int n, int64_t now_ms) {
+        if (n <= 0) {
+            return next_ms_;
+        }
+        const int64_t span = static_cast<int64_t>(n - 1) * period_;
+        const int64_t anchored = now_ms - span;
+        if (next_ms_ < 0 || anchored > next_ms_ + slack_ || next_ms_ + span > now_ms + slack_) {
+            next_ms_ = anchored;  // first burst, lost samples, or counted time ran ahead
+        }
+        const int64_t first = next_ms_;
+        next_ms_ = first + span + period_;
+        return first;
+    }
+
+private:
+    int period_;
+    int slack_;
+    int64_t next_ms_ = -1;
+};
+
 #endif  // CYBERDECK_MOTION_DETECT_H

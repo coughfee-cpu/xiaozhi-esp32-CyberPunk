@@ -106,6 +106,8 @@ Note on Wake Words: The assistant nickname in the console only changes how the A
 
 [x] Phase 4B: Hero pixel art, Tier 2-3 jobs, 6 life skills, weather & events, RTC aging, daily step chests, Safehouse FURN spots, SD hero / enemy art, RPG voice actions (on-device check pending)
 
+[x] Polish: no built-in sprite flash while SD art loads (Tier 1 preload, pack.bin), projectiles point at their targets, locked-drain diagnostics + deep standby (on-device check pending)
+
 🙏 Credits & Acknowledgements
 Built upon the open-source XiaoZhi ESP32 voice assistant framework.
 

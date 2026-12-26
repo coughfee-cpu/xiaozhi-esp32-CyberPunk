@@ -605,7 +605,10 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
         } else if (f.kind == 5) {
             const int x = f.x + (f.value - f.x) * f.age / std::max<int>(1, f.life) - cam;
             const Img& img = a.proj[static_cast<int>(e.job()) % 4];
-            Blit(frame, kLaneW, kLaneH, img, x - img.w / 2, f.y - img.h / 2, 1, f.value < f.x);
+            // Point where it flies (sprite_facing.h): SD proj art faces left
+            // unless index.txt says right; the procedural shot faces right.
+            Blit(frame, kLaneW, kLaneH, img, x - img.w / 2, f.y - img.h / 2, 1,
+                 tama::ProjectileFlip(img.faces_left, f.value - f.x));
         } else if (f.kind == 4 && f.word != nullptr) {
             DrawText(frame, kLaneW, kLaneH, sx - TextWidth(f.word, 1) / 2, f.y - rise / 2, f.word, f.color, 1);
         }

@@ -878,6 +878,19 @@ void RpgPage::UpdateHud() {
 
 void RpgPage::Tick() {
     if (frame_ == nullptr || !RpgGame::GetInstance().loaded()) return;
+    if (!RpgCache::GetInstance().ready()) {
+        // PR #46 (asset_state.h): the SD art is still loading. Hold a dark
+        // lane rather than draw the procedural art and swap it a moment later.
+        if (!loading_drawn_) {
+            loading_drawn_ = true;
+            const size_t px = static_cast<size_t>(art::kLaneW) * art::kLaneH;
+            for (size_t i = 0; i < px; i++) frame_[i] = 0x0841;
+            render::DrawText(frame_, art::kLaneW, art::kLaneH, art::kLaneW / 2 - 21, art::kLaneH / 2 - 3,
+                             "LOADING", 0x07FF, 1);
+            lv_obj_invalidate(lane_);
+        }
+        return;
+    }
     tick_++;
     if (!cache_applied_ && RpgCache::GetInstance().ready()) {
         cache_applied_ = true;

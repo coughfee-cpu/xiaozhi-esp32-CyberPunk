@@ -11,6 +11,7 @@
 #include <freertos/task.h>
 
 #include "codecs/box_audio_codec.h"
+#include "lock_power.h"
 
 // Peak limiter for the small enclosure speaker. Every sample that reaches the
 // ES8311 (XiaoZhi TTS, MP3 player, SD voice clips) goes through OutputData(),
@@ -163,7 +164,29 @@ public:
                         /*reference_gain_channel=*/-1, /*reference_gain=*/0.0f,
                         /*pa_voltage=*/3.3f),
           high_pass_(output_sample_rate),
-          limiter_(output_sample_rate) {}
+          limiter_(output_sample_rate),
+          i2c_bus_(static_cast<i2c_master_bus_handle_t>(i2c_master_handle)),
+          es7210_addr_(es7210_addr) {}
+
+    // The ES7210 is closed while the screen is locked (rule 20). After a long
+    // standby, check that it answers with its chip id when the mic comes back
+    // (lock_power.h Es7210Healthy) and close / reopen it once if it doesn't,
+    // so a mic that lost its state never leaves the wake word deaf.
+    void EnableInput(bool enable) override {
+        const bool was_enabled = input_enabled();
+        BoxAudioCodec::EnableInput(enable);
+        if (!enable || was_enabled || !input_enabled()) {
+            return;
+        }
+        if (Es7210Ok()) {
+            return;
+        }
+        ESP_LOGW("CyberdeckCodec", "ES7210 chip id check failed after enable: re-initialising");
+        BoxAudioCodec::EnableInput(false);
+        vTaskDelay(2);
+        BoxAudioCodec::EnableInput(true);
+        ESP_LOGI("CyberdeckCodec", "ES7210 re-init %s", Es7210Ok() ? "ok" : "failed (mic may be silent)");
+    }
 
     void OutputData(std::vector<int16_t>& data) override {
         // Callers (AudioService output task, music writer, SD voice) never
@@ -186,8 +209,35 @@ public:
     }
 
 private:
+    bool Es7210Ok() {
+        if (i2c_bus_ == nullptr) {
+            return true;  // nothing to check with
+        }
+        i2c_device_config_t cfg = {};
+        cfg.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+        cfg.device_address = es7210_addr_ >> 1;  // esp_codec_dev uses 8-bit addresses
+        cfg.scl_speed_hz = 100 * 1000;
+        i2c_master_dev_handle_t dev = nullptr;
+        if (i2c_master_bus_add_device(i2c_bus_, &cfg, &dev) != ESP_OK) {
+            return true;  // can't check: assume the driver's own init held
+        }
+        // One register per read (no reliance on address auto-increment).
+        uint8_t id[2] = {0, 0};
+        bool read = true;
+        for (int i = 0; i < 2; i++) {
+            const uint8_t reg = static_cast<uint8_t>(lockpwr::kEs7210IdReg + i);
+            read = i2c_master_transmit_receive(dev, &reg, 1, &id[i], 1, 50) == ESP_OK && read;
+        }
+        i2c_master_bus_rm_device(dev);
+        const bool ok = lockpwr::Es7210Healthy(read, id[0], id[1]);
+        ESP_LOGI("CyberdeckCodec", "ES7210 id %02X %02X%s", id[0], id[1], ok ? "" : " (unexpected)");
+        return ok;
+    }
+
     HighPass150 high_pass_;
     PeakLimiter limiter_;
+    i2c_master_bus_handle_t i2c_bus_ = nullptr;
+    uint8_t es7210_addr_ = 0;
 };
 
 #endif  // CYBERDECK_AUDIO_CODEC_H

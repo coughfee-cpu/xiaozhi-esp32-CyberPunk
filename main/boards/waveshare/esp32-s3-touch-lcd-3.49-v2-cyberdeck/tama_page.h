@@ -267,6 +267,16 @@ private:
     bool asset_accent_ = false;
     bool asset_sick_ = false;
     bool pet_from_sd_ = false;       // pet_[] came from /sdcard/tama/pet (no sick variant)
+    // PR #46 (asset_state.h): pet_[] is filled only once the /sdcard/tama/pet
+    // sheet is settled (ready or missing), never with built-in art while the
+    // card is still being read. -1: not filled yet.
+    int pet_filled_ = -1;
+    int requested_species_ = -3;     // slot 0 frame set asked for (-1 none)
+    int room_filled_ = -1;           // room_ holds this room (-1: blank, still loading)
+    uint16_t* held_ = nullptr;       // last SD pet frame drawn (held while the next set loads)
+    mutable bool held_ok_ = false;
+    mutable bool held_left_ = false;
+    void WarmFoe();
     bool cache_seen_ = false;        // TamaCache (SD art in PSRAM) was ready at the last load
     bool scrolling_ = false;
     std::function<void()> scroll_hook_;

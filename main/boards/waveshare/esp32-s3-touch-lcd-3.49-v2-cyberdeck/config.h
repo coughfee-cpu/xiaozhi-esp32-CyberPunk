@@ -132,7 +132,8 @@
 // the double-tap unlock, and the chip may enter automatic light sleep.
 #define LCD_SLEEP_ON_LOCK          0    // 1 = DISPOFF + SLPIN on lock: breaks the panel's charge
                                         // pump on wake (distorted, fading, black), keep 0
-#define LCD_SLPOUT_DELAY_MS        20   // after SLPOUT before the first frame
+#define LCD_SLPOUT_DELAY_MS        150  // settle after SLPOUT before the first frame (only with
+                                        // LCD_SLEEP_ON_LOCK 1; lock_power.h kPanelSettleMs)
 #define LOCK_TOUCH_READ_MS         80   // touch polling while locked (12.5 Hz): long idle gaps
                                         // for light sleep; a touch must last >= 80 ms to be seen
 #define LOCK_DOUBLE_TAP_MS         500  // max time between the two unlock taps (release to release)
@@ -140,6 +141,11 @@
 #define LOCK_TAP_DEBOUNCE_MS       50   // a re-press this soon after a release is the same touch
 #define LOCK_TAP_MAX_HOLD_MS       800  // longer touches are not taps
 #define LOCK_WAKE_BACKLIGHT_MS     300  // backlight fallback if no frame follows a wake
+                                        // (LCD_SLEEP_ON_LOCK 1 adds the 150 ms settle to it)
+#define LOCK_DEEP_STANDBY_S        300  // locked this long with no audio: touch polling stops
+                                        // (deep standby, PWR wakes); 0 = never
+#define LOCK_BACKLIGHT_ENABLE_OFF  1    // TCA9554 EXIO1 (backlight enable) low while locked,
+                                        // after the fade; high again first thing on wake
 #define LCD_BOOT_BACKLIGHT_MS      1500 // boot backlight fallback if no frame has reached the panel
 #define PM_MIN_CPU_FREQ_MHZ        40   // DFS floor (XTAL) when nothing holds a PM lock
 #define PM_MAX_CPU_FREQ_MHZ        240

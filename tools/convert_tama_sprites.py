@@ -39,6 +39,10 @@ Output (copy to the card root):
     "TMA1" + u16 32 + u16 32 (little-endian) + 32 x 32 RGB565 LE, 0xF81F
     transparent (same format as tools/tama_assets.py). species_id is
     egg<E>_<NN>: egg line 1..7, species slot 00..19 (see the board README).
+    <out>/tama_sprites/<species_id>/pack.bin   (all of the above in one file,
+    "TPK1" + u16 32 + u16 32 + u32 pose mask + frames [+ 16 x 16 shot]; the
+    firmware reads it with one open instead of up to 19; --no-pack skips it,
+    --repack DIR rewrites it for folders made by hand or by older versions)
 Empty cells are skipped; any missing pose falls back to the idle frame (or
 the built-in art) on the device.
 
@@ -283,7 +287,7 @@ def check_species(sid):
     return sid
 
 
-def convert(px, grid, row_map, columns, out_root, face_left=False):
+def convert(px, grid, row_map, columns, out_root, face_left=False, pack=True):
     """Write every mapped row. Returns {species_id: [pose, ...]} written."""
     written = {}
     ncols, nrows = grid[6], grid[7]
@@ -304,7 +308,49 @@ def convert(px, grid, row_map, columns, out_root, face_left=False):
             written.setdefault(sid, []).append(name)
         if sid in written:
             write_facing(os.path.join(out_root, "tama_sprites", sid))
+            if pack:
+                write_pack(os.path.join(out_root, "tama_sprites", sid))
     return written
+
+
+PACK_SHOT_BIT = 1 << 31
+SHOT = 16
+
+
+def _read_tma1(path, w, h):
+    """Pixels of a w x h TMA1 file, or None."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if len(data) != 8 + w * h * 2 or data[:4] != b"TMA1" or struct.unpack("<HH", data[4:8]) != (w, h):
+        return None
+    return data[8:]
+
+
+def write_pack(folder):
+    """pack.bin: every <pose>.bin (+ shot.bin) of a frame-set folder in one
+    file, so the firmware opens one file instead of up to 19 (FAT32 walks the
+    directory on every open). Layout: "TPK1" u16 32 u16 32 u32 mask, then
+    the frames of the set bits in pose order, then a 16 x 16 shot (bit 31).
+    The loose files stay; the firmware prefers pack.bin. Returns the mask."""
+    mask = 0
+    payload = b""
+    for i, name in enumerate(POSES):
+        img = _read_tma1(os.path.join(folder, name + ".bin"), SPRITE, SPRITE)
+        if img is not None:
+            mask |= 1 << i
+            payload += img
+    if not mask & 1:
+        return 0  # no idle_0: no frame set (the firmware needs it)
+    shot = _read_tma1(os.path.join(folder, "shot.bin"), SHOT, SHOT)
+    if shot is not None:
+        mask |= PACK_SHOT_BIT
+        payload += shot
+    with open(os.path.join(folder, "pack.bin"), "wb") as f:
+        f.write(b"TPK1" + struct.pack("<HHI", SPRITE, SPRITE, mask) + payload)
+    return mask
 
 
 def write_facing(folder):
@@ -336,7 +382,7 @@ def preview(path, out_root, written):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("sheet", help="PNG sprite sheet (your own art)")
+    ap.add_argument("sheet", nargs="?", help="PNG sprite sheet (your own art)")
     ap.add_argument("--out", help="SD card root: writes <out>/tama_sprites/...")
     ap.add_argument("--map", help="row map file: 'ROW SPECIES_ID' per line")
     ap.add_argument("--rows", help="comma list of species ids for rows 0, 1, 2, ...")
@@ -347,7 +393,21 @@ def main():
                     help="direction the sheet faces (default left: frames are mirrored to face right)")
     ap.add_argument("--show-grid", action="store_true", help="print the detected grid and exit")
     ap.add_argument("--preview", help="also write a PNG of the converted frames")
+    ap.add_argument("--no-pack", action="store_true",
+                    help="do not write pack.bin (one file per frame set, faster to load; default on)")
+    ap.add_argument("--repack", metavar="TAMA_SPRITES_DIR",
+                    help="only (re)write pack.bin in every frame-set folder under this directory and exit")
     args = ap.parse_args()
+    if args.repack:
+        n = 0
+        for name in sorted(os.listdir(args.repack)):
+            folder = os.path.join(args.repack, name)
+            if os.path.isdir(folder) and SPECIES_RE.match(name) and write_pack(folder):
+                n += 1
+        print("wrote pack.bin in %d frame-set folders" % n)
+        return
+    if not args.sheet:
+        ap.error("a sheet PNG is required (or --repack DIR)")
 
     try:
         from PIL import Image
@@ -385,7 +445,7 @@ def main():
             row_map = {args.first_row + i: sid for i, sid in enumerate(ids)}
         else:
             ap.error("give --map or --rows (which species each row becomes)")
-        written = convert(px, grid, row_map, columns, args.out, args.face == "left")
+        written = convert(px, grid, row_map, columns, args.out, args.face == "left", not args.no_pack)
     except ValueError as e:
         sys.exit(str(e))
     for sid in sorted(written):

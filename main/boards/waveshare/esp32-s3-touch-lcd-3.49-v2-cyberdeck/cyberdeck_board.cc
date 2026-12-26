@@ -26,6 +26,8 @@
 #include <esp_timer.h>
 #include <wifi_manager.h>
 
+#include <utility>
+
 #include "anya_behavior.h"
 #include "application.h"
 #include "battery_monitor.h"
@@ -542,6 +544,9 @@ private:
         };
         args.arg = rtc_;
         args.dispatch_method = ESP_TIMER_TASK;
+        // Periodic and not urgent: after a light sleep, run once instead of
+        // catching up every missed period (no wake-up burst; PR #46).
+        args.skip_unhandled_events = true;
         args.name = "rtc_sync";
         esp_timer_handle_t timer = nullptr;
         if (esp_timer_create(&args, &timer) == ESP_OK) {
@@ -646,6 +651,7 @@ private:
                 if (int32_t t = behavior.temperature_deci_c(); t != AnyaBehaviorManager::kNoTemp) {
                     cJSON_AddNumberToObject(root, "board_temp_c", t / 10.0);
                 }
+                cJSON_AddItemToObject(root, "power", CyberdeckPower::GetInstance().StatusJson());
                 cJSON_AddItemToObject(root, "rpg", RpgGame::GetInstance().SummaryJson());
                 cJSON_AddItemToObject(root, "tama", TamaGame::GetInstance().StatusJson());
                 return root;
@@ -1235,6 +1241,47 @@ private:
     // Application::Initialize() has built the UI and the audio service. Starting
     // background tasks inside the board constructor let them call into the
     // display, codec and Application before those existed.
+    // Lock diagnostics + the lock / wake backlight enable (cyberdeck_power.h, PR #46).
+    void SetPowerProbes() {
+        CyberdeckPower::Probes p;
+        p.battery = [this](int& mv, int& pct) {
+            if (battery_ != nullptr) {
+                const BatteryMonitor::Reading r = battery_->Get();
+                mv = r.millivolts;
+                pct = r.percent;
+            }
+        };
+        p.wifi = [this]() -> const char* {
+            if (!CyberdeckSettings::GetInstance().Get().wifi_enabled || !network_started_) {
+                return "off";
+            }
+            auto& wifi = WifiManager::GetInstance();
+            if (!wifi.IsInitialized()) return "off";
+            if (wifi.IsConfigMode()) return "pairing";
+            return wifi.IsConnected() ? "connected" : "searching";
+        };
+        p.imu = [this]() -> const char* { return imu_ != nullptr ? imu_->ModeName() : "absent"; };
+        p.backlight_duty = []() -> uint32_t {
+            CyberdeckBacklight* bl = deck_backlight();
+            return bl != nullptr ? bl->duty() : 0;
+        };
+        p.backlight_enable = [this](bool on) {
+            SetExio(EXIO_LCD_BL_EN, on ? 1 : 0, on ? "EXIO1 high (wake)" : "EXIO1 low (locked)");
+        };
+        p.radio_off = [this]() {
+            // Wi-Fi OFF in [ SET ] must leave esp_wifi stopped; stop it again if
+            // anything (a reconnect, the portal) brought it back.
+            auto& wifi = WifiManager::GetInstance();
+            if (!CyberdeckSettings::GetInstance().Get().wifi_enabled && network_started_ && wifi.IsInitialized() &&
+                (wifi.IsConnected() || wifi.IsConfigMode())) {
+                ESP_LOGW(TAG, "Wi-Fi is OFF in [ SET ] but the radio runs: stopping it");
+                if (wifi.IsConfigMode()) wifi.StopConfigAp();
+                wifi.StopStation();
+            }
+        };
+        CyberdeckPower::GetInstance().SetProbes(std::move(p));
+    }
+
     void LateInitialize() {
         if (late_init_done_) {
             return;
@@ -1244,6 +1291,7 @@ private:
         // DFS + automatic light sleep, with PM locks that keep full speed while
         // the screen is awake or audio plays (see cyberdeck_power.h).
         CyberdeckPower::GetInstance().Initialize();
+        SetPowerProbes();
         Application::GetInstance().GetAudioService().SetEchoTailGuardMs(AUDIO_ECHO_TAIL_GUARD_MS);
         // Realtime listening (device AEC) keeps the mic open while Anya talks;
         // speaker leak into the ES7210 then triggered barge-in mid-sentence.
@@ -1261,8 +1309,8 @@ private:
                 GetAudioCodec()->SetOutputVolume(volume);
             }
         });
-        TamaCache::GetInstance().StartPreload();  // SD art -> PSRAM, off the LVGL task
-        RpgCache::GetInstance().StartPreload();   // /sdcard/rpg_assets + /sdcard/maps -> PSRAM
+        TamaCache::GetInstance().StartPreload(sd);  // SD art -> PSRAM (Tier 1 then Tier 2), off LVGL
+        RpgCache::GetInstance().StartPreload(sd);   // /sdcard/rpg_assets + /sdcard/maps (Tier 1 first)
         MusicPlayer::GetInstance().Start();  // scans the card; shows "NO SD" without one
         // Online radio / podcasts / music API / DJ (lookups on core 0).
         OnlineAudio::GetInstance().SetStatusProvider([this](int& battery, int& steps) {

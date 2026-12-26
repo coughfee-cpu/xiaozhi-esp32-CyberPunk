@@ -1322,7 +1322,7 @@ class RpgWiringTest(unittest.TestCase):
         self.assertIn("RpgGame::GetInstance().SetSdFallback", self.mirror)
         self.assertIn('"/save/rpg.sav"', self.mirror)
         self.assertIn("RpgGame::GetInstance().FlushNow();", self.board)
-        self.assertIn("RpgCache::GetInstance().StartPreload();", self.board)
+        self.assertIn("RpgCache::GetInstance().StartPreload(sd);", self.board)
 
     def test_mcp(self):
         self.assertIn('"self.rpg.get_status"', self.board)
