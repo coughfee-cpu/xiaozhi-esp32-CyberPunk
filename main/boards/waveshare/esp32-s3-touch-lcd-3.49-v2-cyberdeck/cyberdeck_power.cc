@@ -252,7 +252,7 @@ void CyberdeckPower::LogTaskAudit(const char* tag) {
         const int count = lockpwr::RankTaskDeltas(audit_start_.data(), static_cast<int>(audit_start_.size()),
                                                   now_rows.data(), static_cast<int>(now_rows.size()), elapsed,
                                                   all.data(), static_cast<int>(all.size()));
-        char busy[2][12];
+        char busy[2][32];  // worst case "%d.%d %%" for any int (-Wformat-truncation)
         for (int core = 0; core < 2; core++) {
             const int b = lockpwr::CoreBusyPerMille(all.data(), count, core);
             if (b < 0) {
