@@ -196,6 +196,14 @@ ES7210 reference channel. The Cyberdeck differences are:
   a `UI diag` line (fps, free SRAM, codec, sound queue) is logged on each tab switch and every
   30 s. A missing optional clip such as `henshin` is noted once.
 
+- **Frame rate and offline fixes (PR #49):** the wake word and sound tasks now run on the
+  other CPU core from the UI, the wake word pauses while Wi-Fi is off (nothing could answer)
+  and during TAMA fights / RPG combat (say `self.cyberdeck.set_game_voice_wake` on by voice to
+  keep it; TALK always works), MQTT no longer retries DNS with no network (it reconnects as
+  soon as Wi-Fi does), and fights run in real time even when frames are slow. Each `UI diag`
+  is followed by a `UI frame` line (render / flush / wait times, touch interval, slowest
+  timer, CPU per core, top 3 tasks), and a stalled tick (>= 150 ms) logs a `UI spike` line.
+
 ### Boot and voice sessions
 
 - The screen always starts unlocked. The backlight comes on at your saved brightness

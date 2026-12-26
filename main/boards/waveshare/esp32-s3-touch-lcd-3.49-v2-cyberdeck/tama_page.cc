@@ -2351,7 +2351,16 @@ void TamaPage::Tick() {
     // The fight runs while the VS screen shows it; elsewhere it is paused,
     // except a result / banner, which needs no input and finishes on its own.
     if (fight_shown() || (flow_.active() && (flow_.phase == vs::Phase::kResult || flow_.phase == vs::Phase::kBanner))) {
-        TickBattle();
+        // PR #49: real time, not page-timer calls. A late frame runs the
+        // missed 40 ms steps (max 250 ms of catch-up), then renders once, so
+        // the meter sweep, volleys and the 4 s timeout keep their speed at any
+        // frame rate. Taps lock the meter at once (Flow::Tap, no step needed).
+        const int steps = battle_clock_.Advance(static_cast<int64_t>(lv_tick_get()));
+        for (int i = 0; i < steps && flow_.active(); i++) {
+            TickBattle();
+        }
+    } else {
+        battle_clock_.Reset();
     }
     UpdateOverlays();
     if (fight_shown()) {

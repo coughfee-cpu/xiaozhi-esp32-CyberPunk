@@ -37,6 +37,7 @@
 #include "audio_guard.h"
 #include "cyberdeck_audio_codec.h"
 #include "sfx_player.h"
+#include "frame_policy.h"
 
 #define TAG "CyberdeckDisplay"
 
@@ -73,6 +74,23 @@ uint16_t* g_dma_buf[2] = {};                   // internal, DMA-capable
 TaskHandle_t g_flush_task = nullptr;
 std::atomic<const uint16_t*> g_flush_frame{nullptr};
 std::atomic<uint32_t> g_frames_flushed{0};  // every full frame handed to the panel
+// PR #49 frame timing. The two windows (diag, and since the last UI tick) are
+// LVGL-task only: refresh start, flush callback, flush wait, touch reads and
+// timer callbacks all run there. The flush task (core 0) reports via atomics.
+framepolicy::FrameWindow g_frame_win;
+framepolicy::FrameWindow g_tick_win;
+int64_t g_refr_start_us = 0;
+int64_t g_last_touch_us = 0;
+std::atomic<uint32_t> g_flush_count{0};
+std::atomic<uint32_t> g_flush_sum_us{0};  // < 72 min of flushing per window
+std::atomic<uint32_t> g_flush_max_us{0};
+std::atomic<uint32_t> g_flush_tick_max_us{0};
+
+void AtomicMax(std::atomic<uint32_t>& a, uint32_t v) {
+    uint32_t cur = a.load(std::memory_order_relaxed);
+    while (v > cur && !a.compare_exchange_weak(cur, v, std::memory_order_relaxed)) {
+    }
+}
 esp_lcd_panel_handle_t g_flush_panel = nullptr;
 
 // Panel power (screen lock). The mutex serialises frames and panel commands:
@@ -255,7 +273,13 @@ void FlushTask(void*) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         const uint16_t* frame = g_flush_frame.load(std::memory_order_acquire);
         if (frame != nullptr) {
+            const int64_t t0 = esp_timer_get_time();
             SendFrameGuarded(frame);
+            const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - t0);
+            g_flush_count.fetch_add(1, std::memory_order_relaxed);
+            g_flush_sum_us.fetch_add(us, std::memory_order_relaxed);
+            AtomicMax(g_flush_max_us, us);
+            AtomicMax(g_flush_tick_max_us, us);
         }
         xSemaphoreGive(g_frame_done_sem);
     }
@@ -383,6 +407,12 @@ void CyberdeckDisplay::FlushCallback(lv_display_t* drv, const lv_area_t* area, u
     }
     const uint16_t* frame = reinterpret_cast<const uint16_t*>(color_map);
     g_frames_flushed.fetch_add(1, std::memory_order_relaxed);  // PR #48 UI diag fps
+    if (g_refr_start_us > 0) {  // PR #49: layout + render of this frame
+        const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - g_refr_start_us);
+        g_frame_win.render.Add(us);
+        g_tick_win.render.Add(us);
+        g_refr_start_us = 0;
+    }
     if (g_flush_task != nullptr && lv_display_is_double_buffered(drv)) {
         g_flush_frame.store(frame, std::memory_order_release);
         xTaskNotifyGive(g_flush_task);  // flush_ready comes via FlushWaitCallback
@@ -394,7 +424,35 @@ void CyberdeckDisplay::FlushCallback(lv_display_t* drv, const lv_area_t* area, u
 
 void CyberdeckDisplay::FlushWaitCallback(lv_display_t* drv) {
     (void)drv;
+    const int64_t t0 = esp_timer_get_time();
     xSemaphoreTake(g_frame_done_sem, portMAX_DELAY);
+    const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - t0);
+    g_frame_win.wait.Add(us);  // LVGL blocked on the previous frame's send
+    g_tick_win.wait.Add(us);
+}
+
+// REFR_START -> (render, flush callback) -> REFR_READY. A refresh with nothing
+// dirty never reaches the flush callback: REFR_READY drops its start time.
+void CyberdeckDisplay::OnRefrStart(lv_event_t* e) {
+    g_refr_start_us = lv_event_get_code(e) == LV_EVENT_REFR_START ? esp_timer_get_time() : 0;
+}
+
+void CyberdeckDisplay::NoteTouchRead() {
+    const int64_t now = esp_timer_get_time();
+    if (g_last_touch_us > 0) {
+        const uint32_t ms = static_cast<uint32_t>((now - g_last_touch_us) / 1000);
+        if (ms < 1000) {  // a paused read timer (lock) is not input lag
+            g_frame_win.AddTouchGap(ms);
+            g_tick_win.AddTouchGap(ms);
+        }
+    }
+    g_last_touch_us = now;
+}
+
+void CyberdeckDisplay::NoteTimer(framepolicy::TimerId id, int64_t start_us) {
+    const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - start_us);
+    g_frame_win.AddTimer(id, us);
+    g_tick_win.AddTimer(id, us);
 }
 
 // ============================================================== construction
@@ -473,6 +531,8 @@ CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
     }
     lv_display_set_draw_buffers(display_, &draw_bufs_[0], frame2 != nullptr ? &draw_bufs_[1] : nullptr);
     lv_display_set_render_mode(display_, LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_add_event_cb(display_, OnRefrStart, LV_EVENT_REFR_START, nullptr);  // PR #49 render timing
+    lv_display_add_event_cb(display_, OnRefrStart, LV_EVENT_REFR_READY, nullptr);
     if (lv_timer_t* refr = lv_display_get_refr_timer(display_); refr != nullptr) {
         lv_timer_set_period(refr, LVGL_REFRESH_PERIOD_MS);
     }
@@ -655,24 +715,34 @@ void CyberdeckDisplay::SetupUI() {
     RefreshSettingsWidgets();
 
     ui_timer_ = lv_timer_create([](lv_timer_t* t) {
+        const int64_t t0 = esp_timer_get_time();
         static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnUiTick();
+        NoteTimer(framepolicy::TimerId::kUi, t0);
     }, 100, this);
     sleep_timer_ = lv_timer_create([](lv_timer_t* t) {
+        const int64_t t0 = esp_timer_get_time();
         static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnSleepCheck();
+        NoteTimer(framepolicy::TimerId::kSleep, t0);
     }, 500, this);
     // MP3 page + visualizer: capped at 15 FPS, and paused unless the MP3 tab is
     // visible with the screen awake, so rendering never competes with the
     // music decoder for PSRAM bandwidth when nobody can see it.
     mp3_timer_ = lv_timer_create([](lv_timer_t* t) {
+        const int64_t t0 = esp_timer_get_time();
         static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnMp3Tick();
+        NoteTimer(framepolicy::TimerId::kMp3, t0);
     }, kMp3TickMs, this);
     // TAMA habitat: 8 FPS pixel animation, same pause rule as the MP3 page.
     tama_timer_ = lv_timer_create([](lv_timer_t* t) {
+        const int64_t t0 = esp_timer_get_time();
         static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnTamaTick();
+        NoteTimer(framepolicy::TimerId::kTama, t0);
     }, TamaPage::kTickMs, this);
     // RPG lane: 25 FPS, same pause rule.
     rpg_timer_ = lv_timer_create([](lv_timer_t* t) {
+        const int64_t t0 = esp_timer_get_time();
         static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnRpgTick();
+        NoteTimer(framepolicy::TimerId::kRpg, t0);
     }, RpgPage::kTickMs, this);
     UpdateMp3TimerLocked();
 }
@@ -1028,8 +1098,7 @@ void CyberdeckDisplay::LogUiDiag(const char* reason) {
     }
     diag_window_us_ = now;
     diag_frames_ = frames;
-    d.max_tick_gap_ms = max_tick_gap_ms_;
-    max_tick_gap_ms_ = 0;
+    d.max_tick_gap_ms = tick_gap_.TakeMax();
     d.free_sram = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     d.min_sram = static_cast<uint32_t>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     d.free_psram = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
@@ -1050,7 +1119,67 @@ void CyberdeckDisplay::LogUiDiag(const char* reason) {
     char line[320];
     audioguard::FormatUiDiag(line, sizeof(line), d);
     std::string text(line);
-    app.Schedule([text]() { ESP_LOGI(TAG, "%s", text.c_str()); });
+    // PR #49: where the frame time goes (LVGL render / panel flush / flush
+    // wait / touch read interval / slowest timer callback) + the wake word.
+    const uint32_t flushes = g_flush_count.exchange(0, std::memory_order_relaxed);
+    g_frame_win.flush.count = flushes;
+    g_frame_win.flush.sum_us = g_flush_sum_us.exchange(0, std::memory_order_relaxed);
+    g_frame_win.flush.max_us = g_flush_max_us.exchange(0, std::memory_order_relaxed);
+    char frame[192];
+    framepolicy::FormatFrameWindow(frame, sizeof(frame), g_frame_win);
+    g_frame_win.Clear();
+    char why[32];
+    char tail[288];
+    snprintf(tail, sizeof(tail), "UI frame (%s): %s, wake word %s", reason, frame,
+             framepolicy::ParkText(CyberdeckPower::GetInstance().park_reasons(), why, sizeof(why)));
+    std::string frame_text(tail);
+    app.Schedule([text, frame_text]() {
+        ESP_LOGI(TAG, "%s", text.c_str());
+        char tasks[200];
+        CyberdeckPower::GetInstance().AwakeTaskLine(tasks, sizeof(tasks), 3);  // main task
+        ESP_LOGI(TAG, "%s | %s", frame_text.c_str(), tasks);
+    });
+}
+
+// PR #49: one line for a stalled UI tick, with what the LVGL task did since
+// the previous tick (own frame: OnUiTick stays small).
+__attribute__((noinline)) void CyberdeckDisplay::LogUiSpike(uint32_t gap) {
+    auto& app = Application::GetInstance();
+    g_tick_win.flush.max_us = g_flush_tick_max_us.load(std::memory_order_relaxed);
+    g_tick_win.flush.count = g_tick_win.flush.max_us > 0 ? 1 : 0;
+    g_tick_win.flush.sum_us = g_tick_win.flush.max_us;
+    char frame[192];
+    framepolicy::FormatFrameWindow(frame, sizeof(frame), g_tick_win);
+    static const char* const kNames[] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
+    char head[96];
+    char why[32];
+    snprintf(head, sizeof(head), "UI spike: tick gap %lu ms (%s, wake word %s)",
+             static_cast<unsigned long>(gap), kNames[active_tab_ % kTabCount],
+             framepolicy::ParkText(CyberdeckPower::GetInstance().park_reasons(), why, sizeof(why)));
+    std::string text = std::string(head) + ": " + frame;
+    app.Schedule([text]() {
+        char tasks[200];
+        CyberdeckPower::GetInstance().AwakeTaskLine(tasks, sizeof(tasks), 3);
+        ESP_LOGW(TAG, "%s | %s", text.c_str(), tasks);
+    });
+}
+
+// A fresh diag window (lock / wake): the locked time is neither a tick gap
+// nor a low frame rate (PR #48 printed "tick gap 19810 ms" after a lock).
+void CyberdeckDisplay::ResetUiDiagWindow() {
+    tick_gap_.Reset();
+    tick_gap_.TakeMax();
+    g_tick_win.Clear();
+    g_frame_win.Clear();
+    g_last_touch_us = 0;
+    diag_window_us_ = esp_timer_get_time();
+    diag_frames_ = g_frames_flushed.load(std::memory_order_relaxed);
+}
+
+void CyberdeckDisplay::UpdateGameRealtime() {
+    const bool on = !asleep_ && framepolicy::GameRealtime(active_tab_ == kTabTama, tama_page_.fight_shown(),
+                                                          active_tab_ == kTabRpg, rpg_page_.in_combat());
+    CyberdeckPower::GetInstance().SetGameRealtime(on);
 }
 
 // A finger is on the screen, or something is scrolling (drag or throw).
@@ -1584,11 +1713,19 @@ void CyberdeckDisplay::OnUiTick() {
     ui_ticks_++;
     CheckWakeBacklight();
     // PR #48: how late the 100 ms UI tick runs (LVGL starved by the CPU).
-    if (last_ui_tick_us_ > 0 && !asleep_) {
-        const uint32_t gap = static_cast<uint32_t>((now - last_ui_tick_us_) / 1000);
-        max_tick_gap_ms_ = std::max(max_tick_gap_ms_, gap);
+    // PR #49: only between two awake ticks, plus a spike line (>= 150 ms,
+    // at most one per 2 s) with what the LVGL task did since the last tick.
+    if (asleep_) {
+        tick_gap_.Reset();
+        g_tick_win.Clear();
+    } else {
+        const uint32_t gap = tick_gap_.OnTick(now / 1000);
+        if (spike_.Allow(gap, now / 1000)) {
+            LogUiSpike(gap);
+        }
+        g_tick_win.Clear();
+        g_flush_tick_max_us.store(0, std::memory_order_relaxed);
     }
-    last_ui_tick_us_ = asleep_ ? 0 : now;
 
     if (asleep_) {
         ui_busy_.store(false);  // no touch reaches the UI while asleep
@@ -1825,6 +1962,7 @@ void CyberdeckDisplay::OnTamaTick() {
         return;
     }
     tama_page_.Tick();
+    UpdateGameRealtime();  // PR #49: the fight on screen parks the wake word
     // 25 FPS while a battle / training gauge sweeps, 8 FPS otherwise.
     if (uint32_t period = tama_page_.period_ms(); period != tama_period_ms_ && tama_timer_ != nullptr) {
         tama_period_ms_ = period;
@@ -1844,6 +1982,7 @@ void CyberdeckDisplay::OnRpgTick() {
         rpg_page_.SetWallet(TamaGame::GetInstance().Credits());
     }
     rpg_page_.Tick();
+    UpdateGameRealtime();  // PR #49: lane combat parks the wake word
 }
 
 // Wake backlight: normally the flush task lights it with the first fresh frame
@@ -1870,6 +2009,7 @@ void CyberdeckDisplay::OnSleepCheck() {
         return;
     }
     CheckWakeBacklight();
+    UpdateGameRealtime();  // a tab switch / lock ends the game park (500 ms)
     // Deep standby (CyberdeckPower, lock_power.h): after a long quiet lock the
     // touch read timer stops (no more 12.5 Hz I2C polls); PWR still wakes.
     // Back to the locked 80 ms poll if audio starts (e.g. LOCK VOICE WAKE).
@@ -1971,6 +2111,7 @@ void CyberdeckDisplay::EnterSleep(const char* reason) {
              LCD_SLEEP_ON_LOCK ? ", panel asleep" : "");
     asleep_ = true;
     unlock_tap_.Reset();
+    ResetUiDiagWindow();
     UpdateMp3TimerLocked();
     if (wake_catcher_ != nullptr) {
         lv_obj_remove_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
@@ -2024,6 +2165,7 @@ void CyberdeckDisplay::ExitSleepLocked(const char* source) {
     CyberdeckPower::GetInstance().SetTouchLocked(false);  // UI ghost filter back on (reset)
     asleep_ = false;
     unlock_tap_.Reset();
+    ResetUiDiagWindow();  // PR #49: the lock is not a tick gap
     lvgl_port_resume();
     PanelSetSleep(false);
     if (touch_paused_) {

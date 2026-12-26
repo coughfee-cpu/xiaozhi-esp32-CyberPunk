@@ -16,6 +16,7 @@
 #include <atomic>
 
 #include "audio_guard.h"
+#include "frame_policy.h"
 #include "codecs/box_audio_codec.h"
 #include "lock_power.h"
 
@@ -63,6 +64,8 @@ public:
         }
     }
 
+    bool at_rest() const { return gain_ == 32768; }
+
 private:
     int32_t gain_ = 32768;  // Q15, 32768 = unity
     int32_t release_step_ = 23;
@@ -93,6 +96,11 @@ public:
             data[i] = static_cast<int16_t>(out > 32767 ? 32767 : (out < -32768 ? -32768 : out));
         }
     }
+
+    // Fed zeros, the output is within 1 LSB of zero (the Q4 tail can stick at
+    // -1 with the arithmetic shift); Settle() then drops that tail.
+    bool at_rest() const { return x_prev_ == 0 && y_ >= -16 && y_ < 16; }
+    void Settle() { y_ = 0; }
 
 private:
     int32_t a_ = 31529;
@@ -268,8 +276,14 @@ public:
         // Callers (AudioService output task, music writer, SD voice) never
         // write at the same time: the music player and SD voice hold while
         // XiaoZhi owns the speaker (CLAUDE.md 0.2 rule 9).
-        high_pass_.Process(data.data(), data.size());
-        limiter_.Process(data.data(), data.size());
+        // PR #49 idle fast path: silence with both filters at rest stays
+        // silence; skip the per-sample work (the speaker stays open while awake).
+        if (high_pass_.at_rest() && limiter_.at_rest() && framepolicy::AllZero(data.data(), data.size())) {
+            high_pass_.Settle();
+        } else {
+            high_pass_.Process(data.data(), data.size());
+            limiter_.Process(data.data(), data.size());
+        }
         BoxAudioCodec::OutputData(data);
     }
 

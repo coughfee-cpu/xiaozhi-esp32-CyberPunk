@@ -337,6 +337,11 @@ void Application::HandleNetworkConnectedEvent() {
             "activation", 4096 * 2, this, 2, &activation_task_handle_);
     }
 
+    // PR #49: a reconnect paused while offline resumes now (no DNS while down).
+    if (protocol_ != nullptr) {
+        protocol_->OnNetworkUp();
+    }
+
     // Update the status bar immediately to show the network state
     auto display = Board::GetInstance().GetDisplay();
     display->UpdateStatusBar(true);

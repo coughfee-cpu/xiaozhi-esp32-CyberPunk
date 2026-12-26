@@ -60,6 +60,9 @@ public:
     void OnDisconnected(std::function<void()> callback);
 
     virtual bool Start() = 0;
+    // The network came up (Wi-Fi connected event). MqttProtocol resumes a
+    // reconnect it paused while offline (PR #49); others ignore it.
+    virtual void OnNetworkUp() {}
     virtual bool OpenAudioChannel() = 0;
     virtual void CloseAudioChannel(bool send_goodbye = true) = 0;
     virtual bool IsAudioChannelOpened() const = 0;

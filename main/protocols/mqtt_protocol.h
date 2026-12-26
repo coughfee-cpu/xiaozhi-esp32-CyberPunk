@@ -34,8 +34,14 @@ public:
     void CloseAudioChannel(bool send_goodbye = true) override;
     bool IsAudioChannelOpened() const override;
     void ProcessPending() override;
+    void OnNetworkUp() override;
 
 private:
+    // PR #49: a Wi-Fi board without an IP never resolves the broker (the
+    // reconnect loop did two 7 s DNS timeouts per retry with the radio off,
+    // then raised an error alert). The retry pauses and OnNetworkUp() resumes it.
+    static bool NetworkReady();
+    std::atomic<bool> retry_paused_{false};
     // Alive flag for safe scheduled callbacks - set to false in destructor
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
 

@@ -10,6 +10,7 @@
 #include "assets/lang_config.h"
 #include "config.h"
 #include "cyberdeck_settings.h"
+#include "frame_policy.h"
 #include "music_player.h"
 #include "screen_policy.h"
 #include "sd_voice.h"
@@ -19,7 +20,7 @@
 namespace {
 
 constexpr uint32_t kSfxTaskStack = 4096;  // PSRAM: OGG demux + the codec open
-constexpr UBaseType_t kSfxTaskPriority = 4;  // above LVGL (3): starts a tap's sound at once
+constexpr UBaseType_t kSfxTaskPriority = framepolicy::kSfxPriority;  // above LVGL (3), on core 0
 constexpr int kRetryMs = 20;                 // speaker busy: look again
 
 std::string_view SoundOf(uint8_t sound) {
@@ -50,7 +51,8 @@ void SfxPlayer::Start() {
         return;
     }
     task_ = xTaskCreateStaticPinnedToCore([](void* arg) { static_cast<SfxPlayer*>(arg)->Task(); }, "sfx",
-                                          kSfxTaskStack, this, kSfxTaskPriority, stack, tcb, tskNO_AFFINITY);
+                                          kSfxTaskStack, this, kSfxTaskPriority, stack, tcb,
+                                          framepolicy::kAudioCore);  // PR #49: never on the UI core
     if (task_ == nullptr) {
         ESP_LOGE(TAG, "Failed to start the SFX task");
     }

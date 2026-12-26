@@ -21,6 +21,8 @@
 // and no flash / SD I/O ever happens here (art comes from RpgCache in PSRAM).
 class RpgPage {
 public:
+    // PR #49: real-time combat on the lane (frame_policy.h GameRealtime).
+    bool in_combat() const { return combat_; }
     enum class Sfx : uint8_t { kButton, kHit, kCrit, kHurt, kDodge, kCounter, kLoot, kLevel, kDefeat, kWorld, kChest,
                                kPromote };
     static constexpr uint32_t kTickMs = 40;  // 25 FPS lane
@@ -96,6 +98,7 @@ private:
     int64_t last_us_ = 0;
     int held_dir_ = 0;          // finger held on a lane edge: keep walking
     bool drawer_open_ = false;
+    bool combat_ = false;  // last Tick: lane combat on screen (drawer closed)
     bool dirty_ = false;
     bool loading_drawn_ = false;  // PR #46: dark LOADING lane until RpgCache is ready
     bool cache_applied_ = false;

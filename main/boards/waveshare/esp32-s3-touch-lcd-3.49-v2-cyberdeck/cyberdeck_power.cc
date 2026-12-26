@@ -7,6 +7,7 @@
 
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_netif.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -16,6 +17,7 @@
 #include "board.h"
 #include "config.h"
 #include "cyberdeck_settings.h"
+#include "frame_policy.h"
 #include "lock_power.h"
 #include "music_player.h"
 #include "sd_voice.h"
@@ -224,6 +226,7 @@ void CyberdeckPower::CaptureTasks(std::vector<lockpwr::TaskRow>& rows, uint32_t&
         r.run = static_cast<uint32_t>(st[i].ulRunTimeCounter);
         const BaseType_t core = xTaskGetCoreID(st[i].xHandle);
         r.core = core == tskNO_AFFINITY ? -1 : static_cast<int8_t>(core);
+        r.prio = static_cast<uint8_t>(st[i].uxCurrentPriority);
         switch (st[i].eCurrentState) {
             case eRunning: r.state = 'X'; break;
             case eReady: r.state = 'R'; break;
@@ -347,6 +350,9 @@ cJSON* CyberdeckPower::StatusJson() {
     cJSON_AddBoolToObject(o, "deck_awake_lock", awake_held_);
     cJSON_AddBoolToObject(o, "deck_audio_lock", audio_held_);
     cJSON_AddBoolToObject(o, "mic_parked", mic_parked_.load());
+    char why[32];
+    cJSON_AddStringToObject(o, "park_reasons", framepolicy::ParkText(park_reasons_.load(), why, sizeof(why)));
+    cJSON_AddBoolToObject(o, "game_realtime", game_realtime_.load());
     cJSON_AddBoolToObject(o, "deep_standby", !screen_awake_ && touch_stop_.load());
     if (have_lock_mark_) {
         cJSON_AddNumberToObject(o, "lock_battery_mv", lock_mark_.mv);
@@ -384,7 +390,9 @@ void CyberdeckPower::Update() {
     bool voice_session = state == kDeviceStateConnecting || state == kDeviceStateListening ||
                          state == kDeviceStateSpeaking;
     bool wake_word = app.GetAudioService().IsWakeWordRunning();
-    bool lock_voice = CyberdeckSettings::GetInstance().Get().lock_voice_wake;
+    const CyberdeckConfig cfg = CyberdeckSettings::GetInstance().Get();
+    bool lock_voice = cfg.lock_voice_wake;
+    const bool net_up = NetworkUp();
     bool clip = SdVoice::GetInstance().IsPlaying();
     // "starting": Wi-Fi off at boot keeps the app there (CLAUDE.md known gap);
     // no session can run, so it powers down like idle.
@@ -418,27 +426,54 @@ void CyberdeckPower::Update() {
         audio_active_ = music_audible || voice_session || clip || (!screen_awake_ && wake_word);
         ApplyLocksLocked(now);
 
-        bool want_park = !screen_awake_ && !lock_voice && state == kDeviceStateIdle;
-        if (want_park) {
-            if (!mic_parked_) {
+        // PR #49: parked while locked (LOCK VOICE WAKE off), offline (nothing
+        // can answer the wake word), or during a real-time game screen (GAME
+        // VOICE WAKE off). Only ever changed in idle (never mid-session); the
+        // codec is not touched, the speaker stays open while awake.
+        framepolicy::WakeInputs in;
+        in.screen_awake = screen_awake_;
+        in.lock_voice = lock_voice;
+        in.wifi_on = cfg.wifi_enabled;
+        in.net_up = net_up;
+        in.game_realtime = game_realtime_.load();
+        in.game_voice = cfg.game_voice_wake;
+        const uint8_t reasons = framepolicy::ParkReasons(in);
+        const bool idle = state == kDeviceStateIdle;
+        const uint8_t old_reasons = park_reasons_.exchange(reasons);
+        switch (framepolicy::DecidePark(reasons, mic_parked_, idle, music_audible)) {
+            case framepolicy::ParkAction::kPark: {
                 mic_parked_ = true;
-                ESP_LOGI(TAG, "Screen locked: wake word + ES7210 off (LOCK VOICE WAKE is OFF)");
+                if (wake_word) {
+                    last_park_request_us_ = now;
+                    park = true;
+                }
+                char why[32];
+                ESP_LOGI(TAG, "Wake word parked (%s): no MultiNet inference, codec untouched",
+                         framepolicy::ParkText(reasons, why, sizeof(why)));
+                break;
             }
-            // Something (music restore, the app returning to idle) restarted it.
-            if (wake_word && now - last_park_request_us_ >= kParkRetryUs) {
-                last_park_request_us_ = now;
-                park = true;
-            }
-        } else if (mic_parked_ && (screen_awake_ || lock_voice) && state == kDeviceStateIdle &&
-                   !music_audible) {
-            // Music keeps it paused (MusicPlayer's own rule) until it stops.
-            mic_parked_ = false;
-            unpark = true;
-            ESP_LOGI(TAG, "Wake word restored");
+            case framepolicy::ParkAction::kRestore:
+                mic_parked_ = false;
+                unpark = true;
+                ESP_LOGI(TAG, "Wake word restored");
+                break;
+            case framepolicy::ParkAction::kNone:
+                if (mic_parked_ && reasons != old_reasons && reasons != 0) {
+                    char why[32];
+                    ESP_LOGI(TAG, "Wake word still parked (%s)", framepolicy::ParkText(reasons, why, sizeof(why)));
+                }
+                break;
+        }
+        // Parked, but something (music restore, the app returning to idle)
+        // restarted it: stop it again.
+        if (mic_parked_ && reasons != 0 && idle && wake_word && now - last_park_request_us_ >= kParkRetryUs) {
+            last_park_request_us_ = now;
+            park = true;
         }
         // Locked and nothing uses audio: close both codecs now rather than after
         // AudioService's 15 s power timer, so the I2S PM lock goes away.
-        if (!screen_awake_ && !lock_voice && quiet_state && !wake_word && !music_audible &&
+        if (!screen_awake_ && (!lock_voice || !in.wifi_on || !in.net_up) && quiet_state && !wake_word &&
+            !music_audible &&
             music.state() != MusicPlayer::State::kPlaying && !clip && codec_open &&
             now - last_power_down_us_ >= kPowerDownRetryUs) {
             last_power_down_us_ = now;
@@ -516,6 +551,59 @@ void CyberdeckPower::Update() {
             }
         });
     }
+}
+
+bool CyberdeckPower::NetworkUp() {
+    esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (netif == nullptr || !esp_netif_is_netif_up(netif)) {
+        return false;
+    }
+    esp_netif_ip_info_t ip = {};
+    return esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0;
+}
+
+void CyberdeckPower::SetGameRealtime(bool on) {
+    if (game_realtime_.exchange(on) != on) {
+        Update();  // park / restore the wake word now, not at the next 500 ms check
+    }
+}
+
+void CyberdeckPower::AwakeTaskLine(char* out, size_t len, int n) {
+    if (len == 0) {
+        return;
+    }
+    out[0] = '\0';
+    std::vector<lockpwr::TaskRow> rows;
+    uint32_t clock = 0;
+    CaptureTasks(rows, clock);
+    if (awake_audit_.empty() || clock - awake_audit_clock_ == 0) {
+        awake_audit_ = std::move(rows);
+        awake_audit_clock_ = clock;
+        snprintf(out, len, "tasks: baseline");
+        return;
+    }
+    const uint32_t elapsed = clock - awake_audit_clock_;
+    std::vector<lockpwr::TaskDelta> all(rows.size() + 1);
+    const int count = lockpwr::RankTaskDeltas(awake_audit_.data(), static_cast<int>(awake_audit_.size()), rows.data(),
+                                              static_cast<int>(rows.size()), elapsed, all.data(),
+                                              static_cast<int>(all.size()));
+    const int b0 = lockpwr::CoreBusyPerMille(all.data(), count, 0);
+    const int b1 = lockpwr::CoreBusyPerMille(all.data(), count, 1);
+    int pos = snprintf(out, len, "cpu0 %d.%d%% cpu1 %d.%d%% |", b0 < 0 ? 0 : b0 / 10, b0 < 0 ? 0 : b0 % 10,
+                       b1 < 0 ? 0 : b1 / 10, b1 < 0 ? 0 : b1 % 10);
+    int shown = 0;
+    for (int i = 0; i < count && shown < n && pos > 0 && static_cast<size_t>(pos) < len; i++) {
+        const lockpwr::TaskRow* r = all[i].row;
+        if (r == nullptr || strncmp(r->name, "IDLE", 4) == 0) {
+            continue;
+        }
+        pos += snprintf(out + pos, len - static_cast<size_t>(pos), "%s %s c%d p%u %d.%d%%", shown == 0 ? "" : ",",
+                        r->name, static_cast<int>(r->core), static_cast<unsigned>(r->prio), all[i].per_mille / 10,
+                        all[i].per_mille % 10);
+        shown++;
+    }
+    awake_audit_ = std::move(rows);
+    awake_audit_clock_ = clock;
 }
 
 void CyberdeckPower::ApplyLocksLocked(int64_t now_us) {

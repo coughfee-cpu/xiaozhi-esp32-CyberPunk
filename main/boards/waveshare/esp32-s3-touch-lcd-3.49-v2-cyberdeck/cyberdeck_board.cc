@@ -30,6 +30,7 @@
 
 #include "anya_behavior.h"
 #include "audio_guard.h"
+#include "frame_policy.h"
 #include "application.h"
 #include "battery_monitor.h"
 #include "button.h"
@@ -491,6 +492,7 @@ private:
     // receives (rawX, rawY). The old code clamped raw X to 171, which pinned
     // every touch to one strip outside the buttons.
     static void TouchReadCallback(lv_indev_t* indev, lv_indev_data_t* data) {
+        CyberdeckDisplay::NoteTouchRead();  // PR #49 UI diag: touch read interval
         auto dev = static_cast<i2c_master_dev_handle_t>(lv_indev_get_user_data(indev));
         if (dev == nullptr || data == nullptr) {
             return;
@@ -615,6 +617,7 @@ private:
                 cJSON_AddNumberToObject(root, "battery_mv", battery.millivolts);
                 cJSON_AddBoolToObject(root, "charging", battery.charging);
                 cJSON_AddBoolToObject(root, "dnd", cfg.dnd);
+                cJSON_AddBoolToObject(root, "game_voice_wake", cfg.game_voice_wake);
                 cJSON_AddBoolToObject(root, "screen_locked",
                                       display_ != nullptr && display_->screen_asleep());
                 cJSON_AddBoolToObject(root, "lock_voice_wake", cfg.lock_voice_wake);
@@ -707,7 +710,27 @@ private:
         RegisterRpgTools(mcp);
         RegisterRpgChestTool(mcp);
         RegisterRpgActionTool(mcp);
+        RegisterGameVoiceTool(mcp);
         RegisterAudioTools();
+    }
+
+    // PR #49: GAME VOICE WAKE (cyberdeck_cfg "game_voice", default off). Off:
+    // the wake word is parked while a TAMA fight / RPG combat is on screen
+    // (frame_policy.h kParkGame), never during a voice session.
+    __attribute__((noinline)) void RegisterGameVoiceTool(McpServer& mcp) {
+        mcp.AddTool(
+            "self.cyberdeck.set_game_voice_wake",
+            "Turn the wake word on or off during real-time games (a [ TAMA ] fight on the VS screen, "
+            "[ RPG ] lane combat). Off (the default) keeps the games smooth: the wake word pauses "
+            "there and comes back when the fight ends. On: always listening, also mid-fight. "
+            "The TALK button works either way.",
+            PropertyList({Property("enabled", kPropertyTypeBoolean)}),
+            [](const PropertyList& properties) -> ReturnValue {
+                const bool on = properties["enabled"].value<bool>();
+                CyberdeckSettings::GetInstance().SetGameVoiceWake(on);
+                CyberdeckPower::GetInstance().Update();
+                return std::string(on ? "game voice wake on" : "game voice wake off");
+            });
     }
 
     // self.rpg.get_status (Phase 4A, extended in 4B). The lane itself is played by touch.
@@ -1361,6 +1384,10 @@ private:
     void ApplyAudioPriorities() {
         static_assert(audioguard::kLvglPriority == LVGL_TASK_PRIORITY, "keep audio_guard.h in step with config.h");
         static_assert(audioguard::kFlushPriority == LVGL_FLUSH_TASK_PRIORITY, "keep audio_guard.h in step with config.h");
+        static_assert(framepolicy::kFlushPriority == LVGL_FLUSH_TASK_PRIORITY, "keep frame_policy.h in step with config.h");
+        static_assert(framepolicy::kLvglPriority == LVGL_TASK_PRIORITY && framepolicy::kLvglCore == LVGL_TASK_CORE,
+                      "keep frame_policy.h in step with config.h");
+        static_assert(framepolicy::kAudioCore == LVGL_FLUSH_TASK_CORE, "flush task shares the audio core");
         bool all = true;
         for (const auto& boost : audioguard::kPrioBoosts) {
             TaskHandle_t task = xTaskGetHandle(boost.task);
@@ -1371,10 +1398,18 @@ private:
             const UBaseType_t before = uxTaskPriorityGet(task);
             if (before < boost.priority) {
                 vTaskPrioritySet(task, boost.priority);
-                ESP_LOGI(TAG, "Task %s priority %u -> %u (real-time audio above LVGL %u / flush %u)", boost.task,
+                // PR #49: created on core 0 (audio_task_cores.h); "any" here
+                // means the build lost the pin and the boost can starve LVGL.
+                const BaseType_t core = xTaskGetCoreID(task);
+                ESP_LOGI(TAG, "Task %s priority %u -> %u on core %s (LVGL %u on core %d, flush %u)", boost.task,
                          static_cast<unsigned>(before), static_cast<unsigned>(boost.priority),
-                         static_cast<unsigned>(audioguard::kLvglPriority),
+                         core == tskNO_AFFINITY ? "any" : (core == 0 ? "0" : "1"),
+                         static_cast<unsigned>(audioguard::kLvglPriority), LVGL_TASK_CORE,
                          static_cast<unsigned>(audioguard::kFlushPriority));
+                if (core != framepolicy::kAudioCore) {
+                    ESP_LOGW(TAG, "Task %s is not on core %d: it can preempt the UI", boost.task,
+                             framepolicy::kAudioCore);
+                }
             }
         }
         if (all && prio_timer_ != nullptr) {
