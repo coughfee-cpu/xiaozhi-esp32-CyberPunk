@@ -29,6 +29,7 @@
 #include <utility>
 
 #include "anya_behavior.h"
+#include "audio_guard.h"
 #include "application.h"
 #include "battery_monitor.h"
 #include "button.h"
@@ -50,6 +51,7 @@
 #include "music_player.h"
 #include "sd_voice.h"
 #include "save_mirror.h"
+#include "sfx_player.h"
 #include "rpg_cache.h"
 #include "rpg_game.h"
 #include "tama_cache.h"
@@ -1261,6 +1263,9 @@ private:
             return static_cast<CyberdeckAudioCodec*>(GetAudioCodec())->i2s_channel_state();
         };
         p.i2s_ensure_idle = [this]() { static_cast<CyberdeckAudioCodec*>(GetAudioCodec())->EnsureI2sIdle(); };
+        p.keep_output = [this](bool keep) {
+            static_cast<CyberdeckAudioCodec*>(GetAudioCodec())->SetKeepOutputWithInput(keep);
+        };
         p.wifi = [this]() -> const char* {
             if (!CyberdeckSettings::GetInstance().Get().wifi_enabled || !network_started_) {
                 return "off";
@@ -1331,8 +1336,53 @@ private:
         });
         OnlineAudio::GetInstance().Start();
         AnyaBehaviorManager::GetInstance().Start(display_, imu_, battery_);
+        SfxPlayer::GetInstance().Start();  // TAMA / RPG sounds (PR #48)
+        StartAudioPriorityBoost();
     }
 
+    // PR #48: real-time audio outranks UI rendering (audio_guard.h
+    // kPrioBoosts): the AFE / MultiNet task (stock 3, like LVGL) and the Opus
+    // decoder (stock 2) lost the CPU to TAMA's full-frame redraws, so
+    // AFE(FEED) overflowed and SFX sat undecoded. Both tasks are created by the
+    // audio service / the wake word init, so a 2 s esp_timer looks them up
+    // until all are boosted, then stops.
+    void StartAudioPriorityBoost() {
+        esp_timer_create_args_t args = {};
+        args.callback = [](void* arg) { static_cast<CyberdeckBoard*>(arg)->ApplyAudioPriorities(); };
+        args.arg = this;
+        args.dispatch_method = ESP_TIMER_TASK;
+        args.name = "audio_prio";
+        args.skip_unhandled_events = true;
+        if (esp_timer_create(&args, &prio_timer_) == ESP_OK) {
+            esp_timer_start_periodic(prio_timer_, 2 * 1000 * 1000);
+        }
+    }
+
+    void ApplyAudioPriorities() {
+        static_assert(audioguard::kLvglPriority == LVGL_TASK_PRIORITY, "keep audio_guard.h in step with config.h");
+        static_assert(audioguard::kFlushPriority == LVGL_FLUSH_TASK_PRIORITY, "keep audio_guard.h in step with config.h");
+        bool all = true;
+        for (const auto& boost : audioguard::kPrioBoosts) {
+            TaskHandle_t task = xTaskGetHandle(boost.task);
+            if (task == nullptr) {
+                all = false;
+                continue;
+            }
+            const UBaseType_t before = uxTaskPriorityGet(task);
+            if (before < boost.priority) {
+                vTaskPrioritySet(task, boost.priority);
+                ESP_LOGI(TAG, "Task %s priority %u -> %u (real-time audio above LVGL %u / flush %u)", boost.task,
+                         static_cast<unsigned>(before), static_cast<unsigned>(boost.priority),
+                         static_cast<unsigned>(audioguard::kLvglPriority),
+                         static_cast<unsigned>(audioguard::kFlushPriority));
+            }
+        }
+        if (all && prio_timer_ != nullptr) {
+            esp_timer_stop(prio_timer_);
+        }
+    }
+
+    esp_timer_handle_t prio_timer_ = nullptr;
     bool late_init_done_ = false;
     PowerSaveLevel wifi_ps_level_ = PowerSaveLevel::BALANCED;  // last applied (for the log)
 
@@ -1459,6 +1509,13 @@ public:
             return ok;
         }();
         (void)curve_set;
+        // The screen starts awake (rule 18): keep the output open with the
+        // input until the first lock (PR #48, CyberdeckPower::SetScreenAwake).
+        static const bool keep_set = [] {
+            audio_codec.SetKeepOutputWithInput(true);
+            return true;
+        }();
+        (void)keep_set;
         return &audio_codec;
     }
 

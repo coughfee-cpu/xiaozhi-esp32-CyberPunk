@@ -137,6 +137,11 @@ void CyberdeckPower::SetScreenAwake(bool awake, const char* source) {
     if (enable_backlight && probes_.backlight_enable) {
         probes_.backlight_enable(true);
     }
+    // PR #48: awake = the output stays open with the input (no TX re-slot under
+    // a running RX); locked = both close again (rule 20, PR #47 I2S release).
+    if (probes_.keep_output) {
+        probes_.keep_output(awake);
+    }
     lockpwr::BatteryMark mark;
     BatteryNow(mark);
     // Every log line goes to the main task: this runs on the LVGL task (or the

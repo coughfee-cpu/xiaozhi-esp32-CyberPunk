@@ -34,6 +34,9 @@
 #include "rpg_game.h"
 #include "tama_game.h"
 #include "sd_voice.h"
+#include "audio_guard.h"
+#include "cyberdeck_audio_codec.h"
+#include "sfx_player.h"
 
 #define TAG "CyberdeckDisplay"
 
@@ -69,6 +72,7 @@ SemaphoreHandle_t g_frame_done_sem = nullptr;  // flush task -> LVGL wait callba
 uint16_t* g_dma_buf[2] = {};                   // internal, DMA-capable
 TaskHandle_t g_flush_task = nullptr;
 std::atomic<const uint16_t*> g_flush_frame{nullptr};
+std::atomic<uint32_t> g_frames_flushed{0};  // every full frame handed to the panel
 esp_lcd_panel_handle_t g_flush_panel = nullptr;
 
 // Panel power (screen lock). The mutex serialises frames and panel commands:
@@ -378,6 +382,7 @@ void CyberdeckDisplay::FlushCallback(lv_display_t* drv, const lv_area_t* area, u
         return;
     }
     const uint16_t* frame = reinterpret_cast<const uint16_t*>(color_map);
+    g_frames_flushed.fetch_add(1, std::memory_order_relaxed);  // PR #48 UI diag fps
     if (g_flush_task != nullptr && lv_display_is_double_buffered(drv)) {
         g_flush_frame.store(frame, std::memory_order_release);
         xTaskNotifyGive(g_flush_task);  // flush_ready comes via FlushWaitCallback
@@ -564,24 +569,26 @@ void CyberdeckDisplay::SetupUI() {
             return;
         }
         last_us = now;
-        std::string_view sound = Lang::Sounds::OGG_POPUP;
+        SfxPlayer::Sound sound = SfxPlayer::kPopup;
         switch (sfx) {
             case TamaPage::Sfx::kAlert:
-                sound = Lang::Sounds::OGG_EXCLAMATION;
+                sound = SfxPlayer::kExclamation;
                 break;
             case TamaPage::Sfx::kHit:
             case TamaPage::Sfx::kLose:
             case TamaPage::Sfx::kFlush:  // the WC flush's rush of water
-                sound = Lang::Sounds::OGG_VIBRATION;
+                sound = SfxPlayer::kVibration;
                 break;
             case TamaPage::Sfx::kWin:
             case TamaPage::Sfx::kSparkle:  // the flush's sparkle finish
-                sound = Lang::Sounds::OGG_SUCCESS;
+                sound = SfxPlayer::kSuccess;
                 break;
             default:
                 break;
         }
-        app.Schedule([sound]() { Application::GetInstance().PlaySound(sound); });
+        // PR #48: queued for the sfx task (400 ms TTL), never the main task
+        // or the codec from this LVGL callback.
+        SfxPlayer::GetInstance().Post(sound);
     });
     rpg_page_.Build(pages_[kTabRpg]);
     rpg_page_.SetSfx([](RpgPage::Sfx sfx) {
@@ -602,30 +609,30 @@ void CyberdeckDisplay::SetupUI() {
             return;
         }
         last_us = now;
-        std::string_view sound = Lang::Sounds::OGG_POPUP;
+        SfxPlayer::Sound sound = SfxPlayer::kPopup;
         switch (sfx) {
             case RpgPage::Sfx::kCrit:
             case RpgPage::Sfx::kCounter:
             case RpgPage::Sfx::kDodge:
-                sound = Lang::Sounds::OGG_EXCLAMATION;
+                sound = SfxPlayer::kExclamation;
                 break;
             case RpgPage::Sfx::kHurt:
             case RpgPage::Sfx::kDefeat:
-                sound = Lang::Sounds::OGG_VIBRATION;
+                sound = SfxPlayer::kVibration;
                 break;
             case RpgPage::Sfx::kLoot:
             case RpgPage::Sfx::kLevel:
             case RpgPage::Sfx::kChest:
             case RpgPage::Sfx::kPromote:
-                sound = Lang::Sounds::OGG_SUCCESS;
+                sound = SfxPlayer::kSuccess;
                 break;
             case RpgPage::Sfx::kWorld:  // a world event chime
-                sound = Lang::Sounds::OGG_EXCLAMATION;
+                sound = SfxPlayer::kExclamation;
                 break;
             default:
                 break;
         }
-        app.Schedule([sound]() { Application::GetInstance().PlaySound(sound); });
+        SfxPlayer::GetInstance().Post(sound);  // PR #48: sfx task, 400 ms TTL
     });
     mp3_page_.Build(pages_[kTabMp3]);
     BuildSetPage(pages_[kTabSet]);
@@ -981,7 +988,11 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
     if (tab >= kTabCount || pages_[0] == nullptr) {
         return;
     }
+    const bool changed = active_tab_ != tab;
     active_tab_ = tab;
+    if (tab == kTabAnya) {
+        ui_ticks_ = (ui_ticks_ / 10) * 10 + 9;  // PR #48: fresh portrait + HUD on the next tick
+    }
     for (int i = 0; i < kTabCount; i++) {
         if (pages_[i] == nullptr || tab_buttons_[i] == nullptr) {
             continue;
@@ -995,6 +1006,51 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
         }
     }
     UpdateMp3TimerLocked();
+    if (changed) {
+        LogUiDiag("tab");
+    }
+}
+
+// PR #48: one line per tab switch (and every 30 s awake) with what decides UI
+// lag and SFX: render rate, UI tick lateness, internal SRAM, device state, the
+// codec, the SFX queue, input pacing. Formatted here (cheap), printed on the
+// main task (console writes on the LVGL task held up frames, PR #47).
+void CyberdeckDisplay::LogUiDiag(const char* reason) {
+    static const char* const kTabNames[] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
+    static_assert(sizeof(kTabNames) / sizeof(kTabNames[0]) == kTabCount, "one name per tab");
+    const int64_t now = esp_timer_get_time();
+    const uint32_t frames = g_frames_flushed.load(std::memory_order_relaxed);
+    audioguard::UiDiag d;
+    d.reason = reason;
+    d.tab = kTabNames[active_tab_ % kTabCount];
+    if (diag_window_us_ > 0) {
+        d.fps_x10 = audioguard::FpsX10(frames - diag_frames_, static_cast<uint32_t>((now - diag_window_us_) / 1000));
+    }
+    diag_window_us_ = now;
+    diag_frames_ = frames;
+    d.max_tick_gap_ms = max_tick_gap_ms_;
+    max_tick_gap_ms_ = 0;
+    d.free_sram = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    d.min_sram = static_cast<uint32_t>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    d.free_psram = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    auto& app = Application::GetInstance();
+    d.device_state = DeviceStateMachine::GetStateName(app.GetDeviceState());
+    auto* codec = static_cast<CyberdeckAudioCodec*>(Board::GetInstance().GetAudioCodec());
+    if (codec != nullptr) {
+        d.i2s_in_open = codec->input_enabled();
+        d.i2s_out_open = codec->output_enabled();
+        d.input_throttled = codec->input_throttled();
+        d.input_errors = codec->input_errors();
+    }
+    auto& sfx = SfxPlayer::GetInstance();
+    d.sfx_queued = sfx.queued();
+    d.sfx_played = sfx.played();
+    d.sfx_dropped = sfx.dropped();
+    d.habitat_skipped = tama_page_.habitat_skipped();
+    char line[320];
+    audioguard::FormatUiDiag(line, sizeof(line), d);
+    std::string text(line);
+    app.Schedule([text]() { ESP_LOGI(TAG, "%s", text.c_str()); });
 }
 
 // A finger is on the screen, or something is scrolling (drag or throw).
@@ -1527,6 +1583,12 @@ void CyberdeckDisplay::OnUiTick() {
     int64_t now = esp_timer_get_time();
     ui_ticks_++;
     CheckWakeBacklight();
+    // PR #48: how late the 100 ms UI tick runs (LVGL starved by the CPU).
+    if (last_ui_tick_us_ > 0 && !asleep_) {
+        const uint32_t gap = static_cast<uint32_t>((now - last_ui_tick_us_) / 1000);
+        max_tick_gap_ms_ = std::max(max_tick_gap_ms_, gap);
+    }
+    last_ui_tick_us_ = asleep_ ? 0 : now;
 
     if (asleep_) {
         ui_busy_.store(false);  // no touch reaches the UI while asleep
@@ -1565,7 +1627,20 @@ void CyberdeckDisplay::OnUiTick() {
             lv_obj_set_style_text_color(tab_buttons_[kTabTama], lv_color_hex(blink ? kColorRed : kColorCyan), 0);
         }
     }
+    if (ui_ticks_ % 300 == 0) {
+        LogUiDiag("periodic");  // every 30 s awake
+    }
 
+    // PR #48: the portrait and the ANYA HUD only work while their tab shows
+    // (a hidden page never redraws, but composing the sprite at 10 Hz and the
+    // HUD labels still cost the LVGL task). The battery icon is global.
+    if (!audioguard::AnyaWorkDue(active_tab_ == kTabAnya, asleep_)) {
+        anya_skipped_ticks_++;
+        if (ui_ticks_ % 10 == 0) {
+            UpdateBatteryWidgets();
+        }
+        return;
+    }
 
     AnyaSprite::Frame frame;
     frame.pose = behavior.henshin_active() ? AnyaSprite::Pose::kHenshin

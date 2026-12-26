@@ -215,6 +215,15 @@ private:
     int64_t speech_until_us_ = 0;
     uint32_t ui_ticks_ = 0;
     bool last_low_battery_ = false;
+
+    // PR #48 UI diagnostics (LVGL task): frames flushed, the UI tick's worst
+    // late interval, logged (on the main task) on a tab switch and every 30 s.
+    void LogUiDiag(const char* reason);
+    int64_t last_ui_tick_us_ = 0;
+    uint32_t max_tick_gap_ms_ = 0;
+    int64_t diag_window_us_ = 0;
+    uint32_t diag_frames_ = 0;
+    uint32_t anya_skipped_ticks_ = 0;
 };
 
 #endif  // CYBERDECK_DISPLAY_H

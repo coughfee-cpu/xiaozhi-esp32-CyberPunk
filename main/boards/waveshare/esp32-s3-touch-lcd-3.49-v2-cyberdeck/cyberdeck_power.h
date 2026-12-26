@@ -66,6 +66,9 @@ public:
         std::function<void()> radio_off;          // idempotent: Wi-Fi OFF in [ SET ] -> station stopped
         std::function<const char*()> i2s_state;   // CyberdeckAudioCodec::i2s_channel_state()
         std::function<void()> i2s_ensure_idle;    // CyberdeckAudioCodec::EnsureI2sIdle() (main task)
+        // PR #48: keep the codec output open while the input runs (screen
+        // awake), CyberdeckAudioCodec::SetKeepOutputWithInput. Non-blocking.
+        std::function<void(bool keep)> keep_output;
     };
     void SetProbes(Probes probes);
     // Deep standby (lock_power.h DeepStandby): the touch poll should stop.
