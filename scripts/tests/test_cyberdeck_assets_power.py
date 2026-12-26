@@ -447,10 +447,10 @@ class WiringTest(unittest.TestCase):
         enter = disp[disp.index("void CyberdeckDisplay::EnterSleep"):disp.index("void CyberdeckDisplay::ExitSleepLocked")]
         self.assertLess(enter.index("backlight_->SetLevel(0)"), enter.index("lv_timer_pause(refr)"))
         self.assertLess(enter.index("SetTouchLocked(true)"), enter.index("SetTouchReadPeriod(LOCK_TOUCH_READ_MS)"))
-        self.assertLess(enter.index("PanelSetSleep(true)"), enter.index("SetScreenAwake(false)"))
+        self.assertLess(enter.index("PanelSetSleep(true)"), enter.index("SetScreenAwake(false, reason)"))
         exit_ = disp[disp.index("void CyberdeckDisplay::ExitSleepLocked"):]
         exit_ = exit_[:exit_.index("\n}\n")]
-        self.assertLess(exit_.index("SetScreenAwake(true)"), exit_.index("PanelSetSleep(false)"))
+        self.assertLess(exit_.index("SetScreenAwake(true, source)"), exit_.index("PanelSetSleep(false)"))
         self.assertLess(exit_.index("PanelSetSleep(false)"), exit_.index("lv_timer_ready(refr)"))
         self.assertLess(exit_.index("lv_timer_ready(refr)"), exit_.index("g_wake_level ="))
         self.assertIn("SetTouchReadPaused(false)", exit_)
@@ -458,8 +458,10 @@ class WiringTest(unittest.TestCase):
         power = read("cyberdeck_power.cc")
         awake = power[power.index("void CyberdeckPower::SetScreenAwake"):power.index("void CyberdeckPower::LogSnapshot")]
         self.assertIn("backlight_enable(true)", awake)
-        self.assertIn('FormatBatteryLine(line, sizeof(line), "lock"', awake)
-        self.assertIn('FormatBatteryLine(line, sizeof(line), "wake"', awake)
+        # PR #47: battery lines with raw mV / USB flag, and the gated mA estimate.
+        self.assertIn('"Battery lock: %d mV (raw %d)', awake)
+        self.assertIn("lockpwr::FormatBatteryWake(", awake)
+        self.assertIn("lockpwr::EstimateDrain(", awake)
         for key in ("battery_mv", "wifi_state", "ble_state", "i2s_active", "imu_mode", "lcd_bl_duty",
                     "lcd_sleep_state", "deck_awake_lock", "deck_audio_lock"):
             self.assertIn('"%s"' % key, power)

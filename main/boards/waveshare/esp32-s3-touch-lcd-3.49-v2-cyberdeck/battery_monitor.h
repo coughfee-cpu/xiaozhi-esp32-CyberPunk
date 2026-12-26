@@ -26,7 +26,8 @@ class BatteryMonitor {
 public:
     struct Reading {
         int percent = -1;  // -1 until the first sample
-        int millivolts = 0;
+        int millivolts = 0;      // EMA-filtered (what the % follows)
+        int raw_millivolts = 0;  // last burst, unsmoothed (PR #47 lock / wake telemetry)
         bool charging = false;
     };
 
@@ -54,6 +55,7 @@ private:
 
     std::atomic<int> percent_{-1};
     std::atomic<int> millivolts_{0};
+    std::atomic<int> raw_millivolts_{0};
     std::atomic<bool> charging_{false};
 
     int ReadRawMillivolts();

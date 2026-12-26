@@ -18,6 +18,7 @@
 #include "cyberdeck_display.h"
 #include "cyberdeck_settings.h"
 #include "deck_sensors.h"
+#include "lock_power.h"
 #include "music_player.h"
 #include "sd_voice.h"
 #include "settings.h"
@@ -95,8 +96,8 @@ void AnyaBehaviorManager::Task() {
             SetLowPower(locked);
         }
         // Awake: 20 Hz software IMU (shake, pick-up, steps). Locked: the QMI8658
-        // buffers 62.5 Hz accel samples in its FIFO, drained once a second, and
-        // this task wakes at 2 Hz (unless the FIFO is unavailable: then steps
+        // buffers 31.25 Hz accel samples in its FIFO, drained every 3 s, and
+        // this task wakes at 1 Hz (unless the FIFO is unavailable: then steps
         // are still polled at 20 Hz).
         bool slow = low_power_ && fifo_steps_;
         if (!slow) {
@@ -117,14 +118,15 @@ void AnyaBehaviorManager::SetLowPower(bool low_power) {
     slow_ticks_ = 0;
     TamaGame::GetInstance().SetLowPower(low_power);
     if (low_power) {
-        // Gyro off, accel 62.5 Hz into the FIFO; the same StepDetector counts
-        // every sample, drained once a second.
+        // Gyro off, accel 31.25 Hz into the FIFO; the same StepDetector logic
+        // (time-equivalent low-pass) counts every sample, drained every 3 s.
         fifo_steps_ = imu_ != nullptr && imu_->EnterLowPower();
-        locked_steps_ = StepDetector();
+        locked_steps_ = StepDetector(lockpwr::kLockStepAlpha);
         fifo_clock_.Reset();
         locked_step_total_ = 0;
+        last_fifo_drain_us_ = esp_timer_get_time();
         ESP_LOGI(TAG, "Screen locked: IMU %s",
-                 fifo_steps_ ? "accel 62.5 Hz FIFO, steps drained every 1 s, 2 Hz loop"
+                 fifo_steps_ ? "accel 31.25 Hz FIFO, steps drained every 3 s, 1 Hz loop"
                              : "accel only, 20 Hz software steps");
         return;
     }
@@ -159,12 +161,13 @@ void AnyaBehaviorManager::DrainStepFifo() {
     if (!fifo_steps_ || imu_ == nullptr) {
         return;
     }
+    last_fifo_drain_us_ = esp_timer_get_time();
     int n = imu_->ReadFifoMagnitudes(fifo_mag_, Qmi8658::kFifoSamples);
     if (n <= 0) {
         return;
     }
     // Sample-counted timestamps (motion_detect.h FifoClock): bursts line up
-    // exactly like continuous 62.5 Hz polling, whatever the drain jitter.
+    // exactly like continuous 31.25 Hz polling, whatever the drain jitter.
     int64_t now_us = esp_timer_get_time();
     int64_t t = fifo_clock_.Burst(n, now_us / 1000);
     int added = 0;
@@ -363,10 +366,13 @@ void AnyaBehaviorManager::TickSecond() {
     }
 
     CheckBattery();
-    // Locked: drain the step FIFO every second (it holds ~2 s), the TAMA
-    // simulation once a minute (the pet's engine works in whole minutes anyway;
-    // offline replay covers any gap).
-    if (low_power_) {
+    // Locked: drain the step FIFO every 3 s (it holds ~4.1 s at 31.25 Hz), the
+    // TAMA simulation once a minute (the pet's engine works in whole minutes
+    // anyway; offline replay covers any gap).
+    static_assert(lockpwr::FifoDrainSafe(Qmi8658::kLowPowerSampleMs, Qmi8658::kFifoSamples, LOCK_FIFO_DRAIN_MS,
+                                         LOCK_TICK_MS),
+                  "locked FIFO would overflow between drains");
+    if (low_power_ && esp_timer_get_time() - last_fifo_drain_us_ >= (LOCK_FIFO_DRAIN_MS - 50) * 1000LL) {
         DrainStepFifo();
     }
     bool slow_due = !low_power_ || ++slow_ticks_ >= LOCK_SLOW_TICK_S;
@@ -587,7 +593,7 @@ void AnyaBehaviorManager::PlayHenshin() {
     NotifyInteraction();
     henshin_until_us_ = esp_timer_get_time() + kHenshinDurationUs;
     if (display_ != nullptr) {
-        display_->WakeScreen();
+        display_->WakeScreen("henshin");
         display_->PlayHenshinAnimation();
     }
     SdVoice::GetInstance().PlayVoice("henshin");

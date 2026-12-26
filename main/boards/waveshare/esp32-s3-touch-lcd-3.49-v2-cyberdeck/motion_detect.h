@@ -16,8 +16,14 @@
 //   single bump, a pick-up or setting the deck down never counts.
 // - A violent sample (> 2.2 g, the DIZZY shake) voids the walk and mutes the
 //   detector for 1 s.
+// - The |a| low-pass is one pole per sample (alpha 0.5 at the 16-62.5 Hz
+//   rates it was tuned on). A slower stream passes a time-equivalent alpha:
+//   the locked 31.25 Hz FIFO uses 0.65 (lock_power.h kLockStepAlpha), which
+//   counts the same steps as 62.5 Hz on the host walk models.
 class StepDetector {
 public:
+    explicit StepDetector(float lp_alpha = 0.5f) : alpha_(lp_alpha) {}
+
     static constexpr int32_t kRiseMg = 1120;
     static constexpr int32_t kFallMg = 1040;
     static constexpr int32_t kMaxPeakMg = 1800;
@@ -36,7 +42,7 @@ public:
             lp_ = 1000.0f;
             return 0;
         }
-        lp_ += 0.5f * (static_cast<float>(mag_mg) - lp_);
+        lp_ += alpha_ * (static_cast<float>(mag_mg) - lp_);
         if (now_ms < mute_until_ms_) {
             return 0;
         }
@@ -79,6 +85,7 @@ public:
     }
 
 private:
+    float alpha_ = 0.5f;
     float lp_ = 1000.0f;
     bool in_peak_ = false;
     int32_t peak_mg_ = 0;

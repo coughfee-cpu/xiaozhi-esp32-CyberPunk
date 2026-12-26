@@ -288,6 +288,7 @@ private:
             args.callback = [](void* arg) { static_cast<CyberdeckBoard*>(arg)->OnPwrSample(); };
             args.arg = this;
             args.name = "pwr_hold";
+            args.skip_unhandled_events = true;  // a late GPIO sample is just skipped (PR #47 timer audit)
             if (esp_timer_create(&args, &pwr_timer_) != ESP_OK) {
                 pwr_timer_ = nullptr;
                 ESP_LOGE(TAG, "PWR: sampling timer not created");
@@ -430,7 +431,7 @@ private:
 
     void OnUserInput() {
         if (display_ != nullptr) {
-            display_->WakeScreen();
+            display_->WakeScreen("button");
         }
         AnyaBehaviorManager::GetInstance().NotifyInteraction();
     }
@@ -1244,13 +1245,22 @@ private:
     // Lock diagnostics + the lock / wake backlight enable (cyberdeck_power.h, PR #46).
     void SetPowerProbes() {
         CyberdeckPower::Probes p;
-        p.battery = [this](int& mv, int& pct) {
+        p.battery = [this](lockpwr::BatteryMark& m) {
             if (battery_ != nullptr) {
                 const BatteryMonitor::Reading r = battery_->Get();
-                mv = r.millivolts;
-                pct = r.percent;
+                m.mv = r.millivolts;
+                m.raw_mv = r.raw_millivolts;
+                m.pct = r.percent;
+                m.curve_pct = r.millivolts > 0 ? BatteryMonitor::MillivoltsToPercent(r.millivolts) : -1;
+                m.charging = r.charging;
             }
         };
+        // PR #47: the I2S channels behind the codec (both off once both devices
+        // are closed; CyberdeckAudioCodec forces it).
+        p.i2s_state = [this]() -> const char* {
+            return static_cast<CyberdeckAudioCodec*>(GetAudioCodec())->i2s_channel_state();
+        };
+        p.i2s_ensure_idle = [this]() { static_cast<CyberdeckAudioCodec*>(GetAudioCodec())->EnsureI2sIdle(); };
         p.wifi = [this]() -> const char* {
             if (!CyberdeckSettings::GetInstance().Get().wifi_enabled || !network_started_) {
                 return "off";

@@ -26,8 +26,9 @@ protected:
 // plus the die temperature for the top bar.
 //
 // Screen lock: EnterLowPower() turns the gyro off, runs the accelerometer at
-// 62.5 Hz into the chip's 128-sample FIFO (stream mode, ~2 s deep), and the
-// CPU drains it once a second with ReadFifoMagnitudes(), so the same software
+// 31.25 Hz into the chip's 128-sample FIFO (stream mode, ~4.1 s deep), and the
+// CPU drains it every 3 s with ReadFifoMagnitudes() (PR #47; it was 62.5 Hz
+// drained every second), so the same software
 // StepDetector counts steps from every sample without a 20 Hz wake-up. (The
 // chip's own pedometer engine, CTRL9 0x0D, stayed at 0 steps on the device.)
 class Qmi8658 : public SensorI2cDevice {
@@ -46,9 +47,9 @@ public:
     bool gyro_ok() const { return gyro_ok_; }
 
     static constexpr int kFifoSamples = 128;
-    static constexpr int kLowPowerSampleMs = 16;  // 62.5 Hz
+    static constexpr int kLowPowerSampleMs = 32;  // 31.25 Hz (lock_power.h kLockImuSampleMs)
 
-    // Gyro off, accel 62.5 Hz into the FIFO (stream mode). Returns false (and
+    // Gyro off, accel 31.25 Hz into the FIFO (stream mode). Returns false (and
     // keeps the accelerometer running) when the FIFO could not be set up; the
     // caller then keeps polling ReadMotion() at 20 Hz.
     bool EnterLowPower();
@@ -61,7 +62,7 @@ public:
     // Diagnostics (PR #46): what the IMU runs right now.
     const char* ModeName() const {
         return !ready_     ? "absent"
-               : fifo_on_  ? "accel 62.5 Hz FIFO, gyro off"
+               : fifo_on_  ? "accel 31.25 Hz FIFO (3 s drain), gyro off"
                : gyro_ok_  ? "accel + gyro ~117 Hz, polled 20 Hz"
                            : "accel only, polled 20 Hz";
     }

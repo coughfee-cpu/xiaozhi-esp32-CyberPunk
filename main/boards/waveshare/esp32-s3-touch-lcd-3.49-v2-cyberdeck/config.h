@@ -130,8 +130,11 @@
 // backlight is off (the panel controller stays on, see LCD_SLEEP_ON_LOCK), LVGL
 // stops rendering and its 5 ms tick esp_timer, touch is polled at 12.5 Hz for
 // the double-tap unlock, and the chip may enter automatic light sleep.
-#define LCD_SLEEP_ON_LOCK          0    // 1 = DISPOFF + SLPIN on lock: breaks the panel's charge
-                                        // pump on wake (distorted, fading, black), keep 0
+#define LCD_SLEEP_ON_LOCK          0    // 1 = DISPOFF + SLPIN on lock: broke the panel's charge
+                                        // pump on wake in PR #21 (distorted, fading, black), keep 0.
+                                        // A/B test: set 1 here (the only change), flash, lock,
+                                        // compare "Battery wake" lines; the wake runs SLPOUT ->
+                                        // 150 ms settle -> frame -> DISPON (PR #46 path)
 #define LCD_SLPOUT_DELAY_MS        150  // settle after SLPOUT before the first frame (only with
                                         // LCD_SLEEP_ON_LOCK 1; lock_power.h kPanelSettleMs)
 #define LOCK_TOUCH_READ_MS         80   // touch polling while locked (12.5 Hz): long idle gaps
@@ -149,7 +152,11 @@
 #define LCD_BOOT_BACKLIGHT_MS      1500 // boot backlight fallback if no frame has reached the panel
 #define PM_MIN_CPU_FREQ_MHZ        40   // DFS floor (XTAL) when nothing holds a PM lock
 #define PM_MAX_CPU_FREQ_MHZ        240
-#define LOCK_TICK_MS               500  // anya_behavior loop while locked (2 Hz)
+#define LOCK_TICK_MS               1000 // anya_behavior loop while locked (1 Hz; was 2 Hz before
+                                        // PR #47, lock_power.h kLockLoopMs)
+#define LOCK_FIFO_DRAIN_MS         3000 // QMI8658 FIFO drain while locked (31.25 Hz x 128 = 4.1 s
+                                        // deep; lock_power.h kLockFifoDrainMs / FifoDrainSafe)
+#define LOCK_SLEEP_CHECK_MS        1000 // display sleep check while locked (500 ms awake)
 #define LOCK_SLOW_TICK_S           60   // TAMA + hardware step sync cadence while locked
 
 // Landscape logical resolution seen by the UI.

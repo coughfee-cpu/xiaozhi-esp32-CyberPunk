@@ -89,6 +89,7 @@ BatteryMonitor::Reading BatteryMonitor::Get() const {
     Reading r;
     r.percent = percent_.load();
     r.millivolts = millivolts_.load();
+    r.raw_millivolts = raw_millivolts_.load();
     r.charging = charging_.load();
     return r;
 }
@@ -186,6 +187,7 @@ void BatteryMonitor::Poll() {
     }
 
     millivolts_ = avg_mv;
+    raw_millivolts_ = static_cast<int>(battery_mv + 0.5f);
     percent_ = shown_percent_;
     charging_ = charging;
 }

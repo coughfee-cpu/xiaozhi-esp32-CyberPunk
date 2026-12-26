@@ -86,7 +86,9 @@ int64_t g_panel_slept_us = 0;                 // last SLPIN (SLPOUT must wait 12
 // so the stale image from before the lock never shows. -1 = nothing pending.
 CyberdeckBacklight* g_backlight = nullptr;
 std::atomic<int> g_wake_level{-1};
-std::atomic<int64_t> g_wake_deadline_us{0};  // OnSleepCheck fallback if no frame comes
+std::atomic<int64_t> g_wake_deadline_us{0};  // CheckWakeBacklight fallback if no frame comes
+std::atomic<int64_t> g_wake_start_us{0};     // ExitSleepLocked, for the first-frame latency log
+std::atomic<int64_t> g_wake_frame_us{0};     // the wake frame reached the panel (flush task)
 // Boot: the saved brightness, applied after the first boot frame (or by the
 // fallback timer). Separate from the wake path. -1 = nothing pending.
 std::atomic<int> g_boot_level{-1};
@@ -179,6 +181,7 @@ void SendFrameGuarded(const uint16_t* frame) {
     }
     if (int level = g_wake_level.exchange(-1); level >= 0 && g_backlight != nullptr) {
         g_backlight->SetLevel(static_cast<uint8_t>(level));  // non-blocking fade (esp_timer)
+        g_wake_frame_us = esp_timer_get_time();               // logged by CheckWakeBacklight
     }
     ApplyBootBacklight("first frame");
     if (g_panel_mutex != nullptr) {
@@ -1362,17 +1365,29 @@ void CyberdeckDisplay::StartBootBacklight() {
     }
 }
 
-void CyberdeckDisplay::WakeScreen() {
-    DisplayLockGuard lock(this);
-    if (display_ == nullptr) {
-        return;
-    }
-    lv_display_trigger_activity(display_);
-    if (asleep_) {
-        ExitSleepLocked();
-        if (wake_catcher_ != nullptr) {
-            lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
+void CyberdeckDisplay::WakeScreen(const char* source) {
+    bool woke = false;
+    {
+        DisplayLockGuard lock(this);
+        if (display_ == nullptr) {
+            return;
         }
+        lv_display_trigger_activity(display_);
+        if (asleep_) {
+            ExitSleepLocked(source);
+            if (wake_catcher_ != nullptr) {
+                lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
+            }
+            woke = true;
+        }
+    }
+    // Called from another task (PWR timer, behavior task): the LVGL task may
+    // be asleep for up to esp_lvgl_port's task_max_sleep_ms (500 ms) when no
+    // LVGL timer is due (deep standby pauses the touch read). Wake it now so
+    // the fresh frame renders at once (PR #46 log: "Wake: no frame yet" 430 ms
+    // after a PWR wake from deep standby, then the stale panel image lit up).
+    if (woke) {
+        lvgl_port_task_wake(LVGL_PORT_EVENT_USER, nullptr);
     }
 }
 
@@ -1388,7 +1403,7 @@ void CyberdeckDisplay::LockScreen() {
     if (display_ == nullptr || asleep_) {
         return;
     }
-    EnterSleep("PWR lock");
+    EnterSleep("pwr");
 }
 
 void CyberdeckDisplay::ShowHearts() {
@@ -1511,6 +1526,7 @@ void CyberdeckDisplay::OnUiTick() {
     auto cfg = CyberdeckSettings::GetInstance().Get();
     int64_t now = esp_timer_get_time();
     ui_ticks_++;
+    CheckWakeBacklight();
 
     if (asleep_) {
         ui_busy_.store(false);  // no touch reaches the UI while asleep
@@ -1755,18 +1771,30 @@ void CyberdeckDisplay::OnRpgTick() {
     rpg_page_.Tick();
 }
 
-void CyberdeckDisplay::OnSleepCheck() {
-    if (display_ == nullptr) {
-        return;
+// Wake backlight: normally the flush task lights it with the first fresh frame
+// (SendFrameGuarded). Runs from the 100 ms UI tick (and the sleep check): logs
+// that frame's latency, and lights the panel anyway if no frame came within
+// LOCK_WAKE_BACKLIGHT_MS (+ the SLPOUT settle with LCD_SLEEP_ON_LOCK 1).
+void CyberdeckDisplay::CheckWakeBacklight() {
+    if (const int64_t frame = g_wake_frame_us.exchange(0); frame > 0) {
+        ESP_LOGI(TAG, "Wake: first frame %lld ms after wake, backlight on",
+                 static_cast<long long>((frame - g_wake_start_us.load()) / 1000));
     }
-    // Wake fallback: if no frame reached the panel in time, light it anyway.
     if (int level = g_wake_level.load(); level >= 0 && !asleep_ &&
         esp_timer_get_time() >= g_wake_deadline_us.load() + (LCD_SLEEP_ON_LOCK ? LCD_SLPOUT_DELAY_MS * 1000LL : 0) &&
         backlight_ != nullptr &&
         g_wake_level.compare_exchange_strong(level, -1)) {
-        ESP_LOGW(TAG, "Wake: no frame yet, backlight on anyway");
+        ESP_LOGW(TAG, "Wake: no frame %lld ms after wake, backlight on anyway",
+                 static_cast<long long>((esp_timer_get_time() - g_wake_start_us.load()) / 1000));
         backlight_->SetLevel(static_cast<uint8_t>(level));
     }
+}
+
+void CyberdeckDisplay::OnSleepCheck() {
+    if (display_ == nullptr) {
+        return;
+    }
+    CheckWakeBacklight();
     // Deep standby (CyberdeckPower, lock_power.h): after a long quiet lock the
     // touch read timer stops (no more 12.5 Hz I2C polls); PWR still wakes.
     // Back to the locked 80 ms poll if audio starts (e.g. LOCK VOICE WAKE).
@@ -1805,7 +1833,7 @@ void CyberdeckDisplay::OnSleepCheck() {
         ESP_LOGI(TAG, "Brightness %d%% set by the assistant; saving it", static_cast<int>(external));
         CyberdeckSettings::GetInstance().SetBrightness(external);
         if (asleep_) {
-            ExitSleepLocked();
+            ExitSleepLocked("assistant brightness");
             if (wake_catcher_ != nullptr) {
                 lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
             }
@@ -1830,7 +1858,7 @@ void CyberdeckDisplay::OnSleepCheck() {
     bool entered_chat = in_chat && !was_in_chat_;
     was_in_chat_ = in_chat;
     if (asleep_ && entered_chat && cfg.lock_voice_wake) {
-        ExitSleepLocked();
+        ExitSleepLocked("voice");
         if (wake_catcher_ != nullptr) {
             lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
         }
@@ -1852,7 +1880,7 @@ void CyberdeckDisplay::OnSleepCheck() {
     }
     if (!asleep_ && cfg.screen_timeout_s > 0 &&
         inactive_ms >= static_cast<uint32_t>(cfg.screen_timeout_s) * 1000u) {
-        EnterSleep("auto-timeout");
+        EnterSleep("auto");
     }
     // PM locks (audio / music / voice) and the wake-word parking.
     CyberdeckPower::GetInstance().Update();
@@ -1905,15 +1933,19 @@ void CyberdeckDisplay::EnterSleep(const char* reason) {
         lv_timer_enable(true);  // lvgl_port_stop() also disabled every LVGL timer
     }
     PanelSetSleep(true);  // waits for a frame still being sent
-    CyberdeckPower::GetInstance().SetScreenAwake(false);
+    if (sleep_timer_ != nullptr) {
+        lv_timer_set_period(sleep_timer_, LOCK_SLEEP_CHECK_MS);  // fewer core 1 wake-ups while locked
+    }
+    CyberdeckPower::GetInstance().SetScreenAwake(false, reason);
 }
 
 // Wake (LVGL lock held): full clock first, then the panel (SLPOUT only with
 // LCD_SLEEP_ON_LOCK), LVGL resumes and redraws the whole screen, and the flush
 // task fades the backlight back to the saved brightness right after that fresh
 // frame is in panel RAM (OnSleepCheck lights it after 300 ms if none came).
-void CyberdeckDisplay::ExitSleepLocked() {
-    CyberdeckPower::GetInstance().SetScreenAwake(true);
+void CyberdeckDisplay::ExitSleepLocked(const char* source) {
+    g_wake_start_us = esp_timer_get_time();
+    CyberdeckPower::GetInstance().SetScreenAwake(true, source);
     CyberdeckPower::GetInstance().SetTouchLocked(false);  // UI ghost filter back on (reset)
     asleep_ = false;
     unlock_tap_.Reset();
@@ -1938,6 +1970,9 @@ void CyberdeckDisplay::ExitSleepLocked() {
             lv_timer_resume(refr);
             lv_timer_ready(refr);
         }
+    }
+    if (sleep_timer_ != nullptr) {
+        lv_timer_set_period(sleep_timer_, 500);
     }
     UpdateMp3TimerLocked();
     // Always the saved user brightness, never a fixed level.
@@ -1981,7 +2016,7 @@ void CyberdeckDisplay::OnWakeCatcherPressed(lv_event_t* e) {
             case DoubleTapDetector::kDoubleTap:
                 ESP_LOGI(TAG, "Lock: second tap at (%d, %d): unlock", static_cast<int>(point.x),
                          static_cast<int>(point.y));
-                self->ExitSleepLocked();
+                self->ExitSleepLocked("double tap");
                 if (self->wake_catcher_ != nullptr) {
                     // The finger is already up: neither tap reached the UI.
                     lv_obj_add_flag(self->wake_catcher_, LV_OBJ_FLAG_HIDDEN);

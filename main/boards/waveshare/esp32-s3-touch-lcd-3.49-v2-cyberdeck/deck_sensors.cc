@@ -66,7 +66,7 @@ constexpr uint8_t kFifoSmplCntL = 0x15; // FIFO bytes = 2 * ((CNT_H[1:0] << 8) |
 constexpr uint8_t kFifoData = 0x17;
 constexpr uint8_t kStatusInt = 0x2D;  // bit 7: CTRL9 command done
 constexpr uint8_t kCtrl2Normal = 0x16;    // accel +/-4 g, ~117 Hz ODR
-constexpr uint8_t kCtrl2LowPower = 0x17;  // accel +/-4 g, 62.5 Hz ODR (accel only)
+constexpr uint8_t kCtrl2LowPower = 0x18;  // accel +/-4 g, 31.25 Hz ODR (accel only, aODR 0b1000)
 constexpr uint8_t kCtrl8Handshake = 0x80; // CTRL9 handshake on STATUSINT.bit7
 constexpr uint8_t kFifoStream128 = (0x03 << 2) | 0x02;
 constexpr uint8_t kFifoBypass = 0x00;
@@ -163,7 +163,8 @@ bool Qmi8658::EnterLowPower() {
         return false;
     }
     // Sensors off while the FIFO is set up (SensorLib's order), then the
-    // accelerometer alone at 62.5 Hz: 128 samples hold ~2 s.
+    // accelerometer alone at 31.25 Hz: 128 samples hold ~4.1 s (PR #47; 62.5 Hz
+    // held ~2 s and needed a drain every second).
     bool ok = WriteReg(qmi::kCtrl7, 0x00) && WriteReg(qmi::kCtrl8, qmi::kCtrl8Handshake) &&
               WriteReg(qmi::kCtrl2, qmi::kCtrl2LowPower) && Ctrl9Command(qmi::kCmdResetFifo) &&
               WriteReg(qmi::kFifoWtmTh, 64) && WriteReg(qmi::kFifoCtrl, qmi::kFifoStream128);

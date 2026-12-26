@@ -3,9 +3,11 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <mutex>
 #include <vector>
 
 #include <driver/i2c_master.h>
+#include <driver/i2s_common.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -173,11 +175,19 @@ public:
     // (lock_power.h Es7210Healthy) and close / reopen it once if it doesn't,
     // so a mic that lost its state never leaves the wake word deaf.
     void EnableInput(bool enable) override {
+        std::lock_guard<std::mutex> lock(power_mutex_);
         const bool was_enabled = input_enabled();
         BoxAudioCodec::EnableInput(enable);
-        if (!enable || was_enabled || !input_enabled()) {
+        if (!enable) {
+            if (was_enabled) {
+                ForceI2sOffIfIdleLocked();
+            }
             return;
         }
+        if (was_enabled || !input_enabled()) {
+            return;
+        }
+        i2s_forced_off_ = false;
         if (Es7210Ok()) {
             return;
         }
@@ -186,6 +196,24 @@ public:
         vTaskDelay(2);
         BoxAudioCodec::EnableInput(true);
         ESP_LOGI("CyberdeckCodec", "ES7210 re-init %s", Es7210Ok() ? "ok" : "failed (mic may be silent)");
+    }
+
+    // PR #47: both I2S channels are off (no "i2s_driver" PM lock) once both
+    // codec devices are closed. Diagnostics read this.
+    const char* i2s_channel_state() const {
+        return input_enabled() || output_enabled() ? "running"
+               : i2s_forced_off_                     ? "off (verified)"
+                                                     : "unverified";
+    }
+    int i2s_forced_releases() const { return i2s_forced_releases_; }
+    // Locked + both devices closed but not verified yet (e.g. a device that was
+    // never opened since boot, whose channel BoxAudioCodec enabled itself):
+    // CyberdeckPower calls this from the main task.
+    void EnsureI2sIdle() {
+        std::lock_guard<std::mutex> lock(power_mutex_);
+        if (!i2s_forced_off_) {
+            ForceI2sOffIfIdleLocked();
+        }
     }
 
     void OutputData(std::vector<int16_t>& data) override {
@@ -198,9 +226,17 @@ public:
     }
 
     void EnableOutput(bool enable) override {
+        std::lock_guard<std::mutex> lock(power_mutex_);
         bool was_enabled = output_enabled();
         BoxAudioCodec::EnableOutput(enable);
-        if (enable && !was_enabled && output_enabled()) {
+        if (!enable) {
+            if (was_enabled) {
+                ForceI2sOffIfIdleLocked();
+            }
+            return;
+        }
+        if (!was_enabled && output_enabled()) {
+            i2s_forced_off_ = false;
             high_pass_ = HighPass150(output_sample_rate());
             limiter_ = PeakLimiter(output_sample_rate());
             std::vector<int16_t> silence(AUDIO_CODEC_DMA_DESC_NUM * AUDIO_CODEC_DMA_FRAME_NUM, 0);
@@ -209,6 +245,37 @@ public:
     }
 
 private:
+    // Both codec devices closed: disable both I2S channels whatever
+    // esp_codec_dev did (lock_power.h I2sChannels). BoxAudioCodec enabled them
+    // itself at creation, and opening the input re-enables TX as the duplex
+    // clock master; esp_codec_dev only disables what it enabled, so a channel
+    // (and its "i2s_driver" APB_FREQ_MAX PM lock) could outlive both devices.
+    // The ES8311 DAC was already muted / put in standby by esp_codec_dev_close
+    // (no PA pin on this board), so nothing pops. RX first: TX is the clock
+    // master. The next EnableInput / EnableOutput reopens through
+    // esp_codec_dev, which enables the channel(s) it needs again (24 kHz, the
+    // high-pass and limiter reset, the ES7210 check: all unchanged).
+    void ForceI2sOffIfIdleLocked() {
+        if (input_enabled() || output_enabled()) {
+            return;
+        }
+        // i2s_channel_disable() logs an error for a channel that is already
+        // off ("not enabled yet"): expected here, so keep the log quiet.
+        const esp_log_level_t level = esp_log_level_get("i2s_common");
+        esp_log_level_set("i2s_common", ESP_LOG_NONE);
+        const bool rx = rx_handle_ != nullptr && i2s_channel_disable(rx_handle_) == ESP_OK;
+        const bool tx = tx_handle_ != nullptr && i2s_channel_disable(tx_handle_) == ESP_OK;
+        esp_log_level_set("i2s_common", level);
+        i2s_forced_off_ = true;
+        if (rx || tx) {
+            i2s_forced_releases_ += (rx ? 1 : 0) + (tx ? 1 : 0);
+            ESP_LOGW("CyberdeckCodec", "Codecs closed but I2S%s%s still enabled: disabled now (i2s_driver PM lock%s released)",
+                     rx ? " RX" : "", tx ? " TX" : "", rx && tx ? "s" : "");
+        } else {
+            ESP_LOGI("CyberdeckCodec", "Codecs closed: I2S RX + TX already off");
+        }
+    }
+
     bool Es7210Ok() {
         if (i2c_bus_ == nullptr) {
             return true;  // nothing to check with
@@ -238,6 +305,9 @@ private:
     PeakLimiter limiter_;
     i2c_master_bus_handle_t i2c_bus_ = nullptr;
     uint8_t es7210_addr_ = 0;
+    std::mutex power_mutex_;  // EnableInput / EnableOutput run on different tasks
+    bool i2s_forced_off_ = false;
+    int i2s_forced_releases_ = 0;
 };
 
 #endif  // CYBERDECK_AUDIO_CODEC_H
