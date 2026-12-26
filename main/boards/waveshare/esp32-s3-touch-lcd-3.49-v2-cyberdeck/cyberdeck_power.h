@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <vector>
 
 #include <cJSON.h>
 
@@ -12,6 +13,8 @@
 #if CONFIG_PM_ENABLE
 #include <esp_pm.h>
 #endif
+
+#include "lock_power.h"
 
 // Screen-lock power policy (see CLAUDE.md "Screen-lock power").
 //
@@ -37,6 +40,12 @@
 // (TCA9554 EXIO1) drops once the fade has finished and comes back first thing
 // on wake. Deep standby: after LOCK_DEEP_STANDBY_S with no audio the touch
 // poll stops (PWR wakes).
+// PR #47 (from the PR #46 device log): both I2S channels verified off once the
+// codecs close (CyberdeckAudioCodec), the lock dumps run on the main task with
+// a per-task CPU audit since the lock (so "rtos1 Active = 1" can't be the dump
+// itself), a wake snapshot taken BEFORE the wake restores the backlight enable
+// and the touch poll, and battery lines with the raw mV, the curve % and the
+// USB-C flag; no mA figure for short, USB-fed or inconsistent locks.
 class CyberdeckPower {
 public:
     static CyberdeckPower& GetInstance() {
@@ -49,12 +58,14 @@ public:
 
     // Board probes for the diagnostics (LateInitialize; all optional).
     struct Probes {
-        std::function<void(int& mv, int& pct)> battery;
+        std::function<void(lockpwr::BatteryMark& mark)> battery;
         std::function<const char*()> wifi;        // "off", "connected", "searching", "pairing"
         std::function<const char*()> imu;         // Qmi8658::ModeName()
         std::function<uint32_t()> backlight_duty; // LEDC duty (10-bit)
         std::function<void(bool on)> backlight_enable;  // TCA9554 EXIO1
         std::function<void()> radio_off;          // idempotent: Wi-Fi OFF in [ SET ] -> station stopped
+        std::function<const char*()> i2s_state;   // CyberdeckAudioCodec::i2s_channel_state()
+        std::function<void()> i2s_ensure_idle;    // CyberdeckAudioCodec::EnsureI2sIdle() (main task)
     };
     void SetProbes(Probes probes);
     // Deep standby (lock_power.h DeepStandby): the touch poll should stop.
@@ -62,8 +73,9 @@ public:
     bool touch_should_stop() const { return touch_stop_.load(); }
     // MCP get_status.power (the live values + the lock / wake battery marks).
     cJSON* StatusJson();
-    // Screen lock / wake (any task; never blocks on the LVGL lock).
-    void SetScreenAwake(bool awake);
+    // Screen lock / wake (any task; never blocks on the LVGL lock). `source`
+    // (a string literal) is the EnterSleep reason / the wake trigger, logged.
+    void SetScreenAwake(bool awake, const char* source = "?");
     // Re-evaluate audio and mic state: every 500 ms from the display's sleep
     // check, and when music starts or stops.
     void Update();
@@ -102,15 +114,28 @@ private:
     int next_dump_ = 0;  // index into the post-lock esp_pm_dump_locks() schedule
     void LogLockState(int64_t locked_for_us);
     void LogSnapshot(const char* tag);
-    void BatteryNow(int& mv, int& pct);
+    void LogTaskAudit(const char* tag);
+    void ScheduleDump(int64_t locked_for_us, const char* tag);
+    static void CaptureTasks(std::vector<lockpwr::TaskRow>& rows, uint32_t& clock_us);
+    void BatteryNow(lockpwr::BatteryMark& mark);
     Probes probes_;
     std::atomic<bool> touch_stop_{false};
     bool bl_enable_off_ = false;      // EXIO1 dropped for this lock
     bool bl_enable_pending_ = false;  // drop it on the next Update (after the fade)
-    int lock_mv_ = 0, lock_pct_ = -1;
+    bool i2s_verified_ = false;       // EnsureI2sIdle requested for this lock
+    lockpwr::BatteryMark lock_mark_, wake_mark_;
+    bool have_lock_mark_ = false;
     int64_t lock_us_ = 0;
-    int wake_mv_ = 0, wake_pct_ = -1, last_lock_ma_ = 0;
+    const char* lock_source_ = "?";
+    int64_t deep_standby_since_us_ = 0;
+    int last_lock_ma_ = 0;
+    lockpwr::Drain last_drain_why_ = lockpwr::Drain::kNoDrop;
     int64_t last_lock_s_ = 0;
+    bool have_wake_mark_ = false;
+    // Task audit: run-time counters at the lock (heap, the main task compares).
+    std::mutex audit_mutex_;
+    std::vector<lockpwr::TaskRow> audit_start_;
+    uint32_t audit_start_clock_ = 0;
 #if CONFIG_PM_ENABLE
     esp_pm_lock_handle_t awake_lock_ = nullptr;
     esp_pm_lock_handle_t audio_cpu_lock_ = nullptr;

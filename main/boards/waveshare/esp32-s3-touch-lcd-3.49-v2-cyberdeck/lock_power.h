@@ -21,6 +21,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 namespace lockpwr {
 
@@ -35,6 +37,7 @@ enum class Step : uint8_t {
     kPaMute,              // speaker mute first (no pop)
     kI2sStop,             // both I2S channels disabled (releases the I2S PM lock)
     kCodecStandby,        // ES8311 + ES7210 closed (esp_codec_dev suspend registers)
+    kI2sVerify,           // both I2S channels confirmed disabled (forced if esp_codec_dev left one on)
     kImuLowPower,         // QMI8658: gyro off, accel 62.5 Hz into the FIFO
     kBacklightEnableOff,  // TCA9554 EXIO1 low: the LED boost driver is off too
     // wake
@@ -46,6 +49,7 @@ enum class Step : uint8_t {
     kFreshFrame,          // the first new frame reaches panel RAM
     kDisplayOn,           // DISPON after that frame (toggle only)
     kBacklightRestore,    // fade to the saved user brightness
+    kI2sReopen,           // esp_codec_dev reopens the codec and re-enables its I2S channel(s)
     kCodecCheck,          // ES7210 chip id read back before the mic is used; re-init if bad
     kImuNormal,           // accel + gyro back at the UI rate
     kSteps
@@ -94,6 +98,7 @@ inline Plan PlanLock(const Inputs& in) {
         p.Add(Step::kPaMute);
         p.Add(Step::kI2sStop);
         p.Add(Step::kCodecStandby);
+        p.Add(Step::kI2sVerify);
     }
     p.Add(Step::kImuLowPower);
     p.Add(Step::kBacklightEnableOff);
@@ -110,6 +115,7 @@ inline Plan PlanWake(const Inputs& in) {
     p.Add(Step::kFreshFrame);
     if (in.lcd_sleep_on_lock) p.Add(Step::kDisplayOn);
     p.Add(Step::kBacklightRestore);
+    p.Add(Step::kI2sReopen);
     p.Add(Step::kCodecCheck);
     p.Add(Step::kImuNormal);
     return p;
@@ -161,6 +167,7 @@ constexpr const char* StepName(Step s) {
         case Step::kPaMute: return "pa mute";
         case Step::kI2sStop: return "i2s stop";
         case Step::kCodecStandby: return "codec standby";
+        case Step::kI2sVerify: return "i2s verified off";
         case Step::kImuLowPower: return "imu low power";
         case Step::kBacklightEnableOff: return "bl enable off";
         case Step::kAcquireAwakeLock: return "awake lock";
@@ -171,10 +178,229 @@ constexpr const char* StepName(Step s) {
         case Step::kFreshFrame: return "fresh frame";
         case Step::kDisplayOn: return "display on";
         case Step::kBacklightRestore: return "backlight restore";
+        case Step::kI2sReopen: return "i2s reopen";
         case Step::kCodecCheck: return "codec check";
         case Step::kImuNormal: return "imu normal";
         default: return "?";
     }
+}
+
+// ===================================================================== PR #47
+// I2S channel model (esp_codec_dev 1.6 on one full-duplex port, ESP32-S3).
+// BoxAudioCodec enables TX + RX itself when it creates them, outside
+// esp_codec_dev's bookkeeping, and opening the input reconfigures (and so
+// re-enables) TX as the clock master even while the output is closed. Closing
+// a device only disables what esp_codec_dev thinks it enabled, and closing a
+// device that was never opened is a no-op, so a channel could stay enabled
+// with both codec devices closed: each enabled channel holds one
+// "i2s_driver" APB_FREQ_MAX PM lock (PR #46 device log: two, Active = 1).
+// CyberdeckAudioCodec forces both channels off once both devices are closed.
+struct I2sChannels {
+    bool in_open = false, out_open = false;
+    bool rx_on = false, tx_on = false;
+    bool rx_pending = false, tx_pending = false;  // esp_codec_dev's deferred disables
+
+    // CreateDuplexChannels(): both enabled, neither device open.
+    void Create() { rx_on = tx_on = true; }
+    void Open(bool out) {
+        if (out) {
+            out_open = true;
+            tx_on = true;
+            tx_pending = false;
+        } else {
+            in_open = true;
+            rx_on = true;
+            tx_on = true;  // RX clock change on a duplex port reconfigures TX too
+            rx_pending = false;
+        }
+    }
+    void Close(bool out) {
+        if (out) {
+            if (!out_open) return;  // never opened: esp_codec_dev_close returns early
+            out_open = false;
+            if (in_open) {
+                tx_pending = true;  // TX keeps clocking the running RX
+            } else {
+                tx_on = false;
+                if (rx_pending) rx_on = rx_pending = false;
+            }
+        } else {
+            if (!in_open) return;
+            in_open = false;
+            if (out_open) {
+                rx_pending = true;  // S3: RX off would stall TX
+            } else {
+                rx_on = false;
+                if (tx_pending) tx_on = tx_pending = false;
+            }
+        }
+    }
+    int pm_locks() const { return (rx_on ? 1 : 0) + (tx_on ? 1 : 0); }
+    bool NeedsForceOff() const { return !in_open && !out_open && pm_locks() > 0; }
+    // RX first (TX is the clock master). Returns how many locks it released.
+    int ForceOff() {
+        if (in_open || out_open) return 0;
+        const int n = pm_locks();
+        rx_on = tx_on = rx_pending = tx_pending = false;
+        return n;
+    }
+};
+
+// Locked task audit: FreeRTOS run-time counters at lock vs at a dump.
+struct TaskRow {
+    uint32_t id = 0;      // stable per task (xTaskNumber)
+    uint32_t run = 0;     // ulRunTimeCounter (esp_timer us, wraps after ~71 min)
+    int8_t core = -1;     // pinned core, -1 = no affinity
+    char state = '?';     // R ready, B blocked, S suspended, X running, D deleted
+    char name[16] = {};
+};
+struct TaskDelta {
+    const TaskRow* row = nullptr;
+    uint32_t run = 0;       // us of CPU since the lock
+    int per_mille = 0;      // of one core's time over the window
+};
+// Rank tasks by CPU used between two samples (a task created since counts from 0).
+inline int RankTaskDeltas(const TaskRow* before, int nb, const TaskRow* after, int na, uint32_t elapsed_us,
+                          TaskDelta* out, int max) {
+    int n = 0;
+    for (int i = 0; i < na && elapsed_us > 0; i++) {
+        uint32_t base = 0;
+        for (int j = 0; j < nb; j++) {
+            if (before[j].id == after[i].id) {
+                base = before[j].run;
+                break;
+            }
+        }
+        TaskDelta d;
+        d.row = &after[i];
+        d.run = after[i].run - base;  // unsigned: wrap-safe within one wrap
+        d.per_mille = static_cast<int>(static_cast<uint64_t>(d.run) * 1000 / elapsed_us);
+        // insertion sort, largest first, keep `max`
+        int pos = n < max ? n : max;
+        while (pos > 0 && out[pos - 1].run < d.run) {
+            if (pos < max) out[pos] = out[pos - 1];
+            pos--;
+        }
+        if (pos < max) {
+            out[pos] = d;
+            if (n < max) n++;
+        }
+    }
+    return n;
+}
+// Busy share of core `core` = 1000 - its idle task's share ("IDLE0" / "IDLE1").
+inline int CoreBusyPerMille(const TaskDelta* d, int n, int core) {
+    char idle[8];
+    snprintf(idle, sizeof(idle), "IDLE%d", core);
+    for (int i = 0; i < n; i++) {
+        if (d[i].row != nullptr && strcmp(d[i].row->name, idle) == 0) {
+            const int busy = 1000 - d[i].per_mille;
+            return busy < 0 ? 0 : busy;
+        }
+    }
+    return -1;  // idle task not in the ranked list (it would be, unless max was tiny)
+}
+
+// Deep-standby wake snapshot: what the locked state really was, captured
+// BEFORE the wake path restores the backlight enable and the touch poll (the
+// PR #46 "Power wake" line was logged after both, so it always read
+// "enable high, touch 100 Hz").
+struct WakeSnapshot {
+    int64_t lock_start_ms = 0;
+    int64_t wake_ms = 0;
+    const char* lock_source = "?";   // EnterSleep reason: "pwr" or "auto"
+    const char* wake_source = "?";
+    bool deep_standby = false;
+    int64_t deep_standby_entered_ms = 0;  // 0 = never entered
+    int touch_poll_hz = 0;                // 0 = stopped
+    bool bl_enable_low = false;
+    uint32_t bl_duty = 0;
+};
+constexpr int TouchPollHz(bool awake, bool stopped, int locked_period_ms, int awake_period_ms) {
+    return stopped ? 0 : (awake ? (awake_period_ms > 0 ? 1000 / awake_period_ms : 0)
+                                : (locked_period_ms > 0 ? 1000 / locked_period_ms : 0));
+}
+inline int FormatWakeSnapshot(char* out, size_t size, const WakeSnapshot& w) {
+    return snprintf(out, size,
+                    "Wake snapshot (before restore): locked %lld ms (lock_start_ms %lld by %s, wake_ms %lld by %s), "
+                    "deep_standby=%d entered_ms %lld, touch_poll_hz %d, bl duty %u enable %s",
+                    static_cast<long long>(w.wake_ms - w.lock_start_ms), static_cast<long long>(w.lock_start_ms),
+                    w.lock_source, static_cast<long long>(w.wake_ms), w.wake_source, w.deep_standby ? 1 : 0,
+                    static_cast<long long>(w.deep_standby_entered_ms), w.touch_poll_hz,
+                    static_cast<unsigned>(w.bl_duty), w.bl_enable_low ? "low" : "high");
+}
+
+// Battery over a lock. `mv` = the EMA-filtered reading, `raw_mv` = the last
+// unsmoothed burst, `pct` = the shown (slew-limited) %, `curve_pct` = the Li-Po
+// curve at `mv` (what the shown % walks toward at 1 % per 5 s poll, never
+// down while on USB).
+struct BatteryMark {
+    int mv = 0, raw_mv = 0, pct = -1, curve_pct = -1;
+    bool charging = false;
+};
+enum class Drain : uint8_t { kOk, kTooShort, kCharging, kRising, kDisagree, kNoDrop };
+struct DrainEstimate {
+    Drain why = Drain::kNoDrop;
+    int ma = 0;
+};
+constexpr int64_t kMinEstimateSecs = 15 * 60;  // shorter locks: sag / EMA lag swamp the signal
+constexpr int kRisingRawMv = 20;              // raw mV up this much over a lock = USB-C fed it
+constexpr int kDisagreePct = 3;               // shown % vs curve % deltas further apart than this
+inline DrainEstimate EstimateDrain(const BatteryMark& lock, const BatteryMark& wake, int64_t secs,
+                                   int capacity_mah = 1000) {
+    DrainEstimate e;
+    if (lock.charging || wake.charging) {
+        e.why = Drain::kCharging;
+    } else if (wake.raw_mv - lock.raw_mv >= kRisingRawMv) {
+        e.why = Drain::kRising;
+    } else if (secs < kMinEstimateSecs) {
+        e.why = Drain::kTooShort;
+    } else if (std::abs((lock.pct - wake.pct) - (lock.curve_pct - wake.curve_pct)) > kDisagreePct) {
+        e.why = Drain::kDisagree;
+    } else if (lock.curve_pct - wake.curve_pct <= 0) {
+        e.why = Drain::kNoDrop;
+    } else {
+        e.why = Drain::kOk;
+        e.ma = EstimateMilliAmps(lock.curve_pct - wake.curve_pct, secs, capacity_mah);
+    }
+    return e;
+}
+constexpr const char* DrainWhy(Drain d) {
+    switch (d) {
+        case Drain::kOk: return "ok";
+        case Drain::kTooShort: return "lock < 15 min";
+        case Drain::kCharging: return "USB-C / charging detected";
+        case Drain::kRising: return "voltage rose over the lock (USB-C?)";
+        case Drain::kDisagree: return "mV and % deltas disagree";
+        case Drain::kNoDrop: return "no measurable drop";
+        default: return "?";
+    }
+}
+// "Battery wake: 3913 mV (raw 3921) 60 % [curve 67 %] usb no | lock 3916 mV (raw 3918) 68 % at 4934 s |
+//  -3 mV (raw +3), -8 % shown, +0 % curve in 982 s"
+inline int FormatBatteryWake(char* out, size_t size, const BatteryMark& lock, const BatteryMark& wake,
+                             int64_t lock_start_s, int64_t secs) {
+    return snprintf(out, size,
+                    "Battery wake: %d mV (raw %d) %d %% [curve %d %%] usb %s | lock %d mV (raw %d) %d %% at %lld s | "
+                    "%+d mV (raw %+d), %+d %% shown, %+d %% curve in %lld s",
+                    wake.mv, wake.raw_mv, wake.pct, wake.curve_pct, wake.charging || lock.charging ? "yes" : "no",
+                    lock.mv, lock.raw_mv, lock.pct, static_cast<long long>(lock_start_s), wake.mv - lock.mv,
+                    wake.raw_mv - lock.raw_mv, wake.pct - lock.pct, wake.curve_pct - lock.curve_pct,
+                    static_cast<long long>(secs));
+}
+
+// Locked IMU: accel-only 31.25 Hz (QMI8658 aODR 0b1000) into the 128-sample
+// FIFO (4.1 s deep), drained every 3 s by a 1 Hz loop (PR #46: 62.5 Hz, 1 s
+// drains, 2 Hz loop). The locked StepDetector uses a time-equivalent low-pass
+// (alpha 0.65 per 32 ms sample vs 0.5 per 16 ms) so it counts what 62.5 Hz did.
+constexpr int kLockImuSampleMs = 32;
+constexpr int kLockFifoDrainMs = 3000;
+constexpr int kLockLoopMs = 1000;
+constexpr float kLockStepAlpha = 0.65f;
+// The worst gap between drains (drain interval + one loop period of jitter)
+// must fit in the FIFO, or samples (and steps) are lost.
+constexpr bool FifoDrainSafe(int sample_ms, int fifo_samples, int drain_ms, int loop_ms) {
+    return sample_ms > 0 && (drain_ms + loop_ms) < sample_ms * fifo_samples;
 }
 
 }  // namespace lockpwr

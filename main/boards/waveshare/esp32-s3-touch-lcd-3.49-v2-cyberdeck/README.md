@@ -158,8 +158,8 @@ ES7210 reference channel. The Cyberdeck differences are:
 - **Music keeps playing** while locked at full quality; only the screen and the
   visualizer are off.
 - **Steps keep counting** while locked: with the gyroscope off, the motion sensor
-  buffers its readings (62.5 a second) and the deck counts them once a second with
-  the same step filter it uses when unlocked. The pet keeps living on a once-a-minute tick and is saved every
+  buffers its readings (31.25 a second since PR #47) and the deck counts them every
+  3 seconds with the same step filter it uses when unlocked. The pet keeps living on a once-a-minute tick and is saved every
   15 minutes (at once on power-off).
 - Shakes and lifts aren't detected while locked.
 - **RESET button:** a clean reboot, also on battery (the power-hold line is never
@@ -176,6 +176,15 @@ ES7210 reference channel. The Cyberdeck differences are:
   polled: then only PWR unlocks (the double tap works for the first 5 minutes). When the
   microphones come back after a lock, the ES7210 is checked and re-initialised if it lost its
   setup.
+- **Locked power fixes (PR #47):** once both codecs are closed the deck also switches both
+  I2S channels off (they could stay on and keep the CPU from sleeping). The lock dumps now run
+  on the main task and list which tasks used the CPU since the lock (`Task audit ...`, per core).
+  A `Wake snapshot (before restore)` line shows the locked state as it was (deep standby,
+  touch poll rate, backlight enable) and `Wake: first frame N ms after wake` the wake latency.
+  `Battery lock:` / `Battery wake:` lines show the smoothed and raw mV, the shown % and the
+  battery-curve %, and whether USB-C was detected; `Locked drain estimate: ~N mA` only appears
+  for a lock of at least 15 minutes on battery whose mV and % agree (otherwise `none (<why>)`).
+  The shown % moves 1 % per 5 s at most (only upward on USB), so it can lag the voltage.
 
 ### Boot and voice sessions
 

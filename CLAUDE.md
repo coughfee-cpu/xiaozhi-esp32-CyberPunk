@@ -325,9 +325,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       restore while parked). On: the wake word and ES7210 keep running and Wi-Fi uses
       `MIN_MODEM` (`CyberdeckBoard::SetPowerSaveLevel` maps the app's idle `LOW_POWER`);
       otherwise idle is `MAX_MODEM`.
-    - **Locked background work:** `anya_behavior` loops at 2 Hz (`LOCK_TICK_MS`); the
-      QMI8658 runs accel-only at 62.5 Hz into its FIFO, drained every second into a
-      `StepDetector` (rule 20). If the FIFO can't be set up, the software `StepDetector`
+    - **Locked background work:** `anya_behavior` loops at 1 Hz (`LOCK_TICK_MS`, PR #47; was
+      2 Hz); the QMI8658 runs accel-only at 31.25 Hz into its FIFO, drained every 3 s
+      (`LOCK_FIFO_DRAIN_MS`) into a `StepDetector` (rules 20, 36). If the FIFO can't be set up, the software `StepDetector`
       keeps polling at 20 Hz (accel only). No temperature reads.
       TAMA ticks once a minute and saves every 15 min (`TamaGame::SetLowPower`); evolutions
       and power-off still save at once.
@@ -439,11 +439,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       missed; a host test checks normal double taps unlock at every poll phase. No touch
       INT GPIO is used.
     - **Locked steps:** the chip's own pedometer (CTRL9 0x0D) stayed at 0 on the device, so
-      it is gone. `Qmi8658::EnterLowPower()` puts the accelerometer alone at 62.5 Hz into
-      the 128-sample FIFO (stream mode, ~2 s), and `AnyaBehaviorManager::DrainStepFifo()`
-      reads it every second (`CTRL9` 0x05 request, chunked reads of `FIFO_DATA`) and feeds
-      every sample, timestamped 16 ms apart, to a `StepDetector`. A 10 Hz poll would miss
-      most steps (the detector needs >= 20 Hz samples; a host test checks >= 95 % at
+      it is gone. `Qmi8658::EnterLowPower()` puts the accelerometer alone into the
+      128-sample FIFO (stream mode), and `AnyaBehaviorManager::DrainStepFifo()` reads it
+      (`CTRL9` 0x05 request, chunked reads of `FIFO_DATA`) and feeds every sample to a
+      `StepDetector`. PR #25: 62.5 Hz (16 ms) drained every second; **since PR #47: 31.25 Hz
+      (32 ms, CTRL2 0x18) drained every 3 s, low-pass alpha 0.65** (rule 36). A 10 Hz poll would
+      miss most steps (the detector needs >= 20 Hz samples; a host test checks >= 95 % at
       62.5 Hz).
 
 21. **PWR hold state machine** (PR #27, from the PR #26 device test: holding PWR locked the
@@ -1111,13 +1112,80 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
         `esp_pm_dump_locks` dumps (task context only) and at wake; `Battery lock: ...` /
         `Battery wake: ... (-13 mV, -1 % in 312 s)` + `Locked drain estimate: ~N mA`;
         `self.cyberdeck.get_status.power`. Board probes via `CyberdeckPower::SetProbes`.
-      - `skip_unhandled_events` on the periodic RTC sync esp_timer.
+      - `skip_unhandled_events` on the periodic RTC sync esp_timer (PR #47: also `pwr_hold`).
       - **FIFO step clock:** `FifoClock` (`motion_detect.h`) timestamps each FIFO burst by
         sample count (contiguous 16 ms steps, resync on overflow / drift), so burst reads count
         exactly what continuous polling counts (host-tested with jittered bursts).
     - **`LCD_SLEEP_ON_LOCK` stays 0** (rule 17). It is now the documented rollback / experiment
       toggle: with 1 the wake runs SLPOUT -> 150 ms -> frame -> DISPON -> backlight, and touch
       stops while locked. Only flip it after a hardware test shows a clean wake.
+
+36. **Locked PM blockers (PR #47)**, from the PR #46 on-device `Lock stats:` / `esp_pm_dump_locks`
+    log (Wi-Fi off, BLE not compiled, `deck_awake` / `deck_audio` free, SD / I2C / display locks
+    0, mic + speaker closed, yet two `i2s_driver` APB_FREQ_MAX locks Active = 1 and
+    `rtos1` CPU_FREQ_MAX = 1). Saves unchanged (tama.sav v8, rpg.sav v2). Pure parts in
+    `lock_power.h`, host-tested by `test_cyberdeck_lock_pm.py`.
+    - **`i2s_driver` locks:** esp_codec_dev only disables the I2S channels it enabled itself:
+      `BoxAudioCodec::CreateDuplexChannels` enables TX + RX at creation, opening the input
+      re-enables TX (duplex clock master), a device that was never opened returns early from
+      close, and duplex disables are deferred (`pending`). So a channel outlived both devices
+      (`lockpwr::I2sChannels` models it). `CyberdeckAudioCodec` now calls
+      `ForceI2sOffIfIdleLocked()` whenever a device closes and **both** are closed: RX then TX
+      `i2s_channel_disable` (the "not enabled" error is silenced; ESP_OK means it was still on and
+      a warning names it). Order = PA / DAC mute (esp_codec_dev close; no PA pin) -> devices
+      closed -> both channels off (`PlanLock`: `kPaMute` -> `kI2sStop` -> `kCodecStandby` ->
+      `kI2sVerify`). Locked + closed but unverified (a never-opened device): `CyberdeckPower`
+      schedules `EnsureI2sIdle()` on the main task once per lock. Enable / disable are serialised
+      by `power_mutex_`. The next `EnableInput` / `EnableOutput` reopens through esp_codec_dev
+      (`kI2sReopen` before `kCodecCheck`): 24 kHz, the 150 Hz high-pass / limiter reset and the
+      ES7210 chip-id check are unchanged. Logs / status: `i2s ... channels running | off
+      (verified) | unverified`, `power.i2s_channels`.
+    - **`rtos1` audit:** `esp_pm_dump_locks` lists the core that runs the dump as `rtosN Active =
+      1`; PR #46 dumped from `CyberdeckPower::Update()` on the LVGL task (core 1), so that line was
+      the dump itself. Every lock / wake / dump log now runs on the main task
+      (`Application::Schedule`, `ScheduleDump`) and says `dump on core N`. `LogTaskAudit`
+      compares FreeRTOS run-time counters (`uxTaskGetSystemState`, `xTaskGetCoreID`) since the
+      lock: top 10 tasks (name, core, state, ms, %) + each core's busy share (1000 - IDLEn), at
+      3 / 20 / 60 s and at deep-standby entry (`RankTaskDeltas` / `CoreBusyPerMille`, wrap-safe,
+      new tasks count from 0). Core 1 polling slowed while locked: the LVGL sleep-check timer
+      runs at 1 s (`LOCK_SLEEP_CHECK_MS`, back to 500 ms on wake); the behavior loop 1 Hz.
+    - **PM config:** `esp_pm_configure()` is logged once at boot with its result (ESP_OK too),
+      min / max MHz, light sleep, tickless idle and `CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP`,
+      then `esp_pm_get_configuration()`. Periodic esp_timers: `rtc_sync`, `pwr_hold`,
+      AudioService's power timer and the backlight fade have `skip_unhandled_events = true`
+      (the stock one-shot display timers don't need it).
+    - **Wake snapshot:** `SetScreenAwake(true, source)` captures `WakeSnapshot` (lock_start_ms,
+      wake_ms, lock_source `pwr` / `auto`, wake source, `deep_standby=1/0`,
+      `deep_standby_entered_ms`, `touch_poll_hz` 0 / 12, bl duty, EXIO1 low / high) **before**
+      it raises EXIO1 or clears the touch stop. Why PR #46's `Power wake` said `touch 100 Hz,
+      enable high`: it was printed after the restore. A second `Power wake (restored)` line
+      follows.
+    - **Wake latency:** in deep standby (touch read paused) no LVGL timer is due, so the
+      esp_lvgl_port task slept up to `task_max_sleep_ms` 500 ms after a PWR wake from another
+      task: that was PR #46's `Wake: no frame yet` at 430 ms (the stale panel image then lit).
+      `WakeScreen()` now calls `lvgl_port_task_wake(LVGL_PORT_EVENT_USER)` after releasing the
+      LVGL lock; `CheckWakeBacklight()` (100 ms UI tick + sleep check) logs `Wake: first frame N
+      ms after wake`; the 300 ms fallback stays.
+    - **Locked IMU:** 31.25 Hz accel-only (aODR 0b1000) into the 128-sample FIFO (4.1 s), drained
+      every 3 s by the 1 Hz loop (PR #46: 62.5 Hz, 1 s, 2 Hz): 1/3 of the FIFO reads, half the
+      loop wakeups. `FifoDrainSafe(32, 128, 3000, 1000)` is `static_assert`ed (drain + one loop of
+      jitter < FIFO). The locked `StepDetector(kLockStepAlpha 0.65)` uses a time-equivalent
+      low-pass (0.5 per 16 ms ~ 0.75 per 32 ms; 0.65 keeps sway / noise out). Host test: 15 gaits
+      (1.4-2.8 Hz) count exactly the 62.5 Hz / 1 s baseline, bursts <= 110 samples, no counts
+      standing / swaying, a lost burst never double-counts.
+    - **Battery lines:** `BatteryMonitor` keeps the unsmoothed burst (`raw_millivolts`).
+      `Battery lock: <mv> (raw) <pct> [curve] usb <yes/no>, lock_start_ms ... by <source>` and
+      `Battery wake: ... | lock ... | +-mV (raw +-), +-% shown, +-% curve in N s`, then
+      `Locked drain estimate: ~N mA` **only** if `EstimateDrain` says ok: no USB / charging flag
+      at either end, raw mV not up >= 20, lock >= 15 min, shown % and curve % deltas within 3,
+      a real curve drop (else `none (<reason>)`). Why +1 % for +66 mV: the shown % is
+      slew-limited (1 % per 5 s poll, and on USB it only rises 1 % per 30 s, never drops), so it
+      lags the curve; the curve % is logged beside it. PR #46's "982 s, -8 % for -3 mV" was the
+      slew-limited % catching up after an earlier (auto) lock edge; lock / wake ms + source are
+      logged now. **USB-skew caveat:** USB-C raises the cell voltage and keeps the chip awake
+      (USB-Serial-JTAG), so locked mA is only meaningful on battery.
+    - `LCD_SLEEP_ON_LOCK` stays 0; A/B test = flip that one line in `config.h`, rebuild, lock
+      >= 15 min on battery each way and compare the `Locked drain estimate` lines.
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -1299,6 +1367,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   diagnostics + mA estimate + MCP `power`, EXIO1 off while locked, deep standby touch stop,
   ES7210 read-back, burst-accurate FIFO step clock (§0.2 rule 35). On-device check pending
   (live locked mA, deep standby, EXIO1, Tier 1 timing, pack loading, ES7210 check).
+- **Locked PM blockers (PR #47), from the PR #46 device log:** both `i2s_driver` locks
+  released once the codecs close (forced RX + TX disable, verified per lock), lock dumps on the
+  main task with a per-task / per-core CPU audit, `esp_pm_configure` result logged, a wake
+  snapshot taken before the restore, the LVGL task woken at once on wake (no 430 ms fallback),
+  31.25 Hz / 3 s locked step FIFO with a 1 Hz loop, raw mV + USB flag in the battery lines and
+  no mA figure for short / USB / inconsistent locks (§0.2 rule 36). On-device check pending.
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
@@ -1360,8 +1434,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     in at boot (no hot-plug); the pet file can be up to a minute older than NVS
   - Wi-Fi credentials, the music API and step counts aren't mirrored
 - **Screen lock:**
-  - the locked current after PR #46 (EXIO1 off, deep standby) is unmeasured: compare the
-    `Battery wake` mV / mA lines before and after; `LCD_SLEEP_ON_LOCK 1` is untested since PR #22
+  - the locked current after PR #46 / #47 (EXIO1 off, deep standby, I2S off) is unmeasured:
+    compare the `Battery wake` / `Locked drain estimate` lines (>= 15 min on battery);
+    `LCD_SLEEP_ON_LOCK 1` is untested since PR #22
+  - the I2S release, the task audit numbers, the 31.25 Hz step count and the wake-frame latency
+    (target < 300 ms) are host-tested / reasoned only until a device log confirms them
+  - battery % / mV deltas are skewed by USB-C (charging raises the voltage; no VBUS pin, so
+    `usb` is the voltage-rise heuristic): the mA estimate is suppressed then
   - after 5 minutes locked (deep standby) only PWR wakes: the double tap is off until then
   - while SD art loads, a pet / foe / room can show blank for up to the Tier 1 cap (1.5 s) on a
     slow card instead of the built-in art

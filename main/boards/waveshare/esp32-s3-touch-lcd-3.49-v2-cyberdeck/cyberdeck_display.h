@@ -55,7 +55,7 @@ public:
     void UpdateStatusBar(bool update_all = false) override;
 
     // Thread-safe helpers (take the LVGL lock).
-    void WakeScreen();
+    void WakeScreen(const char* source = "wake call");
     // Boot: the screen starts unlocked; the backlight comes on at the saved
     // brightness (10..100 %, never 0) right after the first frame reaches the
     // panel, or after LCD_BOOT_BACKLIGHT_MS if no frame came. Independent of
@@ -116,7 +116,8 @@ private:
     // Apply a volume off the LVGL task (coalesced); `commit` also saves it.
     void QueueVolume(int value, bool commit);
     void EnterSleep(const char* reason);
-    void ExitSleepLocked();
+    void ExitSleepLocked(const char* source = "?");
+    void CheckWakeBacklight();  // fallback + first-frame latency log (UI tick, 100 ms)
     void SetSubtitle(const char* text, uint32_t color);  // LVGL lock held
     void AutoScrollSubtitle();                            // LVGL lock held
 

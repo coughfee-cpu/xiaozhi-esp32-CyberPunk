@@ -1,9 +1,16 @@
 #include "cyberdeck_power.h"
 
+#include <cinttypes>
 #include <cstdio>
+#include <cstring>
+#include <string>
 
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/idf_additions.h>
 
 #include "application.h"
 #include "board.h"
@@ -47,12 +54,25 @@ void CyberdeckPower::Initialize() {
     cfg.light_sleep_enable = false;
 #endif
     esp_err_t err = esp_pm_configure(&cfg);
+    // PR #47: always log the result (the PR #46 log never said whether DFS /
+    // light sleep were actually configured).
+    ESP_LOGI(TAG, "esp_pm_configure(%d..%d MHz, light_sleep %d) -> %s (tickless idle %s, idle before sleep %d ticks)",
+             PM_MIN_CPU_FREQ_MHZ, PM_MAX_CPU_FREQ_MHZ, cfg.light_sleep_enable ? 1 : 0, esp_err_to_name(err),
+#if CONFIG_FREERTOS_USE_TICKLESS_IDLE
+             "on", CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP
+#else
+             "off", 0
+#endif
+    );
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "esp_pm_configure failed (%s): no DFS / light sleep", esp_err_to_name(err));
+        ESP_LOGW(TAG, "esp_pm_configure failed: no DFS / light sleep while locked");
         return;
     }
-    ESP_LOGI(TAG, "Power management: %d..%d MHz, light sleep %s", PM_MIN_CPU_FREQ_MHZ,
-             PM_MAX_CPU_FREQ_MHZ, cfg.light_sleep_enable ? "on" : "off");
+    esp_pm_config_t now_cfg = {};
+    if (esp_pm_get_configuration(&now_cfg) == ESP_OK) {
+        ESP_LOGI(TAG, "Power management active: %d..%d MHz, light sleep %s", now_cfg.min_freq_mhz,
+                 now_cfg.max_freq_mhz, now_cfg.light_sleep_enable ? "on" : "off");
+    }
 #else
     ESP_LOGW(TAG, "CONFIG_PM_ENABLE is off: the screen lock cannot light-sleep");
 #endif
@@ -63,23 +83,45 @@ void CyberdeckPower::SetProbes(Probes probes) {
     probes_ = std::move(probes);
 }
 
-void CyberdeckPower::BatteryNow(int& mv, int& pct) {
-    mv = 0;
-    pct = -1;
+void CyberdeckPower::BatteryNow(lockpwr::BatteryMark& mark) {
+    mark = lockpwr::BatteryMark{};
     if (probes_.battery) {
-        probes_.battery(mv, pct);
+        probes_.battery(mark);
     }
 }
 
-void CyberdeckPower::SetScreenAwake(bool awake) {
+void CyberdeckPower::SetScreenAwake(bool awake, const char* source) {
     bool enable_backlight = false;
+    const int64_t now = esp_timer_get_time();
+    lockpwr::WakeSnapshot snap;
+    bool had_lock = false;
+    // Captured BEFORE anything is restored (PR #47): the PR #46 "Power wake"
+    // line read the state after the wake had already raised EXIO1 and cleared
+    // the deep-standby flag, so it always said "enable high, touch 100 Hz".
+    const uint32_t duty_before = probes_.backlight_duty ? probes_.backlight_duty() : 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (awake == screen_awake_) {
             return;
         }
+        if (awake) {
+            snap.lock_start_ms = lock_us_ / 1000;
+            snap.wake_ms = now / 1000;
+            snap.lock_source = lock_source_;
+            snap.wake_source = source != nullptr ? source : "?";
+            snap.deep_standby = touch_stop_.load();
+            snap.deep_standby_entered_ms = deep_standby_since_us_ / 1000;
+            snap.touch_poll_hz = lockpwr::TouchPollHz(false, touch_stop_.load(), LOCK_TOUCH_READ_MS, LVGL_TOUCH_READ_MS);
+            snap.bl_enable_low = bl_enable_off_;
+            snap.bl_duty = duty_before;
+            had_lock = have_lock_mark_;
+        } else {
+            lock_us_ = now;
+            lock_source_ = source != nullptr ? source : "?";
+            deep_standby_since_us_ = 0;
+            i2s_verified_ = false;
+        }
         screen_awake_ = awake;
-        int64_t now = esp_timer_get_time();
         asleep_since_us_ = awake ? 0 : now;
         bool listening = !awake && CyberdeckSettings::GetInstance().Get().lock_voice_wake;
         locked_listening_ = listening;
@@ -95,44 +137,158 @@ void CyberdeckPower::SetScreenAwake(bool awake) {
     if (enable_backlight && probes_.backlight_enable) {
         probes_.backlight_enable(true);
     }
-    int mv = 0, pct = -1;
-    BatteryNow(mv, pct);
-    char line[112];
-    const int64_t now = esp_timer_get_time();
+    lockpwr::BatteryMark mark;
+    BatteryNow(mark);
+    // Every log line goes to the main task: this runs on the LVGL task (or the
+    // PWR timer under the LVGL lock), and UART / USB console writes there held
+    // up the wake frame.
+    auto& app = Application::GetInstance();
     if (!awake) {
-        lock_mv_ = mv;
-        lock_pct_ = pct;
-        lock_us_ = now;
-        lockpwr::FormatBatteryLine(line, sizeof(line), "lock", mv, pct, false, 0, 0, 0);
-        ESP_LOGI(TAG, "%s", line);
-        LogSnapshot("lock");
+        lock_mark_ = mark;
+        have_lock_mark_ = true;
+        {
+            std::lock_guard<std::mutex> lock(audit_mutex_);
+            CaptureTasks(audit_start_, audit_start_clock_);
+        }
+        char line[160];
+        snprintf(line, sizeof(line), "Battery lock: %d mV (raw %d) %d %% [curve %d %%] usb %s, lock_start_ms %lld by %s",
+                 mark.mv, mark.raw_mv, mark.pct, mark.curve_pct, mark.charging ? "yes" : "no",
+                 static_cast<long long>(now / 1000), lock_source_);
+        std::string text(line);
+        app.Schedule([this, text]() {
+            ESP_LOGI(TAG, "%s", text.c_str());
+            LogSnapshot("lock");
+        });
         // Radios: Wi-Fi OFF in [ SET ] must mean esp_wifi stopped (idempotent).
         if (probes_.radio_off && !CyberdeckSettings::GetInstance().Get().wifi_enabled) {
-            Application::GetInstance().Schedule([this]() {
+            app.Schedule([this]() {
                 if (probes_.radio_off) probes_.radio_off();
             });
         }
-    } else if (lock_pct_ >= 0) {
-        const int64_t secs = (now - lock_us_) / 1000000;
-        lockpwr::FormatBatteryLine(line, sizeof(line), "wake", mv, pct, true, lock_mv_, lock_pct_, secs);
-        wake_mv_ = mv;
-        wake_pct_ = pct;
-        last_lock_s_ = secs;
-        last_lock_ma_ = lockpwr::EstimateMilliAmps(lock_pct_ - pct, secs);
-        ESP_LOGI(TAG, "%s%s", line, last_lock_ma_ > 0 ? "" : " (too short to estimate mA)");
-        if (last_lock_ma_ > 0) {
-            ESP_LOGI(TAG, "Locked drain estimate: ~%d mA (1000 mAh cell, %% curve)", last_lock_ma_);
+    } else {
+        char snap_line[320];
+        lockpwr::FormatWakeSnapshot(snap_line, sizeof(snap_line), snap);
+        std::string text(snap_line);
+        if (had_lock) {
+            const int64_t secs = (now - lock_us_) / 1000000;
+            char line[256];
+            lockpwr::FormatBatteryWake(line, sizeof(line), lock_mark_, mark, lock_us_ / 1000000, secs);
+            const lockpwr::DrainEstimate est = lockpwr::EstimateDrain(lock_mark_, mark, secs);
+            wake_mark_ = mark;
+            have_wake_mark_ = true;
+            last_lock_s_ = secs;
+            last_lock_ma_ = est.ma;
+            last_drain_why_ = est.why;
+            char ma[96];
+            if (est.why == lockpwr::Drain::kOk) {
+                snprintf(ma, sizeof(ma), "Locked drain estimate: ~%d mA (1000 mAh cell, curve %%)", est.ma);
+            } else {
+                snprintf(ma, sizeof(ma), "Locked drain estimate: none (%s)", lockpwr::DrainWhy(est.why));
+            }
+            text += "\n";
+            text += line;
+            text += "\n";
+            text += ma;
+            have_lock_mark_ = false;  // a missed lock edge can never reuse this start
+        } else {
+            text += "\n(no lock mark: battery delta skipped)";
         }
-        LogSnapshot("wake");
+        app.Schedule([this, text]() {
+            ESP_LOGI(TAG, "%s", text.c_str());
+            LogSnapshot("wake (restored)");
+        });
     }
     ScheduleWifiPowerSave();
     Update();
 }
 
+void CyberdeckPower::CaptureTasks(std::vector<lockpwr::TaskRow>& rows, uint32_t& clock_us) {
+    rows.clear();
+    clock_us = 0;
+    UBaseType_t cap = uxTaskGetNumberOfTasks() + 4;
+    auto* st = static_cast<TaskStatus_t*>(heap_caps_malloc(sizeof(TaskStatus_t) * cap, MALLOC_CAP_DEFAULT));
+    if (st == nullptr) {
+        return;
+    }
+    configRUN_TIME_COUNTER_TYPE total = 0;
+    UBaseType_t n = uxTaskGetSystemState(st, cap, &total);
+    rows.resize(n);
+    for (UBaseType_t i = 0; i < n; i++) {
+        lockpwr::TaskRow& r = rows[i];
+        r.id = static_cast<uint32_t>(st[i].xTaskNumber);
+        r.run = static_cast<uint32_t>(st[i].ulRunTimeCounter);
+        const BaseType_t core = xTaskGetCoreID(st[i].xHandle);
+        r.core = core == tskNO_AFFINITY ? -1 : static_cast<int8_t>(core);
+        switch (st[i].eCurrentState) {
+            case eRunning: r.state = 'X'; break;
+            case eReady: r.state = 'R'; break;
+            case eBlocked: r.state = 'B'; break;
+            case eSuspended: r.state = 'S'; break;
+            case eDeleted: r.state = 'D'; break;
+            default: r.state = '?'; break;
+        }
+        strncpy(r.name, st[i].pcTaskName != nullptr ? st[i].pcTaskName : "?", sizeof(r.name) - 1);
+        r.name[sizeof(r.name) - 1] = '\0';
+    }
+    clock_us = static_cast<uint32_t>(total);
+    heap_caps_free(st);
+}
+
+// Main task only: CPU per task since the lock, top 10, and each core's busy
+// share (1000 - its IDLE task). "rtosN Active = 1" in esp_pm_dump_locks is
+// whatever core runs the dump itself, so the dump names its own core.
+void CyberdeckPower::LogTaskAudit(const char* tag) {
+    std::vector<lockpwr::TaskRow> now_rows;
+    uint32_t now_clock = 0;
+    CaptureTasks(now_rows, now_clock);
+    lockpwr::TaskDelta top[10];
+    int n = 0;
+    uint32_t elapsed = 0;
+    {
+        std::lock_guard<std::mutex> lock(audit_mutex_);
+        elapsed = now_clock - audit_start_clock_;
+        // Rank all of them first so both IDLE tasks are found, then print the top.
+        std::vector<lockpwr::TaskDelta> all(now_rows.size() + 1);
+        const int count = lockpwr::RankTaskDeltas(audit_start_.data(), static_cast<int>(audit_start_.size()),
+                                                  now_rows.data(), static_cast<int>(now_rows.size()), elapsed,
+                                                  all.data(), static_cast<int>(all.size()));
+        char busy[2][32];  // worst case "%d.%d %%" for any int (-Wformat-truncation)
+        for (int core = 0; core < 2; core++) {
+            const int b = lockpwr::CoreBusyPerMille(all.data(), count, core);
+            if (b < 0) {
+                snprintf(busy[core], sizeof(busy[core]), "?");
+            } else {
+                snprintf(busy[core], sizeof(busy[core]), "%d.%d %%", b / 10, b % 10);
+            }
+        }
+        ESP_LOGI(TAG, "Task audit (%s, %" PRIu32 " ms since lock, dump on core %d): core0 busy %s, core1 busy %s",
+                 tag, elapsed / 1000, static_cast<int>(xPortGetCoreID()), busy[0], busy[1]);
+        for (int i = 0; i < count; i++) {
+            if (all[i].row != nullptr && strncmp(all[i].row->name, "IDLE", 4) == 0) {
+                continue;  // reported as the core busy share above
+            }
+            if (n < 10) top[n++] = all[i];
+        }
+        for (int i = 0; i < n; i++) {
+            const lockpwr::TaskRow* r = top[i].row;
+            ESP_LOGI(TAG, "  %-15s core %2d state %c  %6" PRIu32 " ms  %d.%d %%", r->name, static_cast<int>(r->core),
+                     r->state, top[i].run / 1000, top[i].per_mille / 10, top[i].per_mille % 10);
+        }
+    }
+}
+
+void CyberdeckPower::ScheduleDump(int64_t locked_for_us, const char* tag) {
+    Application::GetInstance().Schedule([this, locked_for_us, tag]() {
+        LogLockState(locked_for_us);
+        LogSnapshot(tag);
+        LogTaskAudit(tag);
+    });
+}
+
 void CyberdeckPower::LogSnapshot(const char* tag) {
     auto* codec = Board::GetInstance().GetAudioCodec();
-    int mv = 0, pct = -1;
-    BatteryNow(mv, pct);
+    lockpwr::BatteryMark mark;
+    BatteryNow(mark);
     bool awake_held, audio_held, bl_off, touch_stop;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -142,17 +298,17 @@ void CyberdeckPower::LogSnapshot(const char* tag) {
         touch_stop = touch_stop_.load();
     }
     ESP_LOGI(TAG,
-             "Power %s: battery %d mV %d %%, wifi %s, ble %s, i2s in %s out %s, imu %s, bl duty %u enable %s, "
-             "lcd %s, touch %s, deck_awake %s, deck_audio %s",
-             tag, mv, pct, probes_.wifi ? probes_.wifi() : "?",
+             "Power %s: battery %d mV (raw %d) %d %%, wifi %s, ble %s, i2s in %s out %s channels %s, imu %s, "
+             "bl duty %u enable %s, lcd %s, touch %s, deck_awake %s, deck_audio %s",
+             tag, mark.mv, mark.raw_mv, mark.pct, probes_.wifi ? probes_.wifi() : "?",
 #if defined(CONFIG_BT_ENABLED) && CONFIG_BT_ENABLED
              CyberdeckSettings::GetInstance().Get().bt_enabled ? "on" : "off",
 #else
              "not compiled",
 #endif
              codec != nullptr && codec->input_enabled() ? "on" : "off",
-             codec != nullptr && codec->output_enabled() ? "on" : "off", probes_.imu ? probes_.imu() : "?",
-             static_cast<unsigned>(probes_.backlight_duty ? probes_.backlight_duty() : 0), bl_off ? "low" : "high",
+             codec != nullptr && codec->output_enabled() ? "on" : "off", probes_.i2s_state ? probes_.i2s_state() : "?",
+             probes_.imu ? probes_.imu() : "?", static_cast<unsigned>(probes_.backlight_duty ? probes_.backlight_duty() : 0), bl_off ? "low" : "high",
              LCD_SLEEP_ON_LOCK && !screen_awake_ ? "sleep (SLPIN)" : "on (no frames while locked)",
              touch_stop ? "stopped (PWR wakes)" : screen_awake_ ? "100 Hz" : "12.5 Hz",
              awake_held ? "HELD" : "free", audio_held ? "HELD" : "free");
@@ -160,11 +316,13 @@ void CyberdeckPower::LogSnapshot(const char* tag) {
 
 cJSON* CyberdeckPower::StatusJson() {
     auto* codec = Board::GetInstance().GetAudioCodec();
-    int mv = 0, pct = -1;
-    BatteryNow(mv, pct);
+    lockpwr::BatteryMark mark;
+    BatteryNow(mark);
     cJSON* o = cJSON_CreateObject();
-    cJSON_AddNumberToObject(o, "battery_mv", mv);
-    cJSON_AddNumberToObject(o, "battery_percent", pct);
+    cJSON_AddNumberToObject(o, "battery_mv", mark.mv);
+    cJSON_AddNumberToObject(o, "battery_raw_mv", mark.raw_mv);
+    cJSON_AddNumberToObject(o, "battery_percent", mark.pct);
+    cJSON_AddBoolToObject(o, "usb_charging", mark.charging);
     cJSON_AddStringToObject(o, "wifi_state", probes_.wifi ? probes_.wifi() : "unknown");
 #if defined(CONFIG_BT_ENABLED) && CONFIG_BT_ENABLED
     cJSON_AddStringToObject(o, "ble_state", CyberdeckSettings::GetInstance().Get().bt_enabled ? "on" : "off");
@@ -172,6 +330,7 @@ cJSON* CyberdeckPower::StatusJson() {
     cJSON_AddStringToObject(o, "ble_state", "not compiled");
 #endif
     cJSON_AddBoolToObject(o, "i2s_active", codec != nullptr && (codec->input_enabled() || codec->output_enabled()));
+    cJSON_AddStringToObject(o, "i2s_channels", probes_.i2s_state ? probes_.i2s_state() : "unknown");
     cJSON_AddStringToObject(o, "imu_mode", probes_.imu ? probes_.imu() : "unknown");
     cJSON_AddNumberToObject(o, "lcd_bl_duty", probes_.backlight_duty ? probes_.backlight_duty() : 0);
     std::lock_guard<std::mutex> lock(mutex_);
@@ -183,14 +342,19 @@ cJSON* CyberdeckPower::StatusJson() {
     cJSON_AddBoolToObject(o, "deck_awake_lock", awake_held_);
     cJSON_AddBoolToObject(o, "deck_audio_lock", audio_held_);
     cJSON_AddBoolToObject(o, "mic_parked", mic_parked_.load());
-    if (lock_pct_ >= 0) {
-        cJSON_AddNumberToObject(o, "lock_battery_mv", lock_mv_);
-        cJSON_AddNumberToObject(o, "lock_battery_percent", lock_pct_);
+    cJSON_AddBoolToObject(o, "deep_standby", !screen_awake_ && touch_stop_.load());
+    if (have_lock_mark_) {
+        cJSON_AddNumberToObject(o, "lock_battery_mv", lock_mark_.mv);
+        cJSON_AddNumberToObject(o, "lock_battery_raw_mv", lock_mark_.raw_mv);
+        cJSON_AddNumberToObject(o, "lock_battery_percent", lock_mark_.pct);
+        cJSON_AddStringToObject(o, "lock_source", lock_source_);
     }
-    if (wake_pct_ >= 0) {
-        cJSON_AddNumberToObject(o, "last_wake_battery_mv", wake_mv_);
+    if (have_wake_mark_) {
+        cJSON_AddNumberToObject(o, "last_wake_battery_mv", wake_mark_.mv);
+        cJSON_AddNumberToObject(o, "last_wake_battery_raw_mv", wake_mark_.raw_mv);
         cJSON_AddNumberToObject(o, "last_lock_seconds", static_cast<double>(last_lock_s_));
         cJSON_AddNumberToObject(o, "last_lock_estimated_ma", last_lock_ma_);
+        cJSON_AddStringToObject(o, "last_lock_estimate", lockpwr::DrainWhy(last_drain_why_));
     }
     return o;
 }
@@ -240,6 +404,9 @@ void CyberdeckPower::Update() {
     bool power_down = false;
     int64_t locked_for = 0;
     bool dump = false;
+    bool standby_dump = false;
+    int64_t standby_locked_for = 0;
+    bool verify_i2s = false;
     bool drop_backlight = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -277,7 +444,15 @@ void CyberdeckPower::Update() {
                           (LCD_SLEEP_ON_LOCK ||
                            lockpwr::DeepStandby((now - asleep_since_us_) / 1000, audio_active_, LOCK_DEEP_STANDBY_S));
         if (touch_stop_.exchange(stop) != stop && stop) {
-            ESP_LOGI(TAG, "Deep standby: touch polling stops, PWR wakes");
+            deep_standby_since_us_ = now;
+            standby_dump = true;
+            standby_locked_for = now - asleep_since_us_;
+        }
+        // Both codecs closed while locked: make sure no I2S channel (and its
+        // "i2s_driver" PM lock) is left enabled, once per lock.
+        if (!screen_awake_ && !codec_open && !i2s_verified_ && probes_.i2s_ensure_idle) {
+            i2s_verified_ = true;
+            verify_i2s = true;
         }
         // Backlight enable (EXIO1) off once the fade is over (awake lock gone).
         if (LOCK_BACKLIGHT_ENABLE_OFF && !screen_awake_ && bl_enable_pending_ && !awake_held_) {
@@ -297,9 +472,19 @@ void CyberdeckPower::Update() {
     if (drop_backlight && probes_.backlight_enable) {
         probes_.backlight_enable(false);
     }
+    // Dumps run on the main task (PR #47): from here (the LVGL task, core 1)
+    // the dump itself was what esp_pm_dump_locks showed as "rtos1 Active = 1".
     if (dump) {
-        LogLockState(locked_for);
-        LogSnapshot("locked");
+        ScheduleDump(locked_for, "locked");
+    }
+    if (standby_dump) {
+        ESP_LOGI(TAG, "Deep standby: touch polling stops, PWR wakes");
+        ScheduleDump(standby_locked_for, "deep standby");
+    }
+    if (verify_i2s) {
+        app.Schedule([this]() {
+            if (probes_.i2s_ensure_idle) probes_.i2s_ensure_idle();
+        });
     }
     if (power_down) {
         app.Schedule([]() {
@@ -365,9 +550,10 @@ void CyberdeckPower::LogLockState(int64_t locked_for_us) {
         audio_held = audio_held_;
     }
     ESP_LOGI(TAG,
-             "Locked %lld s: state %d, wake word %s, mic in %s, speaker out %s, deck_awake %s, "
-             "deck_audio %s, music %s",
-             static_cast<long long>(locked_for_us / 1000000), static_cast<int>(app.GetDeviceState()),
+             "Locked %lld s (dump on core %d: its own rtos%d lock reads Active = 1): state %d, wake word %s, "
+             "mic in %s, speaker out %s, deck_awake %s, deck_audio %s, music %s",
+             static_cast<long long>(locked_for_us / 1000000), static_cast<int>(xPortGetCoreID()),
+             static_cast<int>(xPortGetCoreID()), static_cast<int>(app.GetDeviceState()),
              app.GetAudioService().IsWakeWordRunning() ? "on" : "off",
              codec != nullptr && codec->input_enabled() ? "OPEN" : "closed",
              codec != nullptr && codec->output_enabled() ? "OPEN" : "closed",

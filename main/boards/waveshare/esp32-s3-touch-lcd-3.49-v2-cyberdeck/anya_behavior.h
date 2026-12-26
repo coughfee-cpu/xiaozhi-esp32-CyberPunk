@@ -159,8 +159,9 @@ private:
 
     // Screen-lock low power (behavior task only)
     bool low_power_ = false;
+    int64_t last_fifo_drain_us_ = 0;  // locked FIFO drains every LOCK_FIFO_DRAIN_MS
     bool fifo_steps_ = false;       // locked: steps from the QMI8658 FIFO, 1 s drains
-    StepDetector locked_steps_;     // fed with the FIFO's 62.5 Hz samples
+    StepDetector locked_steps_;     // fed with the FIFO's 31.25 Hz samples
     FifoClock fifo_clock_{Qmi8658::kLowPowerSampleMs};  // sample-counted FIFO timestamps
     int64_t locked_step_total_ = 0; // steps counted while this lock lasts (log)
     int32_t fifo_mag_[Qmi8658::kFifoSamples] = {};
