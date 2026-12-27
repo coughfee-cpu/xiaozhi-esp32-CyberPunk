@@ -96,6 +96,13 @@ jobs:
           path: build/merged-binary.bin
           if-no-files-found: error
 
+      - name: Upload app-only image (T3 test branch; flash at 0x20000 to keep NVS)
+        uses: actions/upload-artifact@v7
+        with:
+          name: xiaozhi_esp32-s3-touch-lcd-3.49-v2-cyberdeck_${{ github.sha }}_app_0x20000
+          path: build/xiaozhi.bin
+          if-no-files-found: error
+
       - name: Upload ELF (for decoding serial backtraces)
         uses: actions/upload-artifact@v7
         with:
