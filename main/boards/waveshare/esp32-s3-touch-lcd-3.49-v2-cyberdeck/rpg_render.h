@@ -69,6 +69,14 @@ struct FxList {
     void OnEvent(const Event& ev, const Engine& e);
     void Tick(int ms);
     void Clear();
+    // PR #54: an effect or a screen shake is still playing (the lane keeps 25 fps).
+    bool Busy() const {
+        if (shake_ms > 0) return true;
+        for (const Fx& f : fx) {
+            if (f.kind != 0) return true;
+        }
+        return false;
+    }
 private:
     void Add(const Fx& f);
 };

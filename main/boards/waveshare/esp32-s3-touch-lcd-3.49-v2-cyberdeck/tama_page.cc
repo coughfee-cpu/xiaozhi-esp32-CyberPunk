@@ -2264,6 +2264,19 @@ void TamaPage::RenderSleeper(int x, bool in_bed) {
     }
 }
 
+// PR #54: hop, evolution flash, eating, hearts, WC flush, refuse shake, wall
+// attack, coin cue: these step per page tick, so they keep the 8 fps rate.
+bool TamaPage::anim_busy() const {
+    if (hop_ticks_ > 0 || flash_ticks_ > 0 || eat_ticks_ > 0 || coin_ms_ > 0 || motion_ == Motion::kHop ||
+        flush_.active() || refuse_.active() || patrol_.running()) {
+        return true;
+    }
+    for (const Heart& h : hearts_) {
+        if (h.ttl > 0) return true;
+    }
+    return false;
+}
+
 void TamaPage::Tick() {
     if (page_ == nullptr || frame_ == nullptr) {
         return;
@@ -2394,14 +2407,14 @@ void TamaPage::Tick() {
     }
     alert_seen_ = alert;
     if (alert_label_ != nullptr) {
-        if (alert && (ticks_ & 4) && !fight_shown()) {  // never over the shot meter
+        if (alert && framepolicy::BlinkOn(lv_tick_get()) && !fight_shown()) {  // never over the shot meter
             lv_obj_remove_flag(alert_label_, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_add_flag(alert_label_, LV_OBJ_FLAG_HIDDEN);
         }
     }
     if (lv_obj_t* icon = icons_[static_cast<int>(Screen::kAlert)]; icon != nullptr) {
-        uint32_t c = alert && (ticks_ & 4) ? kRed : kCyan;
+        uint32_t c = alert && framepolicy::BlinkOn(lv_tick_get()) ? kRed : kCyan;
         lv_obj_set_style_border_color(icon, lv_color_hex(c), 0);
         lv_obj_set_style_text_color(icon, lv_color_hex(c), 0);
     }
@@ -2517,8 +2530,8 @@ void TamaPage::DrawOutingBadge() {
         return;
     }
     const bool back = st_.outing == static_cast<uint8_t>(outing::State::kBack);
-    if (back && (ticks_ & 4)) {
-        return;  // blink
+    if (back && framepolicy::BlinkOn(lv_tick_get())) {
+        return;  // blink (PR #54: time-based, same 1 s rhythm at 8 or 2 fps)
     }
     constexpr int kX = kHabW - 27, kY = 67;
     const uint16_t ink = C565(back ? kGreen : kCyan);

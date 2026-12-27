@@ -36,7 +36,12 @@ public:
     static constexpr uint32_t kTickMs = 125;       // 8 FPS pixel-art animation
     static constexpr uint32_t kBattleTickMs = 40;  // 25 FPS while the gauge sweeps
     // The owner re-times the page timer to this after every Tick().
-    uint32_t period_ms() const { return fight_shown() ? kBattleTickMs : kTickMs; }
+    // PR #54: 500 ms while idle-throttled (frame_policy.h IdleRedraw).
+    uint32_t period_ms(bool idle_redraw = false) const {
+        return framepolicy::TamaPeriodMs(fight_shown(), idle_redraw, kTickMs, kBattleTickMs);
+    }
+    // PR #54: something on the habitat moves on its own (full 8 fps needed).
+    bool anim_busy() const;
     // PR #49: a fight is on the VS screen (wake word GAME park).
     bool fight_on_screen() const { return fight_shown(); }
     // PR #48: habitat frames not invalidated because they matched the last one.

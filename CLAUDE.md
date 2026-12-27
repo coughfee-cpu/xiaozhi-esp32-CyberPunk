@@ -1470,6 +1470,25 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       (`PackMa` keeps the reason as a negative code). The `get_status` description explains
       them. Both deltas stay signed wake - lock; battery constants are unchanged.
 
+43. **Idle TAMA / RPG redraws at ~2 fps while the wake word listens (PR #54)**, the core 0 fix
+    chosen after rule 42 (not moving `audio_afe` or `lcd_flush` to core 1, not `tskNO_AFFINITY`).
+    Saves unchanged (tama.sav v8, rpg.sav v2). Host-tested by `test_cyberdeck_idle_redraw.py`.
+    - **When:** `framepolicy::IdleRedraw` = `IsWakeWordRunning() && !mic_parked()` and
+      `lv_display_get_inactive_time() >= kTouchHoldMs` (5 s) and nothing animating. A parked wake
+      word (offline, locked, TAMA fights, RPG combat, music) keeps today's rates.
+    - **TAMA:** `TamaPage::period_ms(idle)` = `framepolicy::TamaPeriodMs`: fight 40 ms
+      (unchanged, `battle_clock_` untouched), idle 500 ms, else 125 ms. `anim_busy()` (hop,
+      evolution flash, eating, hearts, WC flush, refuse shake, wall attack, coin cue) keeps 125 ms.
+      `CyberdeckDisplay::UpdateTamaPeriod()` runs from the TAMA tick and the 100 ms UI tick and
+      calls `lv_timer_ready` when the rate goes up, so a touch brings 8 fps back within one UI
+      tick (menu rebuilds happen in the page tick, rule 24). The `!` / outing-pin blinks use
+      `framepolicy::BlinkOn(lv_tick_get())` (1 s rhythm at any rate); battle blinks unchanged.
+    - **RPG:** the engine still steps every 40 ms tick (`ms` clamp 120 unchanged, so the world
+      keeps real time); only compose + invalidate are thinned to every 12th tick
+      (`framepolicy::ComposeThrottle`) when allowed and no combat, not walking, no held edge, no
+      effects (`FxList::Busy()`), drawer closed. Leaving idle composes on the next tick.
+    - **Diagnostics:** `UI frame` adds `redraw idle on|off` (the active TAMA / RPG tab).
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1696,6 +1715,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   pins a task on its first FPU use); the core 0 load itself is still open (§0.2 rule 42).
   On-device check pending.
 
+- **Idle redraw throttle (PR #54):** the idle TAMA habitat and RPG lane redraw at ~2 fps while
+  the wake word listens and nobody touches the screen (8 / 25 fps again on touch, animations,
+  fights, combat or a parked wake word) (§0.2 rule 43). On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -1797,9 +1820,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     poll, the banner staying visible, the USB host flag, the offline MQTT stop and the `hai`
     phrases need a device run; if light sleep still reads 0 on battery, the lock dump's top
     tasks name the next waker
-  - **core 0 still saturates with Wi-Fi + the wake word on TAMA / RPG** (PR #53 only mutes the
-    AFE warning spam and measures it as `afe_behind`): FEED / TAMA chirps can stay silent there
-    until the load is reduced; `audio_afe` can't simply be unpinned (rule 42). The esp-sr log
+  - **core 0 load with Wi-Fi + the wake word:** PR #54 throttles only the *idle* TAMA / RPG
+    redraws (rule 43); while you tap through TAMA menus (5 s after each touch) or animations
+    run, the old load returns, so `afe_behind` may still rise there; `audio_afe` can't simply be
+    unpinned (rule 42). The esp-sr log
     tag ("AFE") is taken from the log line format; if the spam still prints, the tag differs
 
 ## 1. Hardware, SDK & Zero-PC Build Constraints

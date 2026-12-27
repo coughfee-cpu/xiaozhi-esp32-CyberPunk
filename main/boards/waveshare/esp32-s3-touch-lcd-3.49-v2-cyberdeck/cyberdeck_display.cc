@@ -1130,9 +1130,13 @@ void CyberdeckDisplay::LogUiDiag(const char* reason) {
     framepolicy::FormatFrameWindow(frame, sizeof(frame), g_frame_win);
     g_frame_win.Clear();
     char why[32];
-    char tail[288];
-    snprintf(tail, sizeof(tail), "UI frame (%s): %s, wake word %s", reason, frame,
-             framepolicy::ParkText(CyberdeckPower::GetInstance().park_reasons(), why, sizeof(why)));
+    char tail[320];
+    // PR #54: the idle habitat / lane redraw at ~2 fps right now.
+    const bool redraw_idle = (active_tab_ == kTabTama && tama_idle_redraw_) ||
+                             (active_tab_ == kTabRpg && rpg_page_.idle_redraw());
+    snprintf(tail, sizeof(tail), "UI frame (%s): %s, wake word %s, redraw idle %s", reason, frame,
+             framepolicy::ParkText(CyberdeckPower::GetInstance().park_reasons(), why, sizeof(why)),
+             redraw_idle ? "on" : "off");
     std::string frame_text(tail);
     app.Schedule([text, frame_text]() {
         ESP_LOGI(TAG, "%s", text.c_str());
@@ -1727,6 +1731,7 @@ void CyberdeckDisplay::OnUiTick() {
     int64_t now = esp_timer_get_time();
     ui_ticks_++;
     CheckWakeBacklight();
+    UpdateTamaPeriod();  // PR #54: a touch ends the 2 FPS idle habitat at once
     // PR #48: how late the 100 ms UI tick runs (LVGL starved by the CPU).
     // PR #49: only between two awake ticks, plus a spike line (>= 150 ms,
     // at most one per 2 s) with what the LVGL task did since the last tick.
@@ -1978,10 +1983,34 @@ void CyberdeckDisplay::OnTamaTick() {
     }
     tama_page_.Tick();
     UpdateGameRealtime();  // PR #49: the fight on screen parks the wake word
-    // 25 FPS while a battle / training gauge sweeps, 8 FPS otherwise.
-    if (uint32_t period = tama_page_.period_ms(); period != tama_period_ms_ && tama_timer_ != nullptr) {
+    UpdateTamaPeriod();
+}
+
+// PR #54: the wake word really listens (running, not parked by the board)
+// and the screen has not been touched for kTouchHoldMs.
+bool CyberdeckDisplay::IdleRedrawAllowed() const {
+    return framepolicy::IdleRedraw(Application::GetInstance().GetAudioService().IsWakeWordRunning(),
+                                   CyberdeckPower::GetInstance().mic_parked(), lv_display_get_inactive_time(nullptr),
+                                   false);
+}
+
+// 25 FPS while a battle / training gauge sweeps, 8 FPS otherwise, 2 FPS for
+// the idle habitat while the wake word listens (PR #54). Also run from the
+// 100 ms UI tick, so a touch brings 8 FPS back within one UI tick.
+void CyberdeckDisplay::UpdateTamaPeriod() {
+    if (tama_timer_ == nullptr || asleep_ || active_tab_ != kTabTama) {
+        return;
+    }
+    const bool fight = tama_page_.fight_on_screen();
+    tama_idle_redraw_ = !fight && !tama_page_.anim_busy() && IdleRedrawAllowed();
+    const uint32_t period = tama_page_.period_ms(tama_idle_redraw_);
+    if (period != tama_period_ms_) {
+        const bool faster = period < tama_period_ms_;
         tama_period_ms_ = period;
         lv_timer_set_period(tama_timer_, period);
+        if (faster) {
+            lv_timer_ready(tama_timer_);  // e.g. a touch: no wait for the slow tick
+        }
     }
 }
 
@@ -1996,6 +2025,7 @@ void CyberdeckDisplay::OnRpgTick() {
         last_wallet_us = now;
         rpg_page_.SetWallet(TamaGame::GetInstance().Credits());
     }
+    rpg_page_.SetIdleRedrawAllowed(IdleRedrawAllowed());  // PR #54
     rpg_page_.Tick();
     UpdateGameRealtime();  // PR #49: lane combat parks the wake word
 }
