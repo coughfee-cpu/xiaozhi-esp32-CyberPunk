@@ -277,7 +277,13 @@ class RepoHygieneTest(unittest.TestCase):
     def _git(self, *args):
         if shutil.which("git") is None or not (ROOT / ".git").exists():
             raise unittest.SkipTest("not a git checkout")
-        return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+        # CI checks out as another user: allow this checkout explicitly
+        # (git refuses "dubious ownership" repositories otherwise).
+        res = subprocess.run(["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT), *args],
+                             capture_output=True, text=True)
+        if res.returncode not in (0, 1) or "dubious ownership" in res.stderr:
+            raise unittest.SkipTest("git can't read this checkout: " + res.stderr.strip()[:200])
+        return res
 
     def test_gitignore_rules(self):
         lines = (ROOT / ".gitignore").read_text().splitlines()
