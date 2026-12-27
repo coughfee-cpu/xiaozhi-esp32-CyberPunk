@@ -78,6 +78,9 @@ public:
     // species folder's shot.bin when that slot holds it, else
     // /sdcard/tama_sprites/fx/shot_<ShotFor>.bin, else nullptr (built-in shot).
     const uint16_t* shot(int slot, int species_index) const;
+    // Optional second projectile (PR #52): the species folder's shot2.bin when
+    // that slot holds it, else nullptr (a DOUBLE then fires shot() twice).
+    const uint16_t* shot2(int slot, int species_index) const;
 
     // "TMA1" w h + RGB565 LE (see tama_art.h). Reads `w` x `h` into `dst`, or
     // splits a 2w x h sheet into dst / dst2 when dst2 is given.
@@ -92,6 +95,7 @@ private:
     static bool Present(const uint32_t* bits, int i) { return (bits[i >> 5] >> (i & 31)) & 1u; }
     void LoadSprites();     // serves the pending slot requests (loader / sprite task)
     void LoadEvoRules();    // /sdcard/tama_sprites/evo_rules.txt -> TamaGame
+    void LoadNames();       // /sdcard/tama_sprites/names.txt -> TamaGame (cosmetic)
     void LoadBattleTables();  // battle_stats.txt, adventure.txt, colosseum.txt -> TamaGame
     static char* ReadText(const char* name, size_t* len);
     void KickSpriteTask();  // starts the sprite task unless it is running
@@ -121,6 +125,8 @@ private:
     uint32_t sprite_mask_[kSpriteSlots] = {};                 // frames present
     uint16_t* sprite_shot_[kSpriteSlots] = {};                // <species>/shot.bin, 16 x 16
     bool sprite_shot_ok_[kSpriteSlots] = {};
+    uint16_t* sprite_shot2_[kSpriteSlots] = {};               // <species>/shot2.bin, 16 x 16 (PR #52)
+    bool sprite_shot2_ok_[kSpriteSlots] = {};
     bool sprite_left_[kSpriteSlots] = {};                     // frames face left
 };
 

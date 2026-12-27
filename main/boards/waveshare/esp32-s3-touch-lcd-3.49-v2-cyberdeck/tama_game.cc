@@ -1,5 +1,6 @@
 #include "tama_game.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -197,7 +198,7 @@ void TamaGame::CatchUpLocked(time_t now) {
         if (rep.local_after != rep.local_before) {
             snprintf(r.msg, sizeof(r.msg), "Back after %luh%02lum: now %s!",
                      static_cast<unsigned long>(minutes / 60), static_cast<unsigned long>(minutes % 60),
-                     engine_.species().name);
+                     engine_.display_name());
         } else {
             snprintf(r.msg, sizeof(r.msg), "Back after %luh%02lum (slept %luh)",
                      static_cast<unsigned long>(minutes / 60), static_cast<unsigned long>(minutes % 60),
@@ -364,6 +365,30 @@ tama::EvoParseReport TamaGame::LoadEvoRules(const char* text, size_t len) {
     engine_.SetEvoRules(evo_rules_);
     ESP_LOGI(TAG, "evo_rules.txt: %d rule(s) loaded", rep.rules);
     return rep;
+}
+
+tama::NamesReport TamaGame::LoadNames(const char* text, size_t len) {
+    auto* names = new tama::SpeciesNames();
+    const tama::NamesReport rep = names->Parse(text, len);
+    if (rep.bad_lines > 0) {
+        ESP_LOGW(TAG, "names.txt: %d bad line(s), first at line %d (skipped)", rep.bad_lines, rep.first_bad_line);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (rep.names == 0 || names_.load(std::memory_order_acquire) != nullptr) {
+        delete names;  // nothing usable, or already loaded (published tables stay put)
+        return rep;
+    }
+    names_.store(names, std::memory_order_release);
+    engine_.SetNames(names);
+    ESP_LOGI(TAG, "names.txt: %d custom name(s) loaded (display only)", rep.names);
+    return rep;
+}
+
+const char* TamaGame::NameOf(int species_index) const {
+    const int i = std::clamp(species_index, 0, tama::kSpeciesTotal - 1);
+    const tama::SpeciesNames* names = names_.load(std::memory_order_acquire);
+    const char* custom = names != nullptr ? names->Get(i) : nullptr;
+    return custom != nullptr ? custom : tama::kSpecies[i].name;
 }
 
 namespace {
@@ -592,7 +617,7 @@ tama::Result TamaGame::SelectEgg(const std::string& egg, bool restart) {
             if (!restart) {
                 tama::Result r;
                 snprintf(r.msg, sizeof(r.msg), "You already have %s (restart=true to start over)",
-                         e.species().name);
+                         e.display_name());
                 return r;
             }
             e.Reset();
@@ -866,7 +891,7 @@ __attribute__((noinline)) void TamaGame::AddBattleJson(cJSON* root, const tama::
     cJSON_AddNumberToObject(root, "xp", s.xp);
     cJSON_AddNumberToObject(root, "encounters", s.encounters);
     if (s.pending_foe >= 0) {
-        cJSON_AddStringToObject(root, "wild_foe_waiting", tama::kSpecies[s.pending_foe].name);
+        cJSON_AddStringToObject(root, "wild_foe_waiting", e.NameOf(s.pending_foe));
     }
     cJSON* tro = cJSON_AddObjectToObject(root, "trophies");
     for (int i = 0; i < tama::kCups; i++) {
@@ -947,7 +972,7 @@ cJSON* TamaGame::StatusJson() const {
         cJSON_AddStringToObject(root, "species", "none");
         cJSON_AddStringToObject(root, "stage", "waiting for an egg choice (egg_1..egg_7)");
     } else {
-        cJSON_AddStringToObject(root, "species", e.species().name);
+        cJSON_AddStringToObject(root, "species", e.display_name());
         cJSON_AddStringToObject(root, "stage", StageName(e.stage()));
         cJSON_AddStringToObject(root, "egg_type", tama::kEggNames[s.egg]);
         char id[16];
@@ -1004,8 +1029,8 @@ cJSON* TamaGame::StatusJson() const {
         cJSON_AddNumberToObject(off, "care_mistakes_added", offline_.care_mistakes);
         cJSON_AddNumberToObject(off, "daycare_actions", offline_.daycare_actions);
         if (offline_.had_pet && offline_.local_after != offline_.local_before) {
-            cJSON_AddStringToObject(off, "evolved_from", tama::Species(offline_.egg, offline_.local_before).name);
-            cJSON_AddStringToObject(off, "evolved_to", tama::Species(offline_.egg, offline_.local_after).name);
+            cJSON_AddStringToObject(off, "evolved_from", e.NameOf(offline_.egg * tama::kLocalSpecies + offline_.local_before));
+            cJSON_AddStringToObject(off, "evolved_to", e.NameOf(offline_.egg * tama::kLocalSpecies + offline_.local_after));
         }
     }
     {
@@ -1057,7 +1082,7 @@ cJSON* TamaGame::StatusJson() const {
         if (const tama::EvoRules* rules = e.evo_rules(); rules != nullptr) {
             cJSON_AddNumberToObject(evo, "custom_rules", rules->size());
             if (const tama::EvoRule* r = e.matched_rule(); r != nullptr) {
-                cJSON_AddStringToObject(evo, "custom_rule_next", tama::Species(s.egg, r->to_local).name);
+                cJSON_AddStringToObject(evo, "custom_rule_next", e.NameOf(s.egg * tama::kLocalSpecies + r->to_local));
             }
         }
     }

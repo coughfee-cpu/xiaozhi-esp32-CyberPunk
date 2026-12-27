@@ -390,7 +390,7 @@ bool Engine::Awake(Result& r) {
             s_.disturb = Add(s_.disturb, 1, 255);
             s_.disturb_cd = kDisturbCooldownMinutes;
         }
-        r = Fail("Zzz... %s is %s", species().name, sleep() == Sleep::kNap ? "napping" : "asleep");
+        r = Fail("Zzz... %s is %s", display_name(), sleep() == Sleep::kNap ? "napping" : "asleep");
         return false;
     }
     return true;
@@ -468,7 +468,7 @@ void Engine::UpdateSleep(int minute_of_day) {
                 event_ = Ok(false, "Bedtime: Anya turned off the lights");
             } else {
                 event_ = Ok(false, s_.lights_off ? "%s fell asleep. Zzz..." : "%s is sleepy: lights off!",
-                            species().name);
+                            display_name());
             }
             has_event_ = true;
         }
@@ -478,7 +478,7 @@ void Engine::UpdateSleep(int minute_of_day) {
         s_.sleep = static_cast<uint8_t>(Sleep::kAwake);
         s_.lights_off = 0;  // morning: lights on
         s_.awake_min = 0;
-        event_ = Ok(true, "Good morning, %s!", species().name);
+        event_ = Ok(true, "Good morning, %s!", display_name());
         has_event_ = true;
         return;
     }
@@ -490,7 +490,7 @@ void Engine::UpdateSleep(int minute_of_day) {
             s_.sleep = static_cast<uint8_t>(Sleep::kAwake);
             s_.napped = 1;
             s_.awake_min = 0;
-            event_ = Ok(true, "%s woke up from a nap", species().name);
+            event_ = Ok(true, "%s woke up from a nap", display_name());
             has_event_ = true;
         }
         return;
@@ -502,7 +502,7 @@ void Engine::UpdateSleep(int minute_of_day) {
         s_.sleep = static_cast<uint8_t>(Sleep::kNap);
         s_.dp = kMaxDp;  // so does a nap
         s_.nap_left = kBabyNapMinutes;
-        event_ = Ok(false, "%s is taking a nap. Zzz...", species().name);
+        event_ = Ok(false, "%s is taking a nap. Zzz...", display_name());
         has_event_ = true;
     }
 }
@@ -554,7 +554,7 @@ void Engine::TickMinute(int minute_of_day) {
             s_.lights_cm_night = 1;
             s_.stage_cm++;
             s_.total_cm++;
-            event_ = Ok(false, "%s couldn't sleep with the lights on", species().name);
+            event_ = Ok(false, "%s couldn't sleep with the lights on", display_name());
             has_event_ = true;
         }
     }
@@ -588,7 +588,7 @@ void Engine::TickMinute(int minute_of_day) {
             s_.dirty_min = 0;
             s_.stage_cm++;
             s_.total_cm++;
-            event_ = Ok(false, "%s got sick from the mess!", species().name);
+            event_ = Ok(false, "%s got sick from the mess!", display_name());
             has_event_ = true;
         }
     } else {
@@ -657,6 +657,12 @@ int Engine::DefaultBattles(Stage st) {
         case Stage::kUltimate: return kBattlesForSuper;
         default: return 0;
     }
+}
+
+const char* Engine::NameOf(int species_index) const {
+    const int i = species_index < 0 ? 0 : (species_index >= kSpeciesTotal ? kSpeciesTotal - 1 : species_index);
+    const char* custom = names_ != nullptr ? names_->Get(i) : nullptr;
+    return custom != nullptr ? custom : kSpecies[i].name;
 }
 
 const EvoRule* Engine::matched_rule() const {
@@ -737,12 +743,12 @@ void Engine::TryEvolve() {
         return;
     }
     s_.evo_wait = kEvoRetryMinutes;
-    event_ = Ok(false, "%s wasn't ready to evolve (wins %d%%)", species().name, win_ratio());
+    event_ = Ok(false, "%s wasn't ready to evolve (wins %d%%)", display_name(), win_ratio());
     has_event_ = true;
 }
 
 void Engine::Evolve() {
-    const char* old_name = species().name;
+    const char* old_name = display_name();
     Stage st = stage();
     if (st == Stage::kSuper) {
         return;
@@ -762,9 +768,9 @@ void Engine::Evolve() {
     if (st == Stage::kEgg) {
         s_.hunger = 3;
         s_.happy = 3;
-        event_ = Ok(true, "It hatched! Meet %s", species().name);
+        event_ = Ok(true, "It hatched! Meet %s", display_name());
     } else {
-        event_ = Ok(true, "%s evolved into %s!", old_name, species().name);
+        event_ = Ok(true, "%s evolved into %s!", old_name, display_name());
     }
     event_.celebrate = AtLeast(stage(), Stage::kPerfect);
     // One-off celebration bonus for the new stage (Stage I 20 .. Super 140).
@@ -976,7 +982,7 @@ Result Engine::ChooseEgg(int egg) {
     s_.battles_total = s_.wins_total = 0;
     s_.dp = kMaxDp;  // trophies and cleared areas stay, like the Field Guide
     s_.adv_area = s_.adv_wave = 0;
-    return Ok(true, "%s is incubating (GEN %u)", species().name, static_cast<unsigned>(s_.gen));
+    return Ok(true, "%s is incubating (GEN %u)", display_name(), static_cast<unsigned>(s_.gen));
 }
 
 Result Engine::Feed(int food) {
@@ -990,7 +996,7 @@ Result Engine::Feed(int food) {
     const FoodInfo& f = MealInfo(food);
     if (s_.hunger >= kMaxStat) {
         s_.overfeeds = Add(s_.overfeeds, 1, 255);  // an overfeed shapes the next evolution
-        return Fail("%s is full (overfed x%u)", species().name, static_cast<unsigned>(s_.overfeeds));
+        return Fail("%s is full (overfed x%u)", display_name(), static_cast<unsigned>(s_.overfeeds));
     }
     if (uint8_t* slot = MealSlot(food); slot != nullptr && *slot > 0) {
         (*slot)--;
@@ -1021,7 +1027,7 @@ Result Engine::Snack(int snack) {
     }
     const FoodInfo& f = SnackInfo(snack);
     if (s_.happy >= kMaxStat) {
-        return Fail("%s is already happy", species().name);
+        return Fail("%s is already happy", display_name());
     }
     if (uint8_t* slot = SnackSlot(snack); slot != nullptr && *slot > 0) {
         (*slot)--;
@@ -1089,7 +1095,7 @@ Result Engine::Play() {
         return r;
     }
     if (s_.play_cd > 0) {
-        return Fail("%s needs a breather", species().name);
+        return Fail("%s needs a breather", display_name());
     }
     if (s_.hunger == 0) {
         return Fail("Too hungry to play");
@@ -1200,7 +1206,7 @@ Result Engine::ClaimOuting() {
         s_.pending_foe = static_cast<int16_t>(WildFoe());
         if (s_.encounters < UINT16_MAX) s_.encounters++;
         MarkGuide(s_.pending_foe, false);
-        r = Ok(true, "%s: wild %s followed it home! FIGHT in VS", place, kSpecies[s_.pending_foe].name);
+        r = Ok(true, "%s: wild %s followed it home! FIGHT in VS", place, NameOf(s_.pending_foe));
         r.foe = s_.pending_foe;
         return r;
     }
@@ -1357,7 +1363,7 @@ Result Engine::UseSupp(int supp) {
     }
     switch (si.effect) {
         case SuppEffect::kVitamin:
-            if (s_.hunger >= kMaxStat && s_.happy >= kMaxStat) return Fail("%s is already full and happy", species().name);
+            if (s_.hunger >= kMaxStat && s_.happy >= kMaxStat) return Fail("%s is already full and happy", display_name());
             s_.hunger = Add(s_.hunger, 1, kMaxStat);
             s_.happy = Add(s_.happy, 1, kMaxStat);
             break;
@@ -1380,7 +1386,7 @@ Result Engine::UseSupp(int supp) {
             s_.weight = Add(s_.weight, 1, kMaxWeight);
             break;
         case SuppEffect::kBalm:
-            if (!s_.sick) return Fail("%s isn't sick", species().name);
+            if (!s_.sick) return Fail("%s isn't sick", display_name());
             s_.sick = 0;
             break;
     }
@@ -1464,16 +1470,16 @@ int Engine::ShownRoom(int32_t yyyymmdd) const {
 
 Result Engine::Mate(int npc) {
     if (asleep()) {
-        return Fail("Zzz... %s is asleep", species().name);
+        return Fail("Zzz... %s is asleep", display_name());
     }
     if (!can_mate(npc)) {
         return Fail("Needs an adult and 5/5 hearts");
     }
     if (s_.sick) {
-        return Fail("%s is unwell: cure it first (DEEP CLEAN / Balm)", species().name);
+        return Fail("%s is unwell: cure it first (DEEP CLEAN / Balm)", display_name());
     }
     if (outing() == outing::State::kAway) {
-        return Fail("%s is out exploring: back home first", species().name);
+        return Fail("%s is out exploring: back home first", display_name());
     }
     if (outing() == outing::State::kBack) {
         return Fail("CLAIM the EXPLORE find first");
@@ -1484,7 +1490,7 @@ Result Engine::Mate(int npc) {
     s_.hearts[npc] = 0;
     s_.gen = static_cast<uint8_t>(std::min(255, s_.gen + 1));
     s_.choosing_egg = 1;  // the placed furniture stays (PR #42)
-    return Ok(true, "%s + %s: GEN %u egg! Pick it", species().name, partner,
+    return Ok(true, "%s + %s: GEN %u egg! Pick it", display_name(), partner,
               static_cast<unsigned>(s_.gen));
 }
 
@@ -1496,10 +1502,10 @@ Result Engine::Pet(bool grant) {
         return Ok(true, "The egg wiggles happily <3");
     }
     if (asleep()) {
-        return Ok(false, "Shh... %s is sleeping", species().name);  // no hop, no stat change
+        return Ok(false, "Shh... %s is sleeping", display_name());  // no hop, no stat change
     }
     if (!grant || s_.happy >= kMaxStat) {
-        return Ok(true, "<3 %s nuzzles you", species().name);  // no stat change
+        return Ok(true, "<3 %s nuzzles you", display_name());  // no stat change
     }
     s_.happy = Add(s_.happy, 1, kMaxStat);
     s_.happy_timer = 0;
@@ -1529,12 +1535,12 @@ Result Engine::SetLights(bool off) {
     if (off) {
         s_.lights_late_min = 0;
         if (sleep() == Sleep::kNight) {
-            return Ok(false, "Lights off. Sweet dreams, %s", species().name);
+            return Ok(false, "Lights off. Sweet dreams, %s", display_name());
         }
         return Ok(false, "Lights off");
     }
     if (sleep() == Sleep::kNight) {
-        return Ok(false, "Lights on... %s squints. Zzz", species().name);
+        return Ok(false, "Lights on... %s squints. Zzz", display_name());
     }
     return Ok(false, "Lights on");
 }
@@ -1545,7 +1551,7 @@ Result Engine::WakeUp() {
         return r;
     }
     if (!asleep()) {
-        return Fail("%s is already awake", species().name);
+        return Fail("%s is already awake", display_name());
     }
     const bool nap = sleep() == Sleep::kNap;
     s_.disturb = Add(s_.disturb, 1, 255);  // an explicit WAKE always counts
@@ -1557,11 +1563,11 @@ Result Engine::WakeUp() {
         s_.nap_left = 0;
         s_.napped = 1;  // cut short, but the baby may still evolve
         s_.wake_left = 0;
-        return Ok(true, "%s woke up from its nap, grumpy", species().name);
+        return Ok(true, "%s woke up from its nap, grumpy", display_name());
     }
     s_.lights_off = 0;
     s_.wake_left = kWokenMinutes;
-    return Ok(true, "%s is awake... for now (%d min)", species().name, kWokenMinutes);
+    return Ok(true, "%s is awake... for now (%d min)", display_name(), kWokenMinutes);
 }
 
 // ============================================================== training & battles
@@ -1628,7 +1634,7 @@ Result Engine::Train(int hits) {
         return Fail("Stage I (Baby I): TRAIN unlocks at Stage II (after its nap)");
     }
     if (s_.sick) {
-        return Fail("%s is sick: heal it first", species().name);
+        return Fail("%s is sick: heal it first", display_name());
     }
     hits = std::clamp(hits, 0, 3);
     if (s_.trainings < UINT16_MAX) s_.trainings++;
@@ -1649,7 +1655,7 @@ Result Engine::Train(int hits) {
             s_.pending_foe = static_cast<int16_t>(WildFoe());
             if (s_.encounters < UINT16_MAX) s_.encounters++;
             MarkGuide(s_.pending_foe, false);
-            r = Ok(true, "Wild %s appeared! FIGHT?", kSpecies[s_.pending_foe].name);
+            r = Ok(true, "Wild %s appeared! FIGHT?", NameOf(s_.pending_foe));
             r.foe = s_.pending_foe;
             AppendCoins(r, paid);
             return r;
@@ -1772,10 +1778,10 @@ Result Engine::StartCup(int cup) {
     s_.cup_round = 0;
     const int foe = cup_foe();
     if (cup_mode(cup) == 2) {
-        r = Ok(true, "%s round 1/%d: vs %s + %s", CupName(cup + 1), cup_rounds(cup), kSpecies[foe].name,
-               kSpecies[cup_foe2()].name);
+        r = Ok(true, "%s round 1/%d: vs %s + %s", CupName(cup + 1), cup_rounds(cup), NameOf(foe),
+               NameOf(cup_foe2()));
     } else {
-        r = Ok(true, "%s round 1/%d: vs %s", CupName(cup + 1), cup_rounds(cup), kSpecies[foe].name);
+        r = Ok(true, "%s round 1/%d: vs %s", CupName(cup + 1), cup_rounds(cup), NameOf(foe));
     }
     r.foe = static_cast<int16_t>(foe);
     return r;
@@ -1837,7 +1843,7 @@ Result Engine::StartAdventure(int area) {
     s_.adv_area = static_cast<uint8_t>(area);
     s_.adv_wave = 0;
     const int foe = adventure_foe();
-    r = Ok(true, "Area %d wave 1/%d: vs %s", area, adventure_waves(area), kSpecies[foe].name);
+    r = Ok(true, "Area %d wave 1/%d: vs %s", area, adventure_waves(area), NameOf(foe));
     r.foe = static_cast<int16_t>(foe);
     return r;
 }
@@ -1909,7 +1915,7 @@ Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
     if (kind == BattleKind::kWild && foe == s_.pending_foe) {
         s_.pending_foe = -1;
     }
-    const char* foe_name = kSpecies[foe].name;
+    const char* foe_name = NameOf(foe);
     if (kind == BattleKind::kAdventure) {
         const int area = s_.adv_area;
         if (!won) {
@@ -1919,7 +1925,7 @@ Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
         } else if (++s_.adv_wave < adventure_waves(area)) {
             const int next = adventure_foe();
             paid += Earn(earn::kAdventure, earn::WavePay(area));
-            r = Ok(true, "Wave %u cleared! Next: %s", static_cast<unsigned>(s_.adv_wave), kSpecies[next].name);
+            r = Ok(true, "Wave %u cleared! Next: %s", static_cast<unsigned>(s_.adv_wave), NameOf(next));
             r.foe = static_cast<int16_t>(next);
             AppendCoins(r, paid);
         } else {
@@ -1959,7 +1965,7 @@ Result Engine::RecordBattle(int foe, bool won, BattleKind kind) {
     if (s_.cup_round < rounds) {
         const int next = cup_foe();
         paid += Earn(earn::kColosseum, earn::RoundPay(cup));
-        r = Ok(true, "Round %u won! Next: %s", static_cast<unsigned>(s_.cup_round), kSpecies[next].name);
+        r = Ok(true, "Round %u won! Next: %s", static_cast<unsigned>(s_.cup_round), NameOf(next));
         r.foe = static_cast<int16_t>(next);
         AppendCoins(r, paid);
         BattleCosts(r);

@@ -72,6 +72,10 @@ public:
     // parsed off the lock and published once like the evo rules.
     void LoadBattleTables(const char* stats, size_t stats_len, const char* adventure, size_t adventure_len,
                           const char* colosseum, size_t colosseum_len);
+    // names.txt (PR #52, cosmetic): parsed off the lock and published once like
+    // the evo rules. NameOf() is safe from any task (the table never changes).
+    tama::NamesReport LoadNames(const char* text, size_t len);
+    const char* NameOf(int species_index) const;
 
     // Last message shown to the player; `seq` changes whenever it does.
     struct Event {
@@ -136,6 +140,7 @@ private:
     tama::Engine engine_;
     const tama::EvoRules* evo_rules_ = nullptr;  // never freed once published
     const tama::BattleTables* battle_tables_ = nullptr;  // never freed once published
+    std::atomic<const tama::SpeciesNames*> names_{nullptr};  // never freed once published
     bool loaded_ = false;
     std::atomic<bool> loaded_flag_{false};  // loaded_ for other tasks (SaveMirror)
     tama::PetState* sd_fallback_ = nullptr;  // PSRAM copy, freed by Load()

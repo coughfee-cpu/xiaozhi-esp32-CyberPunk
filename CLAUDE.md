@@ -1394,6 +1394,36 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Unchanged: EXIO7 amp gate, EXIO6, step FIFO (31.25 Hz / 3 s), `LCD_SLEEP_ON_LOCK` 0, PR #49
       cores / priorities (`music_out` stays on core 1), device AEC, PR #50 diagnostics.
 
+41. **Local names.txt, shot2.bin, SD hygiene (PR #52).** Cosmetic only; saves unchanged
+    (tama.sav v8, rpg.sav v2), no NVS / SET change. The repo holds placeholders only
+    (`egg1_01`, `CustomName`, `shot2.bin`): personal names and art stay on the card.
+    - **`/sdcard/tama_sprites/names.txt`** (`tama_names.h`, pure, header-only,
+      `test_cyberdeck_tama_names.py`): `egg<E>_<NN>=CustomName` (E 1..7, NN two digits
+      00..19), split on the first `=`, spaces / tabs / CR trimmed, `#` comments and blank lines
+      ignored; a name is 1..23 bytes with no control characters; later lines for the same id
+      win; bad lines counted, the first logged. Max 140 entries (one per slot), 8 KB file
+      (bigger = ignored). `TamaCache::LoadNames()` reads it once right after `LoadEvoRules()`;
+      `TamaGame::LoadNames()` parses off the lock and publishes one immutable `SpeciesNames`
+      (never freed; `EngineCopy()` keeps the pointer; `names_` is atomic for other tasks).
+    - **Display only:** `Engine::NameOf(index)` / `display_name()` (custom, else built-in)
+      feed every engine message, `get_status` (`species`, `wild_foe_waiting`,
+      `offline_catch_up`, `custom_rule_next`) and the page labels (`TamaGame::NameOf`). Rules
+      read `SpeciesInfo::name`: **`Nocturnal()` keeps the built-in name**, so renaming never
+      moves a bedtime (host-tested by swapping names). Nothing is stored: the save keeps slot
+      numbers, edits apply at the next boot, a missing / bad file = built-in names. Boot logs
+      and messages before the Tier 2 preload finishes use the built-in names; `get_status`
+      sends custom names to the voice server.
+    - **`shot2.bin`** (optional, loose, 16 x 16 TMA1, `<card>/tama_sprites/egg<E>_<NN>/`):
+      loaded beside `shot.bin` by `LoadSprites` for slot 0 (pet) / 1 (foe 1), +512 B PSRAM per
+      slot; `pack.bin` / TPK1 unchanged. `vs::UsesShotB(v, k, have_b)` (pure): a DOUBLE's 2nd
+      projectile (k 1) uses B; SINGLE / CRITICAL / a DOUBLE's 1st use A (`shot()`: the folder's
+      `shot.bin` / pack shot, else `fx/shot_<ShotFor>`); no B = A twice (the old behaviour).
+      Same tint, facing (`ProjectileFlip`) and timing; no extra per-frame work.
+    - **`.gitignore`:** `out_sd/`, `sdcard/`, `sd_staging/`, `tama_sprites/`, `rpg_assets/`,
+      `names.txt`, `evo_rules.txt`, `battle_stats.txt`, `adventure.txt`, `colosseum.txt`,
+      `*.sav` (plus the old `*.bin`); a host test fails if any such path is tracked. Already
+      tracked repo images (`tools/tama_preview.png`, `docs/v1/*`) stay tracked.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1608,6 +1638,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   in `get_status`, the offline MQTT client stopped, `hai` wake phrases, late parked
   detections dropped, FEED chirp (§0.2 rule 40). On-device check pending.
 
+- **Local names + mixed shots (PR #52):** optional cosmetic `/sdcard/tama_sprites/names.txt`
+  (`egg<E>_<NN>=CustomName`, display only, bedtimes keep the built-in names), optional per-slot
+  `shot2.bin` for a DOUBLE's second projectile, `.gitignore` for local SD overrides + a
+  tracked-path test (§0.2 rule 41). On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -1634,6 +1669,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     that; Hari Raya / Deepavali need a table update) and use the local date only
   - furniture has one fixed spot (left of centre); the pet walks in front of it, and only one
     piece can be placed at a time
+  - `names.txt` / `shot2.bin` are read at boot only (no hot reload), names show only from
+    the end of the SD preload, the 2v2 ally / second foe never use `shot2.bin`, and whether
+    non-ASCII names render depends on the board font (ASCII is safe)
   - the "night" for Glitch-Phantom, steps and the sleep schedule need a valid clock (RTC or
     network time); without one the pet never goes to bed (babies still nap)
   - a catch-up uses the current time zone offset for the whole replayed span

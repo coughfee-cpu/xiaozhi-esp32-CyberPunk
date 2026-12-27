@@ -18,3 +18,17 @@ main/mmap_generate_emoji.h
 *.bin
 mmap_generate_*.h
 .clangd
+
+# Local microSD overrides and converter output (TAMA / RPG): personal names,
+# converted sprites and saves stay on the card, never in this public repo.
+out_sd/
+sdcard/
+sd_staging/
+tama_sprites/
+rpg_assets/
+names.txt
+evo_rules.txt
+battle_stats.txt
+adventure.txt
+colosseum.txt
+*.sav

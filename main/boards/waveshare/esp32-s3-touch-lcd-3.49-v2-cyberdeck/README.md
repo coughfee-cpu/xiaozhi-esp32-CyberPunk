@@ -328,6 +328,33 @@ ES7210 reference channel. The Cyberdeck differences are:
     12 columns work exactly as before. The win-ratio roll and the Mega
     Masters trophy for Super Ultimate still apply.
   - If the file is missing or no rule matches, the built-in branches decide.
+- **Custom display names (optional, PR #52):** put `/sdcard/tama_sprites/names.txt`
+  on the card to rename species on screen and in voice replies. One name per line,
+  `#` comments and blank lines ignored:
+
+  ```
+  # egg<E>_<NN>=CustomName   (E 1-7, NN 00-19, names up to 23 bytes)
+  egg1_01=CustomName
+  egg1_02=Another Name
+  ```
+
+  - It's read once at boot (up to 140 names, 8 KB). Bad lines are skipped and
+    the first one is logged (`names.txt: N bad line(s), first at line L`).
+  - Names are cosmetic: nothing is saved, the pet isn't reset, and removing
+    the file brings the built-in names back. Bedtimes and evolutions still
+    follow the built-in species, so a rename never changes how a pet behaves.
+  - ASCII names are safest; other characters depend on the screen font.
+- **Mixed DOUBLE projectiles (optional, PR #52):** a species folder can hold a
+  second shot, `/sdcard/tama_sprites/egg<E>_<NN>/shot2.bin` (16 x 16, same format
+  as `shot.bin`, e.g. `tools/convert_tama_fx.py sheet.png --single N --to
+  <card>/tama_sprites/egg1_01/shot2.bin`). A DOUBLE then fires `shot.bin` first
+  and `shot2.bin` second; SINGLE and CRITICAL keep `shot.bin`. Without it both
+  DOUBLE shots use `shot.bin`. It's a loose file (not part of `pack.bin`) and is
+  used for your pet and the main foe (not the 2v2 extras).
+- **Keep your card files out of git:** `.gitignore` covers `out_sd/`, `sdcard/`,
+  `sd_staging/`, `tama_sprites/`, `rpg_assets/`, `names.txt`, the SD `.txt` tables,
+  `*.bin` and `*.sav`, so local names and converted art can't be committed by
+  accident.
   - `to_local` must be a later stage than `from_local`. Lines that break the
     format are skipped, and the serial log shows how many and the first line
     number.

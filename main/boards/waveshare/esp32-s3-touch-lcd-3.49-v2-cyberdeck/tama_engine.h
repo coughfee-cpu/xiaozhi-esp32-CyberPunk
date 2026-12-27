@@ -10,6 +10,7 @@
 #include "tama_evo_rules.h"
 #include "tama_outing.h"
 #include "tama_earn.h"
+#include "tama_names.h"
 #include "tama_season.h"
 #include "tama_shop.h"
 #include "tama_tables.h"
@@ -435,6 +436,11 @@ public:
     // ---- queries
     Stage stage() const { return StageOf(s_.local); }
     const SpeciesInfo& species() const { return Species(s_.egg, s_.local); }
+    // Display names (PR #52): names.txt's custom name, else the built-in one.
+    // Only for messages / status; rules (Nocturnal) read SpeciesInfo::name.
+    void SetNames(const SpeciesNames* names) { names_ = names; }
+    const char* NameOf(int species_index) const;
+    const char* display_name() const { return NameOf(s_.egg * kLocalSpecies + s_.local); }
     bool alert() const;
     // Read-only care quality for the [ RPG ] buff (Phase 4A): a hatched,
     // healthy pet with >= 3 hunger and happiness hearts, under 2 poop piles and
@@ -494,6 +500,7 @@ private:
     int32_t today_ = 0;  // local yyyymmdd for the daily coin caps (SetToday), 0 unknown
     const EvoRules* rules_ = nullptr;
     const BattleTables* tables_ = nullptr;
+    const SpeciesNames* names_ = nullptr;  // optional, never freed once published
     Result event_ = {};
     bool has_event_ = false;
 };

@@ -77,6 +77,12 @@ struct PlayVolley {
     bool crit = false;            // flicker (CRITICAL)
 };
 
+// Projectile art (PR #52): a DOUBLE's 2nd shot (k == 1) uses the species
+// folder's optional shot2.bin (B); every other shot, and a missing B, use A.
+constexpr bool UsesShotB(const PlayVolley& v, int k, bool have_b) {
+    return have_b && k == 1 && v.zone == battle::Zone::kDouble;
+}
+
 constexpr int kMaxVolleys = 4;
 constexpr int kStaggerTicks = 5;  // DOUBLE: the second shot leaves this much later
 
