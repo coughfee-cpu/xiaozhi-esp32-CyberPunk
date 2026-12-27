@@ -27,8 +27,18 @@ public:
     // PR #54: the display allows the idle throttle (wake word listening, no
     // touch for 5 s); the page adds its own conditions (no combat, not
     // walking, no held direction, no effects, drawer closed).
-    void SetIdleRedrawAllowed(bool on) { idle_allowed_ = on; }
-    bool idle_redraw() const { return idle_redraw_; }
+    // PR #55: wake_ok = the wake word listens (running, not parked); since =
+    // ms since the last scene touch (scene_touch_ms()). The page adds combat,
+    // walking, held edge, effects and the drawer, and keeps the reason.
+    void SetIdleInputs(bool wake_ok, uint32_t since_scene_touch_ms) {
+        wake_ok_ = wake_ok;
+        since_touch_ms_ = since_scene_touch_ms;
+    }
+    bool idle_redraw() const { return idle_block_ == framepolicy::IdleBlock::kNone; }
+    framepolicy::IdleBlock idle_block() const { return idle_block_; }
+    // PR #55: last lane press or thumb button (lv_tick ms); MENU and drawer
+    // rows don't count (they never start 5 s of 25 fps composing).
+    uint32_t scene_touch_ms() const { return scene_touch_ms_; }
     enum class Sfx : uint8_t { kButton, kHit, kCrit, kHurt, kDodge, kCounter, kLoot, kLevel, kDefeat, kWorld, kChest,
                                kPromote };
     static constexpr uint32_t kTickMs = 40;  // 25 FPS lane
@@ -89,8 +99,10 @@ private:
     lv_obj_t* chest_count_ = nullptr;
 
     uint16_t* frame_ = nullptr;     // kLaneW x kLaneH (PSRAM)
-    bool idle_allowed_ = false;
-    bool idle_redraw_ = false;
+    bool wake_ok_ = false;
+    uint32_t since_touch_ms_ = 0;
+    uint32_t scene_touch_ms_ = 0;
+    framepolicy::IdleBlock idle_block_ = framepolicy::IdleBlock::kParked;
     framepolicy::ComposeThrottle compose_;  // PR #54: idle lane composed at ~2 fps
     audioguard::RedrawGate lane_gate_;  // PR #48: an unchanged lane frame isn't invalidated
     uint16_t* pool_ = nullptr;      // procedural art (PSRAM)

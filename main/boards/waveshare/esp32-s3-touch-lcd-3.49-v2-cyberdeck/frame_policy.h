@@ -154,7 +154,42 @@ struct ComposeThrottle {
         }
         return false;
     }
+    // PR #55: compose on the next tick (e.g. the RPG drawer just closed).
+    void Kick() { count = kRpgIdleComposeEvery - 1; }
 };
+
+// PR #55: why the idle throttle is off right now (printed in `UI frame`).
+// Order: a fight / combat, the wake word parked (or not running), a menu /
+// drawer covering the scene, a scene touch in the last kTouchHoldMs, then
+// something animating on its own.
+enum class IdleBlock : uint8_t { kNone, kFight, kParked, kMenu, kTouch, kAnim };
+constexpr IdleBlock IdleBlockOf(bool wake_word_running, bool mic_parked, uint32_t since_scene_touch_ms, bool fight,
+                                bool anim, bool menu = false) {
+    return fight                                 ? IdleBlock::kFight
+           : !wake_word_running || mic_parked    ? IdleBlock::kParked
+           : menu                                ? IdleBlock::kMenu
+           : since_scene_touch_ms < kTouchHoldMs ? IdleBlock::kTouch
+           : anim                                ? IdleBlock::kAnim
+                                                 : IdleBlock::kNone;
+}
+constexpr const char* IdleBlockText(IdleBlock b) {
+    switch (b) {
+        case IdleBlock::kNone: return "";
+        case IdleBlock::kFight: return "fight";
+        case IdleBlock::kParked: return "parked";
+        case IdleBlock::kMenu: return "menu";
+        case IdleBlock::kTouch: return "touch";
+        case IdleBlock::kAnim: return "anim";
+    }
+    return "";
+}
+// PR #55: calm = the wake word listens and the scene (habitat / lane) was
+// not touched for kTouchHoldMs. Menu rows, icons and the RPG drawer are not
+// scene touches: they refresh the page once instead of 5 s at full rate.
+// While calm, the TAMA wall patrol (a cosmetic idle loop) doesn't start.
+constexpr bool Calm(bool wake_word_running, bool mic_parked, uint32_t since_scene_touch_ms) {
+    return wake_word_running && !mic_parked && since_scene_touch_ms >= kTouchHoldMs;
+}
 
 // A time-based blink (on / off every half period), independent of the page
 // tick rate: the TAMA "!" keeps its 1 s rhythm at 8 or 2 fps.

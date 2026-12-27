@@ -351,6 +351,7 @@ void RpgPage::OnLaneEvent(lv_event_t* e) {
         return;
     }
     if (code != LV_EVENT_PRESSED) return;
+    self->scene_touch_ms_ = lv_tick_get();  // PR #55: a scene touch (full rate for 5 s)
     lv_indev_t* indev = lv_indev_active();
     if (indev == nullptr) return;
     lv_point_t p;
@@ -375,6 +376,7 @@ void RpgPage::OnButton(lv_event_t* e) {
     auto* self = static_cast<RpgPage*>(lv_event_get_user_data(e));
     const int i = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(lv_event_get_current_target_obj(e))));
     if (self->drawer_open_) return;
+    self->scene_touch_ms_ = lv_tick_get();  // PR #55: ATK / SK / DASH count as scene touches
     static constexpr Input kInputs[4] = {Input::kAttack, Input::kSkill1, Input::kSkill2, Input::kDash};
     RpgGame::GetInstance().Run([&](Engine& eng) { eng.Press(kInputs[i & 3]); });
 }
@@ -396,6 +398,7 @@ void RpgPage::SetDrawer(bool open, Tab tab) {
     } else {
         lv_obj_add_flag(drawer_, LV_OBJ_FLAG_HIDDEN);
         last_us_ = 0;  // no catch-up for the paused time
+        compose_.Kick();  // PR #55: the lane shows again on the next tick, even idle
     }
 }
 
@@ -993,11 +996,13 @@ void RpgPage::Tick() {
     }
     fx_.Tick(drawer_open_ ? 0 : ms);
     UpdateHud();
+    // PR #54: idle lane (nothing moving, wake word listening, no scene touch
+    // for 5 s) composed every 12th tick (~2 fps); the engine above still
+    // stepped. PR #55: the reason it is off is kept for `UI frame`.
+    idle_block_ = framepolicy::IdleBlockOf(wake_ok_, false, since_touch_ms_, combat_,
+                                           walking || held_dir_ != 0 || fx_.Busy(), drawer_open_);
     if (drawer_open_) return;  // the drawer covers the lane: no need to compose
-    // PR #54: idle lane (nothing moving, wake word listening, no touch for 5 s)
-    // composed every 12th tick (~2 fps); the engine above still stepped.
-    idle_redraw_ = idle_allowed_ && !combat_ && !walking && held_dir_ == 0 && !fx_.Busy();
-    if (!compose_.Due(idle_redraw_)) return;
+    if (!compose_.Due(idle_redraw())) return;
     RpgGame::GetInstance().Run([&](Engine& eng) { render::ComposeLane(frame_, eng, assets_, fx_, tick_); });
     // PR #48: FULL render redraws the whole screen per invalidation; skip a
     // lane frame identical to the last one.
