@@ -63,11 +63,24 @@ esp_err_t Tca9554Latch::Set(uint8_t pins, bool level) {
     if (dev_ == nullptr) {
         return ESP_ERR_INVALID_STATE;
     }
+    std::lock_guard<std::mutex> lock(mutex_);
     uint8_t out = level ? static_cast<uint8_t>(regs_.output | pins)
                         : static_cast<uint8_t>(regs_.output & ~pins);
     esp_err_t err = Write(kRegOutput, out);
     if (err == ESP_OK) {
         regs_.output = out;
+    }
+    return err;
+}
+
+esp_err_t Tca9554Latch::ReadBack(uint8_t* output, uint8_t* input) {
+    if (dev_ == nullptr || output == nullptr || input == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    esp_err_t err = Read(kRegOutput, output);
+    if (err == ESP_OK) {
+        err = Read(kRegInput, input);
     }
     return err;
 }

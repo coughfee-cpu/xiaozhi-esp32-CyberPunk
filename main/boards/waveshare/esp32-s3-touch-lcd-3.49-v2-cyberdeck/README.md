@@ -204,6 +204,29 @@ ES7210 reference channel. The Cyberdeck differences are:
   is followed by a `UI frame` line (render / flush / wait times, touch interval, slowest
   timer, CPU per core, top 3 tasks), and a stalled tick (>= 150 ms) logs a `UI spike` line.
 
+- **Locked speaker amp + battery report (PR #50):** the speaker amplifier (TCA9554 EXIO7) is
+  switched off while the screen is locked and nothing plays, and back on before the next sound
+  (awake it stays on, so sounds are instant). The serial log now shows how much of a lock the
+  chip spent in light sleep and whether the step counter's FIFO drains stayed on time (lock
+  dumps at 3 s, 10 s, 60 s and 10 min). After a lock of 10 minutes or more the deck shows a
+  short note on wake, e.g. `Locked 2h45m: -9% (-120 mV), ~33 mA, sleep 97.4%, +412 steps`; the
+  same numbers are in `self.cyberdeck.get_status` (`power.last_lock`), so a night on battery
+  reports itself without a USB log.
+
+  **Post-flash board test (PR #50):**
+  1. *Amp switch:* ask Anya to run the speaker amp test (`self.cyberdeck.speaker_amp_test`). Her
+     reply should be **silent** (the amp pin is held low for 6 s), and sounds come back after
+     that. If you hear the reply, report it: the pin does not switch the amp.
+  2. *Lock walk (10-15 min):* note the step count, lock with PWR, walk a counted number of
+     steps (e.g. 500), wake with PWR. The count should rise by about what you walked; the wake
+     note and the log's `Lock summary: steps +N, fifo drains ... full 0, late 0` should agree.
+  3. *Audio right after unlock:* wake with PWR and immediately (a) say "Hi 小雯" / "Anya",
+     (b) tap TALK, (c) tap a TAMA button. The first word of Anya's reply and the first TAMA
+     sound must be complete, with no pop or click. The log shows `Speaker amp: EXIO7 high
+     (speaker open)` before the sound.
+  4. *Overnight:* lock on battery as before; on wake read the note (or `power.last_lock`) and
+     compare the mA with the previous ~33 mA, and check `sleep` is high (90 %+).
+
 ### Boot and voice sessions
 
 - The screen always starts unlocked. The backlight comes on at your saved brightness

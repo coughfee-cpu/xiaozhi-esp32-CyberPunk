@@ -14,6 +14,7 @@
 #include <esp_timer.h>
 
 #include <atomic>
+#include <functional>
 
 #include "audio_guard.h"
 #include "frame_policy.h"
@@ -225,6 +226,28 @@ public:
     // the input. Off while locked, so the codecs still close (rule 20, PR #47).
     void SetKeepOutputWithInput(bool keep) { keep_output_.store(keep); }
 
+    // PR #50: the speaker amp control (TCA9554 EXIO7, audio_guard.h AmpGate).
+    // `pin(high)` writes the expander (read-modify-write, EXIO6 untouched). Set
+    // once by the board before any output opens.
+    void SetAmpControl(std::function<void(bool high, const char* why)> pin) {
+        std::lock_guard<std::mutex> lock(power_mutex_);
+        amp_pin_ = std::move(pin);
+    }
+    bool amp_high() {
+        std::lock_guard<std::mutex> lock(power_mutex_);
+        return amp_.pin_high();
+    }
+    // MCP self.cyberdeck.speaker_amp_test: hold EXIO7 low (true) / release it
+    // back to what the output wants (false). Low must silence the speaker.
+    void AmpTest(bool low) {
+        std::lock_guard<std::mutex> lock(power_mutex_);
+        const bool was = amp_.pin_high();
+        amp_.test_low = low;
+        if (amp_.pin_high() != was && amp_pin_) {
+            amp_pin_(amp_.pin_high(), low ? "amp test: forced low" : "amp test over");
+        }
+    }
+
     // audio_input (prio 8, core 0) reads through here. BoxAudioCodec::Read
     // returns 0 for a failed / closed read; either way the task sleeps instead
     // of spinning, and reads that run ahead of the wall clock (a broken RX
@@ -318,6 +341,13 @@ private:
                         i2s_forced_off_ = false;
                         high_pass_ = HighPass150(output_sample_rate());
                         limiter_ = PeakLimiter(output_sample_rate());
+                        // PR #50: DAC biased first, then the amp, then a short
+                        // settle; the 60 ms of silence below plays before any
+                        // audio, so the first word is never clipped.
+                        if (amp_.OnOutputOpened() && amp_pin_) {
+                            amp_pin_(true, "speaker open");
+                            vTaskDelay(audioguard::SleepTicks(audioguard::kAmpSettleMs, configTICK_RATE_HZ));
+                        }
                         std::vector<int16_t> silence(AUDIO_CODEC_DMA_DESC_NUM * AUDIO_CODEC_DMA_FRAME_NUM, 0);
                         BoxAudioCodec::OutputData(silence);
                     }
@@ -332,6 +362,11 @@ private:
                     BoxAudioCodec::EnableInput(false);
                     break;
                 case Step::kCloseOutput:
+                    // PR #50: amp off before the DAC powers down (no pop). Only a
+                    // real close gets here (locked; awake closes are deferred).
+                    if (amp_.OnOutputClosing(keep_output_.load()) && amp_pin_) {
+                        amp_pin_(false, "locked, speaker closed");
+                    }
                     BoxAudioCodec::EnableOutput(false);
                     break;
                 case Step::kDeferClose:
@@ -426,6 +461,8 @@ private:
     std::atomic<bool> keep_output_{false};
     std::atomic<uint32_t> reenabled_{0};
     std::atomic<uint32_t> deferred_{0};
+    audioguard::AmpGate amp_;  // power_mutex_
+    std::function<void(bool high, const char* why)> amp_pin_;  // power_mutex_
     audioguard::InputPacer pacer_;  // audio_input task only
     int64_t last_pace_log_us_ = 0;
 };

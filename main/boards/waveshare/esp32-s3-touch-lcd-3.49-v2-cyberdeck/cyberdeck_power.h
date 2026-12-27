@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include <cJSON.h>
@@ -69,6 +70,10 @@ public:
         // PR #48: keep the codec output open while the input runs (screen
         // awake), CyberdeckAudioCodec::SetKeepOutputWithInput. Non-blocking.
         std::function<void(bool keep)> keep_output;
+        // PR #50: speaker amp state ("on (EXIO7 high)" / "off (EXIO7 low)").
+        std::function<const char*()> amp;
+        // PR #50: this lock's step FIFO drain counters (AnyaBehaviorManager).
+        std::function<void(lockpwr::FifoStats& stats, int64_t& steps, bool& fifo)> lock_steps;
     };
     void SetProbes(Probes probes);
     // Deep standby (lock_power.h DeepStandby): the touch poll should stop.
@@ -133,6 +138,14 @@ private:
     void LogSnapshot(const char* tag);
     void LogTaskAudit(const char* tag);
     void ScheduleDump(int64_t locked_for_us, const char* tag);
+    // PR #50: light sleep counter (esp_pm exit callback) and the wake summary.
+    static lockpwr::SleepMark SleepNow();
+    void FormatLockLines(char* sleep_line, size_t sleep_len, char* fifo_line, size_t fifo_len,
+                         int64_t locked_ms, lockpwr::SleepMark now_mark, int64_t* steps_out);
+    __attribute__((noinline)) void BuildWakeSummary(std::string& text, const lockpwr::BatteryMark& mark,
+                                                    const lockpwr::DrainEstimate& est, int64_t secs, int64_t now);
+    bool sleep_counter_ = false;      // the exit callback is registered
+    lockpwr::SleepMark sleep_at_lock_;
     static void CaptureTasks(std::vector<lockpwr::TaskRow>& rows, uint32_t& clock_us);
     void BatteryNow(lockpwr::BatteryMark& mark);
     Probes probes_;

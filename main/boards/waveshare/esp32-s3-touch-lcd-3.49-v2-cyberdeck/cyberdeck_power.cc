@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 
+#include <esp_attr.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_netif.h>
@@ -16,6 +17,7 @@
 #include "application.h"
 #include "board.h"
 #include "config.h"
+#include "display.h"
 #include "cyberdeck_settings.h"
 #include "frame_policy.h"
 #include "lock_power.h"
@@ -29,9 +31,31 @@ constexpr int64_t kAwakeReleaseDelayUs = 1000 * 1000;  // after the backlight fa
 constexpr int64_t kParkRetryUs = 2000 * 1000;           // re-park if something restarted it
 constexpr int64_t kPowerDownRetryUs = 2000 * 1000;      // codec close retry while locked
 // esp_pm_dump_locks() after locking: once the awake lock is gone, after the
-// codecs closed, and once more when everything should be quiet.
-constexpr int64_t kDumpAtUs[] = {3LL * 1000 * 1000, 20LL * 1000 * 1000, 60LL * 1000 * 1000};
+// codecs closed, once when everything should be quiet, and (PR #50) once in
+// steady state after deep standby (10 min) with the light-sleep share.
+constexpr int64_t kDumpAtUs[] = {3LL * 1000 * 1000, 10LL * 1000 * 1000, 60LL * 1000 * 1000,
+                                 600LL * 1000 * 1000};
 constexpr int kDumpCount = sizeof(kDumpAtUs) / sizeof(kDumpAtUs[0]);
+
+// PR #50: light sleep counter. The exit callback runs in the IDLE task right
+// after each automatic light sleep, scheduler stopped: it only adds to words in
+// DRAM (no allocation, no lock, no logging), and is itself in IRAM.
+DRAM_ATTR lockpwr::SleepAccum g_sleep;
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+esp_err_t IRAM_ATTR OnLightSleepExit(int64_t slept_us, void* /*arg*/) {
+    g_sleep.Add(slept_us);
+    return ESP_OK;
+}
+#endif
+
+// PR #50: the last lock's summary in RTC no-init RAM (kept across esp_restart,
+// lost on a power cut), sealed with a check word.
+static_assert(sizeof(lockpwr::LockSummary) % 4 == 0, "LockSummary must be whole words");
+RTC_NOINIT_ATTR uint32_t g_last_lock_words[sizeof(lockpwr::LockSummary) / 4];
+bool LoadLastLock(lockpwr::LockSummary& out) {
+    memcpy(&out, g_last_lock_words, sizeof(out));
+    return lockpwr::LockSummaryValid(out);
+}
 }  // namespace
 
 void CyberdeckPower::Initialize() {
@@ -75,6 +99,16 @@ void CyberdeckPower::Initialize() {
         ESP_LOGI(TAG, "Power management active: %d..%d MHz, light sleep %s", now_cfg.min_freq_mhz,
                  now_cfg.max_freq_mhz, now_cfg.light_sleep_enable ? "on" : "off");
     }
+#if CONFIG_PM_LIGHT_SLEEP_CALLBACKS
+    // PR #50: count every automatic light sleep (exit callback only).
+    esp_pm_sleep_cbs_register_config_t cbs = {};
+    cbs.exit_cb = OnLightSleepExit;
+    const esp_err_t cb_err = esp_pm_light_sleep_register_cbs(&cbs);
+    sleep_counter_ = cb_err == ESP_OK;
+    ESP_LOGI(TAG, "Light sleep counter: %s", sleep_counter_ ? "on" : esp_err_to_name(cb_err));
+#else
+    ESP_LOGW(TAG, "Light sleep counter: off (CONFIG_PM_LIGHT_SLEEP_CALLBACKS not set)");
+#endif
 #else
     ESP_LOGW(TAG, "CONFIG_PM_ENABLE is off: the screen lock cannot light-sleep");
 #endif
@@ -119,6 +153,7 @@ void CyberdeckPower::SetScreenAwake(bool awake, const char* source) {
             had_lock = have_lock_mark_;
         } else {
             lock_us_ = now;
+            sleep_at_lock_ = SleepNow();
             lock_source_ = source != nullptr ? source : "?";
             deep_standby_since_us_ = 0;
             i2s_verified_ = false;
@@ -196,6 +231,7 @@ void CyberdeckPower::SetScreenAwake(bool awake, const char* source) {
             text += line;
             text += "\n";
             text += ma;
+            BuildWakeSummary(text, mark, est, secs, now);
             have_lock_mark_ = false;  // a missed lock edge can never reuse this start
         } else {
             text += "\n(no lock mark: battery delta skipped)";
@@ -307,7 +343,7 @@ void CyberdeckPower::LogSnapshot(const char* tag) {
     }
     ESP_LOGI(TAG,
              "Power %s: battery %d mV (raw %d) %d %%, wifi %s, ble %s, i2s in %s out %s channels %s, imu %s, "
-             "bl duty %u enable %s, lcd %s, touch %s, deck_awake %s, deck_audio %s",
+             "bl duty %u enable %s, lcd %s, touch %s, deck_awake %s, deck_audio %s, amp %s",
              tag, mark.mv, mark.raw_mv, mark.pct, probes_.wifi ? probes_.wifi() : "?",
 #if defined(CONFIG_BT_ENABLED) && CONFIG_BT_ENABLED
              CyberdeckSettings::GetInstance().Get().bt_enabled ? "on" : "off",
@@ -319,7 +355,7 @@ void CyberdeckPower::LogSnapshot(const char* tag) {
              probes_.imu ? probes_.imu() : "?", static_cast<unsigned>(probes_.backlight_duty ? probes_.backlight_duty() : 0), bl_off ? "low" : "high",
              LCD_SLEEP_ON_LOCK && !screen_awake_ ? "sleep (SLPIN)" : "on (no frames while locked)",
              touch_stop ? "stopped (PWR wakes)" : screen_awake_ ? "100 Hz" : "12.5 Hz",
-             awake_held ? "HELD" : "free", audio_held ? "HELD" : "free");
+             awake_held ? "HELD" : "free", audio_held ? "HELD" : "free", probes_.amp ? probes_.amp() : "?");
 }
 
 cJSON* CyberdeckPower::StatusJson() {
@@ -359,6 +395,24 @@ cJSON* CyberdeckPower::StatusJson() {
         cJSON_AddNumberToObject(o, "lock_battery_raw_mv", lock_mark_.raw_mv);
         cJSON_AddNumberToObject(o, "lock_battery_percent", lock_mark_.pct);
         cJSON_AddStringToObject(o, "lock_source", lock_source_);
+    }
+    cJSON_AddStringToObject(o, "speaker_amp", probes_.amp ? probes_.amp() : "unknown");
+    cJSON_AddBoolToObject(o, "light_sleep_counter", sleep_counter_);
+    if (sleep_counter_ && !screen_awake_) {
+        const lockpwr::SleepMark m = SleepNow();
+        cJSON_AddNumberToObject(o, "light_sleep_permille_this_lock",
+                                lockpwr::SleepPermille(m.ms - sleep_at_lock_.ms, (esp_timer_get_time() - lock_us_) / 1000));
+    }
+    lockpwr::LockSummary last;
+    if (LoadLastLock(last)) {
+        cJSON* l = cJSON_CreateObject();
+        cJSON_AddNumberToObject(l, "seconds", last.locked_s);
+        cJSON_AddNumberToObject(l, "raw_mv_delta", last.dmv);
+        cJSON_AddNumberToObject(l, "curve_percent_delta", last.dpct);
+        cJSON_AddNumberToObject(l, "estimated_ma", last.ma);
+        cJSON_AddNumberToObject(l, "light_sleep_permille", last.sleep_permille);
+        cJSON_AddNumberToObject(l, "steps", last.steps);
+        cJSON_AddItemToObject(o, "last_lock", l);
     }
     if (have_wake_mark_) {
         cJSON_AddNumberToObject(o, "last_wake_battery_mv", wake_mark_.mv);
@@ -652,8 +706,87 @@ void CyberdeckPower::LogLockState(int64_t locked_for_us) {
              codec != nullptr && codec->output_enabled() ? "OPEN" : "closed",
              awake_held ? "HELD" : "free", audio_held ? "HELD" : "free",
              MusicPlayer::GetInstance().state() == MusicPlayer::State::kPlaying ? "playing" : "off");
+    {
+        char sleep_line[128];
+        char fifo_line[200];
+        FormatLockLines(sleep_line, sizeof(sleep_line), fifo_line, sizeof(fifo_line), locked_for_us / 1000, SleepNow(),
+                        nullptr);
+        ESP_LOGI(TAG, "Locked %lld s: %s, speaker amp %s", static_cast<long long>(locked_for_us / 1000000),
+                 sleep_line, probes_.amp ? probes_.amp() : "?");
+        ESP_LOGI(TAG, "Locked %lld s: %s", static_cast<long long>(locked_for_us / 1000000), fifo_line);
+    }
 #if CONFIG_PM_ENABLE
     // Every PM lock in the system (Wi-Fi, I2S, SPI, ...), with its holder count.
     esp_pm_dump_locks(stdout);
 #endif
+}
+
+lockpwr::SleepMark CyberdeckPower::SleepNow() {
+    lockpwr::SleepMark m;
+    m.entries = g_sleep.entries;
+    m.ms = g_sleep.ms;
+    return m;
+}
+
+void CyberdeckPower::FormatLockLines(char* sleep_line, size_t sleep_len, char* fifo_line, size_t fifo_len,
+                                     int64_t locked_ms, lockpwr::SleepMark now_mark, int64_t* steps_out) {
+    if (sleep_counter_) {
+        lockpwr::FormatSleep(sleep_line, sleep_len, sleep_at_lock_, now_mark, locked_ms);
+    } else {
+        snprintf(sleep_line, sleep_len, "light sleep counter off");
+    }
+    lockpwr::FifoStats f;
+    int64_t steps = 0;
+    bool fifo = false;
+    if (probes_.lock_steps) {
+        probes_.lock_steps(f, steps, fifo);
+    }
+    if (fifo) {
+        lockpwr::FormatFifo(fifo_line, fifo_len, f, locked_ms, LOCK_FIFO_DRAIN_MS, lockpwr::kLockFifoSamples, steps);
+    } else {
+        snprintf(fifo_line, fifo_len, "steps +%lld (20 Hz software steps, no FIFO)", static_cast<long long>(steps));
+    }
+    if (steps_out != nullptr) {
+        *steps_out = steps;
+    }
+}
+
+// PR #50: the wake's sleep / step lines, the RTC summary and (locks of 10 min or
+// more) a short notice on the screen. Off the caller's frame (noinline).
+void CyberdeckPower::BuildWakeSummary(std::string& text, const lockpwr::BatteryMark& mark,
+                                      const lockpwr::DrainEstimate& est, int64_t secs, int64_t now) {
+    const int64_t locked_ms = (now - lock_us_) / 1000;
+    const lockpwr::SleepMark sleep_now = SleepNow();
+    char sleep_line[128];
+    char fifo_line[200];
+    int64_t steps = 0;
+    FormatLockLines(sleep_line, sizeof(sleep_line), fifo_line, sizeof(fifo_line), locked_ms, sleep_now, &steps);
+    text += "\nLock summary: ";
+    text += sleep_line;
+    text += "\nLock summary: ";
+    text += fifo_line;
+
+    lockpwr::LockSummary sum;
+    sum.locked_s = static_cast<uint32_t>(secs > 0 ? secs : 0);
+    sum.dmv = mark.raw_mv - lock_mark_.raw_mv;
+    sum.dpct = static_cast<int16_t>(mark.curve_pct - lock_mark_.curve_pct);
+    sum.ma = static_cast<int16_t>(est.why == lockpwr::Drain::kOk ? est.ma : -1);
+    sum.sleep_permille = static_cast<int16_t>(
+        sleep_counter_ ? lockpwr::SleepPermille(sleep_now.ms - sleep_at_lock_.ms, locked_ms) : -1);
+    sum.steps = static_cast<uint32_t>(steps > 0 ? steps : 0);
+    lockpwr::SealLockSummary(sum);
+    memcpy(g_last_lock_words, &sum, sizeof(sum));
+    if (secs >= lockpwr::kLockNoticeMinSecs) {
+        char notice[112];
+        lockpwr::FormatLockNotice(notice, sizeof(notice), sum);
+        text += "\n";
+        text += notice;
+        std::string shown(notice);
+        Application::GetInstance().Schedule([shown]() {
+            auto* display = Board::GetInstance().GetDisplay();
+            if (display != nullptr) {
+                display->ShowNotification(shown, 5000);
+            }
+        });
+    }
 }

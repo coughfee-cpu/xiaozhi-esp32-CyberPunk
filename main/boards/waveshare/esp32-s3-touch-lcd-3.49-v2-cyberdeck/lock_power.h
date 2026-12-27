@@ -395,6 +395,7 @@ inline int FormatBatteryWake(char* out, size_t size, const BatteryMark& lock, co
 // drains, 2 Hz loop). The locked StepDetector uses a time-equivalent low-pass
 // (alpha 0.65 per 32 ms sample vs 0.5 per 16 ms) so it counts what 62.5 Hz did.
 constexpr int kLockImuSampleMs = 32;
+constexpr int kLockFifoSamples = 128;  // QMI8658 FIFO depth (Qmi8658::kFifoSamples)
 constexpr int kLockFifoDrainMs = 3000;
 constexpr int kLockLoopMs = 1000;
 constexpr float kLockStepAlpha = 0.65f;
@@ -402,6 +403,151 @@ constexpr float kLockStepAlpha = 0.65f;
 // must fit in the FIFO, or samples (and steps) are lost.
 constexpr bool FifoDrainSafe(int sample_ms, int fifo_samples, int drain_ms, int loop_ms) {
     return sample_ms > 0 && (drain_ms + loop_ms) < sample_ms * fifo_samples;
+}
+
+// ------------------------------------------------------------ PR #50 sleep
+// Light sleep counter, fed by an esp_pm light-sleep EXIT callback
+// (CONFIG_PM_LIGHT_SLEEP_CALLBACKS). The callback runs in the IDLE task with
+// the scheduler stopped: it only adds to these words (no allocation, no lock,
+// no logging). Readers take deltas; uint32 ms wrap after 49 days, and unsigned
+// subtraction stays right across one wrap.
+struct SleepAccum {
+    volatile uint32_t entries = 0;
+    volatile uint32_t ms = 0;
+    volatile uint32_t rem_us = 0;
+    __attribute__((always_inline)) inline void Add(int64_t slept_us) {
+        if (slept_us <= 0) return;
+        // 32-bit math only (hardware divide; no libgcc call from an IRAM
+        // callback). One light sleep never lasts 71 minutes; clamp anyway.
+        const uint32_t t = slept_us > 0xFFFFFFFFLL ? 0xFFFFFFFFu : static_cast<uint32_t>(slept_us);
+        uint32_t us = rem_us + t % 1000u;
+        uint32_t add_ms = t / 1000u;
+        if (us >= 1000) {
+            us -= 1000;
+            add_ms++;
+        }
+        rem_us = us;
+        ms = ms + add_ms;
+        entries = entries + 1;
+    }
+};
+struct SleepMark {
+    uint32_t entries = 0;
+    uint32_t ms = 0;
+};
+// Share of wall time spent in light sleep, 0..1000 (per mille).
+inline int SleepPermille(uint32_t sleep_ms, int64_t wall_ms) {
+    if (wall_ms <= 0) return 0;
+    int64_t p = static_cast<int64_t>(sleep_ms) * 1000 / wall_ms;
+    return p > 1000 ? 1000 : static_cast<int>(p);
+}
+// "light sleep 97.4 % (12034 entries, 2h44m59s of 2h45m10s)"
+inline int FormatDuration(char* out, size_t len, int64_t secs) {
+    if (secs < 0) secs = 0;
+    const long long h = secs / 3600, m = (secs / 60) % 60, s = secs % 60;
+    if (h > 0) return snprintf(out, len, "%lldh%02lldm%02llds", h, m, s);
+    if (m > 0) return snprintf(out, len, "%lldm%02llds", m, s);
+    return snprintf(out, len, "%llds", s);
+}
+inline void FormatSleep(char* out, size_t len, const SleepMark& from, const SleepMark& to, int64_t wall_ms) {
+    const uint32_t ms = to.ms - from.ms;
+    const uint32_t n = to.entries - from.entries;
+    const int pm = SleepPermille(ms, wall_ms);
+    char slept[24], wall[24];
+    FormatDuration(slept, sizeof(slept), ms / 1000);
+    FormatDuration(wall, sizeof(wall), wall_ms / 1000);
+    snprintf(out, len, "light sleep %d.%d %% (%u entries, %s of %s)", pm / 10, pm % 10, static_cast<unsigned>(n),
+             slept, wall);
+}
+
+// ------------------------------------------------------- PR #50 FIFO stats
+// Locked step drains: every LOCK_FIFO_DRAIN_MS the behavior loop reads the
+// QMI8658 FIFO. During light sleep a late wake-up would let the 128-sample FIFO
+// (4.1 s at 31.25 Hz) overflow and lose steps; these counters show it.
+struct FifoStats {
+    uint32_t drains = 0;
+    uint32_t samples = 0;
+    uint32_t max_batch = 0;
+    uint32_t full = 0;        // a drain found the FIFO full (samples may be lost)
+    uint32_t late = 0;        // the gap since the last drain exceeded the FIFO depth
+    uint32_t max_gap_ms = 0;
+    void OnDrain(int n, uint32_t gap_ms, int capacity, int sample_ms) {
+        drains++;
+        if (n > 0) samples += static_cast<uint32_t>(n);
+        if (n > 0 && static_cast<uint32_t>(n) > max_batch) max_batch = static_cast<uint32_t>(n);
+        if (n >= capacity) full++;
+        if (gap_ms > max_gap_ms) max_gap_ms = gap_ms;
+        if (sample_ms > 0 && gap_ms >= static_cast<uint32_t>(capacity * sample_ms)) late++;
+    }
+    // Drains expected for `locked_ms` at `drain_ms` (the loop is 1 Hz, so a
+    // drain lands within one loop period of being due).
+    static uint32_t Expected(int64_t locked_ms, int drain_ms) {
+        return drain_ms > 0 && locked_ms > 0 ? static_cast<uint32_t>(locked_ms / drain_ms) : 0;
+    }
+};
+inline void FormatFifo(char* out, size_t len, const FifoStats& f, int64_t locked_ms, int drain_ms, int capacity,
+                       int64_t steps) {
+    snprintf(out, len,
+             "steps +%lld, fifo drains %u (expected ~%u), samples %u, max batch %u/%d, max gap %u ms, full %u, "
+             "late %u",
+             static_cast<long long>(steps), static_cast<unsigned>(f.drains),
+             static_cast<unsigned>(FifoStats::Expected(locked_ms, drain_ms)), static_cast<unsigned>(f.samples),
+             static_cast<unsigned>(f.max_batch), capacity, static_cast<unsigned>(f.max_gap_ms),
+             static_cast<unsigned>(f.full), static_cast<unsigned>(f.late));
+}
+
+// ------------------------------------------------------ PR #50 lock summary
+// The last lock, kept in RTC no-init RAM (survives esp_restart, not a power
+// cut) so an overnight run on battery reports itself on wake and in
+// self.cyberdeck.get_status.power.last_lock, with no USB log.
+constexpr uint32_t kLockSummaryMagic = 0x4C4B3530;  // "LK50"
+constexpr int64_t kLockNoticeMinSecs = 10 * 60;     // shorter locks: no wake notice
+struct LockSummary {
+    uint32_t magic = 0;
+    uint32_t locked_s = 0;
+    int32_t dmv = 0;               // raw mV change (wake - lock)
+    int16_t dpct = 0;              // curve % change
+    int16_t ma = -1;               // EstimateDrain ok, else -1
+    int16_t sleep_permille = -1;   // -1 = no light-sleep counter
+    uint16_t reserved = 0;
+    uint32_t steps = 0;            // steps counted while locked
+    uint32_t check = 0;
+};
+inline uint32_t LockSummaryCheck(const LockSummary& s) {
+    uint32_t h = 2166136261u;
+    auto mix = [&h](uint32_t v) {
+        for (int i = 0; i < 4; i++) {
+            h ^= (v >> (8 * i)) & 0xFF;
+            h *= 16777619u;
+        }
+    };
+    mix(s.magic);
+    mix(s.locked_s);
+    mix(static_cast<uint32_t>(s.dmv));
+    mix(static_cast<uint16_t>(s.dpct) | (static_cast<uint32_t>(static_cast<uint16_t>(s.ma)) << 16));
+    mix(static_cast<uint16_t>(s.sleep_permille) | (static_cast<uint32_t>(s.reserved) << 16));
+    mix(s.steps);
+    return h;
+}
+inline void SealLockSummary(LockSummary& s) {
+    s.magic = kLockSummaryMagic;
+    s.check = LockSummaryCheck(s);
+}
+inline bool LockSummaryValid(const LockSummary& s) {
+    return s.magic == kLockSummaryMagic && s.check == LockSummaryCheck(s);
+}
+// Wake notice: "Locked 2h45m: -9% (-120 mV), ~33 mA, sleep 97.4%, +412 steps".
+inline void FormatLockNotice(char* out, size_t len, const LockSummary& s) {
+    const long long h = s.locked_s / 3600, m = (s.locked_s / 60) % 60;
+    char dur[16];
+    if (h > 0) snprintf(dur, sizeof(dur), "%lldh%02lldm", h, m);
+    else snprintf(dur, sizeof(dur), "%lldm", m);
+    char ma[16] = "";
+    if (s.ma >= 0) snprintf(ma, sizeof(ma), ", ~%d mA", s.ma);
+    char sl[24] = "";
+    if (s.sleep_permille >= 0) snprintf(sl, sizeof(sl), ", sleep %d.%d%%", s.sleep_permille / 10, s.sleep_permille % 10);
+    snprintf(out, len, "Locked %s: %+d%% (%+d mV)%s%s, +%u steps", dur, s.dpct, static_cast<int>(s.dmv), ma, sl,
+             static_cast<unsigned>(s.steps));
 }
 
 }  // namespace lockpwr

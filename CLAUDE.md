@@ -433,7 +433,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       once the wake word is parked and nothing plays: closing both codec devices powers
       them down and disables both I2S channels.
     - **PM diagnostics:** `CyberdeckPower` logs a state line plus `esp_pm_dump_locks()` 3 s,
-      20 s and 60 s after each lock. Expected locked + idle: `deck_awake` / `deck_audio`
+      20 s and 60 s after each lock (3 / 10 / 60 / 600 s since PR #50, rule 39). Expected locked + idle: `deck_awake` / `deck_audio`
       free, mic and speaker closed, no I2S lock.
     - **Touch while locked:** 80 ms (`LOCK_TOUCH_READ_MS`, 12.5 Hz) so the idle gaps are
       longer than tickless idle's 30 ms entry threshold. A touch shorter than 80 ms may be
@@ -1304,6 +1304,48 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       prints `UI spike: tick gap N ms (<tab>, wake word ...)` with the same fields since the
       previous tick (at most one per 2 s).
 
+39. **Locked speaker amp + light-sleep proof (PR #50)**, from the PR #49 overnight lock on battery
+    (Wi-Fi off, LOCK VOICE WAKE off: 83 % -> 74 % in 2 h 45 m, ~30-37 mA, the same as before
+    PR #49). The audit found the codecs + I2S already closed at lock (rules 20 / 36), PM + tickless
+    idle active (the CI `FREERTOS_USE_TICKLESS_IDLE ... not visible` note is the bootloader
+    sub-build, which has no esp_pm), the panel controller on by design (rule 17), and **TCA9554
+    EXIO7 high forever**: Waveshare's V2 demo names it `EXAMPLE_EXIO_PIN_NS_MODE`, the speaker
+    amplifier's control pin (`AUDIO_CODEC_PA_PIN` is NC). Saves unchanged (tama.sav v8, rpg.sav v2).
+    Pure parts in `audio_guard.h` / `lock_power.h`, host-tested by `test_cyberdeck_lock_amp.py`.
+    - **Amp gate** (`audioguard::AmpGate`, `CyberdeckAudioCodec::RunPlanLocked`): `kOpenOutput` =
+      DAC open -> EXIO7 high (only if it was low) -> `kAmpSettleMs` 20 -> the 60 ms DMA silence ->
+      audio; `kCloseOutput` = EXIO7 low -> DAC close. A real close only happens with
+      `keep_output` off (locked, `PlanCloseOutput`); awake closes stay deferred and the amp stays
+      on (instant TAMA / UI sounds). Locked MP3 / a lock-voice reply open the output, so the amp
+      comes back before their audio. Boot: high (Tca9554Latch, `EXIO_AUX`). The pin goes through
+      `SetExio(EXIO_AUX)` -> `Tca9554Latch::Set` (read-modify-write, now under a mutex; EXIO6
+      never touched) and is logged with a readback: `Speaker amp: EXIO7 low (locked, speaker
+      closed), readback out 0x.. pin low`. Status `power.speaker_amp`, dumps `amp ...`.
+    - **On-device polarity check:** MCP `self.cyberdeck.speaker_amp_test` (noinline
+      `RegisterAmpTestTool`) holds EXIO7 low for 6 s with the output open, then restores it
+      (esp_timer -> main task; `AmpGate::test_low`). Its own spoken reply is the test: silent =
+      low shuts the amp down; audible = report it (then the gate must be reverted).
+    - **Light-sleep counter:** `CONFIG_PM_LIGHT_SLEEP_CALLBACKS=y` (board `config.json`),
+      `esp_pm_light_sleep_register_cbs` with an **exit callback only**
+      (`OnLightSleepExit`, IRAM, body `g_sleep.Add(slept_us); return ESP_OK;`): `SleepAccum` in
+      DRAM, 32-bit math (no libgcc call), no allocation / lock / logging. `SleepMark` at lock;
+      the dumps and the wake print `light sleep N.N % (k entries, slept of wall)`; boot logs
+      `Light sleep counter: on`.
+    - **Dumps:** 3 / **10** / 60 / **600** s after lock (was 3 / 20 / 60), each with the sleep
+      share, the amp state and the step FIFO line: `steps +N, fifo drains D (expected ~E),
+      samples S, max batch B/128, max gap G ms, full F, late L` (`FifoStats` from
+      `AnyaBehaviorManager::DrainStepFifo`, under `lock_stats_mutex_`; `full` / `late` must stay 0:
+      a drain that found the FIFO full or came after its 4.1 s depth). The loop stays 1 Hz /
+      3 s drains, accel only (rule 36).
+    - **Last lock summary** (`lockpwr::LockSummary`, sealed with a check word) in
+      `RTC_NOINIT_ATTR` words: kept across `esp_restart`, invalid after a power cut. Written on
+      every wake (`BuildWakeSummary`, noinline), shown as `get_status.power.last_lock` (seconds,
+      raw mV delta, curve % delta, estimated mA or -1, light-sleep per mille or -1, steps), and
+      for locks >= 10 min (`kLockNoticeMinSecs`) as a 5 s notification on wake: `Locked 2h45m:
+      -9% (-120 mV), ~33 mA, sleep 97.4%, +412 steps`. No SET row, no SD file.
+    - Unchanged: `LCD_SLEEP_ON_LOCK` 0 (the panel sleep A/B test is separate), PR #49 cores /
+      priorities / wake word parking / MQTT gate / diagnostics, PR #47 I2S release.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1504,6 +1546,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   / `UI spike` lines with render / flush / wait / touch / timer / per-task CPU (§0.2 rule 38).
   On-device check pending.
 
+- **Locked speaker amp + light-sleep proof (PR #50), from the PR #49 overnight lock (~33 mA):**
+  TCA9554 EXIO7 (the speaker amp) low only while locked with the speaker closed, raised before
+  any audio after a DAC open, `self.cyberdeck.speaker_amp_test` polarity check, a light-sleep
+  counter (esp_pm exit callback), lock dumps at 3 / 10 / 60 / 600 s with sleep share + step FIFO
+  drain counters, and a last-lock summary (RTC RAM, `get_status.power.last_lock`, wake notice
+  for locks >= 10 min) (§0.2 rule 39). On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -1574,6 +1623,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - PR #49 is host-tested only: the fps gain, the core 0 pinning, the offline / game park and
     the MQTT gate need a device log (`UI frame` / `UI spike` lines, Wi-Fi on and off); an
     explicit TALK offline still shows one fast "can't connect" error (no DNS wait)
+  - PR #50 is host-tested only: that EXIO7 low really shuts the amp (run
+    `self.cyberdeck.speaker_amp_test`), the mA saved, no pop / clipped first word after a lock,
+    and the light-sleep share need a device run; the last-lock summary is lost on a power cut
+    (RTC no-init RAM), and the panel controller still runs while locked (`LCD_SLEEP_ON_LOCK` 0)
   - `game_voice` (GAME VOICE WAKE) is set by voice / MCP only (no SET switch) and isn't
     mirrored to the SD card
   - while the screen is awake the ES8311 output stays open (since PR #49 also with the mic
