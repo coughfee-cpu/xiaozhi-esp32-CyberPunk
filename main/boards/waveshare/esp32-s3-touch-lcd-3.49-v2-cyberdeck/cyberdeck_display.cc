@@ -1115,9 +1115,13 @@ void CyberdeckDisplay::LogUiDiag(const char* reason) {
     d.sfx_queued = sfx.queued();
     d.sfx_played = sfx.played();
     d.sfx_dropped = sfx.dropped();
+    d.sfx_expired = sfx.expired();  // PR #58: why sounds were dropped + the worst delay
+    d.sfx_full = sfx.full();
+    d.sfx_blocked = sfx.blocked();
+    d.sfx_worst_delay_ms = sfx.TakeWorstDelayMs();
     d.habitat_skipped = tama_page_.habitat_skipped();
     d.afe_behind = app.GetAudioService().AfeBehindSeconds();  // PR #53
-    char line[352];
+    char line[448];
     audioguard::FormatUiDiag(line, sizeof(line), d);
     std::string text(line);
     // PR #49: where the frame time goes (LVGL render / panel flush / flush
@@ -1150,8 +1154,8 @@ void CyberdeckDisplay::LogUiDiag(const char* reason) {
     std::string frame_text(tail);
     app.Schedule([text, frame_text]() {
         ESP_LOGI(TAG, "%s", text.c_str());
-        char tasks[200];
-        CyberdeckPower::GetInstance().AwakeTaskLine(tasks, sizeof(tasks), 3);  // main task
+        char tasks[360];
+        CyberdeckPower::GetInstance().AwakeTaskLine(tasks, sizeof(tasks), 3, 5);  // main task; PR #58: + top 5 core 0
         ESP_LOGI(TAG, "%s | %s", frame_text.c_str(), tasks);
     });
 }

@@ -97,7 +97,7 @@ ES7210 reference channel. The Cyberdeck differences are:
     - `self.cyberdeck.get_status`
     - `self.tama.get_status` / `care` / `select_egg` / `shop_equip` / `train` /
       `battle_wild` / `colosseum` (see the TAMA section)
-    - `self.audio.*`: online radio, podcasts, music API and DJ mode (see "Online audio")
+    - `self.audio.*`: online radio, podcasts and a music API (see "Online audio")
     - `self.music.list_tracks`: up to 30 tracks with their number, title and artist
     - `self.music.play`: `query` (title / artist text) or `index` (1-based). It opens the
       MP3 tab. Anya finishes her short confirmation, then the voice session ends (no extra
@@ -288,6 +288,13 @@ ES7210 reference channel. The Cyberdeck differences are:
   I2C pins now hold their normal state instead of floating (a test build showed ~54 mA -> ~23 mA
   locked on battery); unused pins stay protected. The speaker amplifier is also switched off when
   you lock right after boot, before any sound has played. The boot log shows `Sleep GPIO: ...`.
+- **TAMA sounds + music voice commands (PR #58):** a FEED EAT / SNACK / USE tap plays only the
+  chirp (the click no longer goes first and pushes the chirp out); a sound waiting behind the one
+  still playing may wait up to 1.2 s (0.4 s before the sound task first sees it); TAMA / RPG sounds
+  also play while the app is activating (Wi-Fi on, before idle). `UI diag` splits `dropped` into
+  `expired / full / blocked` plus the worst delay, and `UI frame` lists the top 5 core 0 tasks.
+  "Play music" always means the microSD player; without a music API the online tool falls back to
+  the card too. Radio DJ Host Mode is gone (remove the `[DJ_*]` line from your role prompt).
 
 ### Boot and voice sessions
 
@@ -811,11 +818,10 @@ ES7210 reference channel. The Cyberdeck differences are:
   **RPT** (`OFF` → `ALL` → `ONE`, saved in NVS), the visualizer mode button
   (`DRIVE` / `MATRIX` / `CITY`; also tap the visualizer), and two source icon
   buttons: **RADIO** (radio icon: the station list) and **SD CARD** (card icon:
-  leaves radio / podcasts / online music: stops the stream and DJ mode, clears the
+  leaves radio / podcasts / online music: stops the stream, clears the
   online queue and reloads the microSD playlist, stopped). The active source is a
   filled tile: RADIO while a stream plays or the station list is open, SD CARD
   otherwise. **RESCAN** is on the "NO SD" panel.
-  Radio DJ Host Mode has no button: ask Anya.
 - **Metadata:**
   - ID3v2.2–2.4 (`TIT2`, `TPE1`, `TALB`, `APIC`) and ID3v1 are read.
   - When the artist tag is missing, a title tag of the form "Artist - Title" is
@@ -832,7 +838,7 @@ ES7210 reference channel. The Cyberdeck differences are:
   to 15 FPS, only while the tab is visible and the screen is on.
 
 
-## Online audio (radio, podcasts, music API, DJ mode)
+## Online audio (radio, podcasts, music API)
 
 Streams play through the same decoder / writer pipeline as the SD files (24 kHz
 ES8311, 150 Hz high-pass, limiter, voice-chat holds). Network work runs on
@@ -870,19 +876,15 @@ are not supported. Wi-Fi must be on.
   - `xiaozhi`: a XiaoZhi music proxy (`/stream_pcm?song=&artist=`)
   - `auto` guesses from the URL. The first three search results are tried; NEXT
     plays the next one. Saved in NVS (`music_api`, `music_api_t`, `music_src`).
-- **Radio DJ Host Mode** (`self.audio.start_dj_session` with `source` sd / radio /
-  music / podcast and a `query`; voice only, there is no button): any stream that
-  is playing stops first, then Anya opens the show in
-  character (time, battery, steps, a music fact), then the first track starts when
-  she finishes. At each track end (or a voice "next") the device sends
-  `[DJ_NEXT] Up next: Title - Artist | 23:41 | battery 78% | 4210 steps` as a
-  wake-word invocation; she answers with a short transition and the music waits
-  for her (up to 20 s). On radio, a new ICY title gets a `[DJ_RADIO]` comment at
-  most every 10 minutes. Cues are skipped with DND on, Wi-Fi off or while a chat
-  is open. `self.audio.stop_dj_session` (or **SD CARD**) turns it off. Add the
-  `[DJ_*]` lines from `CLAUDE.md` §4 to the xiaozhi.me role prompt.
+  - **Without a music API** (PR #58) it plays the microSD library instead: a track
+    matching the query, else resume / the first track, and replies `source: microsd`.
+    A plain "play music / 播放音乐" goes to `self.music.play` (the SD player); the
+    online tool is only for an explicit "stream it online".
+- **No DJ mode** (PR #58): Radio DJ Host Mode (`self.audio.start_dj_session`,
+  `[DJ_*]` cues) was removed. If your xiaozhi.me role prompt still has the
+  `[DJ_START]` / `[DJ_NEXT]` / `[DJ_RADIO]` line, delete it.
 - `self.cyberdeck.get_status` `mp3` reports `source`, `live`, `buffering`,
-  `error`, `dj_mode` and the configured `music_api`.
+  `error` and the configured `music_api`.
 
 ## Offline voice clips
 

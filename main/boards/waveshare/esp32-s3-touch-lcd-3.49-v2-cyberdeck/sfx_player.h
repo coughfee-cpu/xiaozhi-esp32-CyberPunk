@@ -15,8 +15,10 @@
 // the speaker open or the main task. The "sfx" task (PSRAM stack) re-checks
 // the speaker gate at play time (screen_policy.h StateAllowsSfx, music, SD
 // clip, DND) and starts the sound with Application::PlaySound. A sound older
-// than audioguard::kSfxTtlUs (400 ms) is dropped, never played late; while the
-// previous sound is still being decoded / played it waits (up to the TTL).
+// than audioguard::kSfxTtlUs (400 ms) before the task first handles it is
+// dropped, never played late; while the previous sound is still being decoded
+// / played it waits up to audioguard::kSfxWaitCapUs (1.2 s) from its post
+// (PR #58: the 400 ms TTL expired a chirp behind the 480 ms click).
 //
 // Before PR #48 each sound was an Application::Schedule(PlaySound) whose Opus
 // packets then waited for the stock prio-2 decoder; with the MultiNet wake
@@ -41,6 +43,12 @@ public:
     uint32_t played() const { return played_.load(); }
     // Full queue + expired + refused by the gate at play time.
     uint32_t dropped();
+    // PR #58: the parts of dropped(), and the worst post-to-play delay since
+    // the last call (the UI diag window; reading it resets it).
+    uint32_t expired();
+    uint32_t full();
+    uint32_t blocked() const { return blocked_.load(); }
+    uint32_t TakeWorstDelayMs() { return worst_delay_ms_.exchange(0); }
 
 private:
     SfxPlayer() = default;
@@ -51,6 +59,7 @@ private:
     TaskHandle_t task_ = nullptr;
     std::atomic<uint32_t> played_{0};
     std::atomic<uint32_t> blocked_{0};
+    std::atomic<uint32_t> worst_delay_ms_{0};
 };
 
 #endif  // CYBERDECK_SFX_PLAYER_H

@@ -1,6 +1,6 @@
 """Host tests for the Cyberdeck online-audio helpers (stream_util.*): URLs,
 stream format sniffing, ICY metadata, playlists, the podcast RSS scanner, radio
-station matching, Music API request URLs and the DJ cue text."""
+station matching and Music API request URLs (PR #58: the DJ cue text is gone)."""
 
 import os
 import shlex
@@ -186,22 +186,6 @@ int main() {
            "http://h:3000/song/url/v1?level=standard&id=123");
     assert(MusicSongUrl("https://m/api", MusicApi::kMeting, "", "1").empty());
 
-    // DJ
-    assert(DjPrompt(DjCue::kNext, "Veridis Quo", "Daft Punk", "23:41", 78, 4210) ==
-           "[DJ_NEXT] Up next: Veridis Quo - Daft Punk | 23:41 | battery 78% | 4210 steps");
-    assert(DjPrompt(DjCue::kStart, "", "", "", -1, -1) == "[DJ_START] Opening track: a mystery track");
-    std::string longcn;
-    for (int i = 0; i < 40; i++) longcn += "晴";
-    std::string p = DjPrompt(DjCue::kRadio, longcn, "", "", -1, -1);
-    // UTF-8 safe clip: the result is valid UTF-8 and shorter than the input.
-    assert(p.size() < longcn.size() + 30);
-    for (size_t i = 0; i < p.size();) {
-        unsigned char c = static_cast<unsigned char>(p[i]);
-        size_t len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : 4;
-        assert(i + len <= p.size());
-        for (size_t k = 1; k < len; k++) assert((static_cast<unsigned char>(p[i + k]) & 0xC0) == 0x80);
-        i += len;
-    }
     std::puts("ok");
     return 0;
 }
@@ -244,9 +228,7 @@ class CyberdeckStreamUtilTest(unittest.TestCase):
         self.assertIn("ExitToSd()", page)
         online = (BOARD / "online_audio.cc").read_text(encoding="utf-8")
         self.assertNotIn("StartDjFromUi", online)
-        # start_dj_session stops a playing stream before the show starts.
-        start = online[online.index("std::string OnlineAudio::StartDj("):]
-        self.assertLess(start.index("ExitStream()"), start.index("dj_active_ = true"))
+        self.assertIn("ExitStream()", online)
 
     def test_stream_power_and_buffering(self):
         power = (BOARD / "cyberdeck_power.cc").read_text(encoding="utf-8")

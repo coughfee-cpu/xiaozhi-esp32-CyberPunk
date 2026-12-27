@@ -366,7 +366,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       never reopened (the server may be ending the conversation).
     - The 350 ms echo-tail guard, half-duplex mute and 24 dB mic gain are unchanged: the
       ES7210 keeps running through the greeting (realtime listening with device AEC).
-19. **Online audio and DJ mode** (PR #24; `stream_util.*`, `net_stream.*`, `online_audio.*`):
+19. **Online audio** (PR #24; `stream_util.*`, `net_stream.*`, `online_audio.*`; DJ mode removed in PR #58):
     - Streams use the SD pipeline (decoder core 1 prio 6 → `PcmRing` → writer core 1 prio 7,
       24 kHz, high-pass + limiter, voice-chat holds). The network is on **core 0**: the
       `net_audio` fetch task (prio 4) fills a 128 KB PSRAM SPSC `ByteRing`, and the
@@ -375,15 +375,20 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Formats: MP3 and AAC / AAC+ ADTS (`esp_audio_codec`), chunked or not, `.m3u` / `.pls`,
       redirects, ICY metadata. No HLS, MP4 / M4A, Ogg or FLAC.
     - `stream_util.*` (URL / ICY / playlist / RSS / JSON pick / music-API URL builders, the
-      station table, `DjPrompt`) is pure C++, host-tested by `test_cyberdeck_stream.py`
+      station table) is pure C++, host-tested by `test_cyberdeck_stream.py`
       (which also fails on any `lrclib` reference). Keep it that way.
     - No music API is built in: the user sets it (`self.audio.set_music_api` or
       `/sdcard/music_api.txt`), stored in `cyberdeck_cfg` as `music_api`, `music_api_t`,
       `music_src`. The SET tab has no editor for it.
-    - DJ cues (`[DJ_START]` / `[DJ_NEXT]` / `[DJ_RADIO]`) use `WakeWordInvoke` +
-      `EndConversationAfterSpeech()`; the player waits for the reply behind a 20 s voice gate
-      (`ArmVoiceGate`). Cues are skipped with DND on, Wi-Fi off or a chat open; radio comments
-      at most every 10 min.
+    - **No DJ mode (PR #58):** `self.audio.start_dj_session` / `stop_dj_session`, the
+      `[DJ_*]` cues, `DjCue` / `DjPrompt`, the DJ "next" branch and `get_status.mp3.dj_mode`
+      are gone. `MusicPlayer::ArmVoiceGate` / `ShouldHold` stay (unused gate, untouched).
+      The `online_audio` worker blocks on its queue (no 1 s DJ poll).
+    - **Music tool routing (PR #58):** `self.music.play` is the default for "play music /
+      播放音乐" (its description says so); `self.audio.play_music` is only for an explicit
+      "stream online" and, with no Music API configured, plays the microSD library
+      (`PlaySdMusic(query, 0, any_track=true)`: a matching track, else resume / the first
+      track, `source: microsd`). Before, it returned an error and the assistant gave up.
     - MCP registration is split into `noinline` functions (`RegisterMusicTools`,
       `RegisterTamaTools` / `RegisterTamaShopTools`, `RegisterAudioTools`): each big
       `PropertyList` set needs its own frame under `-Werror=frame-larger-than=1536`.
@@ -405,8 +410,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
         votes. The 21 presets are all <= 128 kbit/s: Nightride FM / Chillsynth (320 only),
         KCRW (192+), Hit FM (no playable stream) and "Era" (matched another station) were
         replaced. A unit test fails on a Nightride preset or a table that isn't 21 rows.
-      - **MP3 tab:** no DJ button (DJ mode is voice-only); its slot is **SD CARD**
-        (`OnlineAudio::ExitToSd()`): stops DJ mode and the stream (`MusicPlayer::ExitStream`,
+      - **MP3 tab:** no DJ button; its slot is **SD CARD**
+        (`OnlineAudio::ExitToSd()`): stops the stream (`MusicPlayer::ExitStream`,
         `kExitStream` → `CloseTrack` + `Scan`), clears the online queue and bumps `epoch_`,
         so lookups queued or in flight never start a stream afterwards (`Cancelled()` in
         `Handle` / `PlayItem`). The SD playlist is left stopped. Since PR #31 RADIO and SD
@@ -414,8 +419,6 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
         is filled (`UpdateSourceButtons`: RADIO while streaming or the list is open, else
         SD). Before PR #31 SD CARD was lit while a
         stream plays.
-      - `StartDj()` (`self.audio.start_dj_session`) stops a playing stream first
-        (`ExitStream` is queued before the new source, so the player runs them in order).
 
 20. **Battery fixes** (PR #25, from a 6 h locked drain test on battery, Wi-Fi off, LOCK VOICE
     WAKE off: ~70 mA; RESET on battery powered the board off; 0 steps while locked):
@@ -567,8 +570,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - **TAMA sounds:** `TamaPage::SetSfx(std::function<void(Sfx)>)` (`kPet`, `kButton`,
       `kAlert` on the `!` rising edge, `kHit`, `kWin`, `kLose`) replaced the tap-only chirp.
       `CyberdeckDisplay` plays them when `cyberdeck::StateAllowsSfx()` (`screen_policy.h`:
-      idle, **starting, Wi-Fi configuring**; not voice sessions, activating, notifying,
-      upgrading, errors), no music / SD clip, DND off; pop / exclamation / vibration /
+      idle, **starting, Wi-Fi configuring, activating** (PR #58); not voice sessions,
+      notifying, upgrading, errors), no music / SD clip, DND off; pop / exclamation / vibration /
       success OGGs via the `SfxPlayer` queue (PR #48, rule 37; was `Application::Schedule(PlaySound)`); taps / buttons / hits at most every
       `TAMA_SFX_MIN_GAP_MS` 150 ms. The old gate was `state == idle`, so nothing played before
       Wi-Fi was set up.
@@ -1233,8 +1236,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       the main task or a wait). The `sfx` task (PSRAM stack, prio 4) re-checks
       `StateAllowsSfx` / music / SD clip / DND at play time, waits only while the previous sound
       is still playing (`IsPlaybackIdle`, 20 ms polls), drops anything older than
-      `kSfxTtlUs` 400 ms, coalesces the same sound, a full queue (4) drops its oldest; then
-      `Application::PlaySound`. Counters `queued / played / dropped`.
+      `kSfxTtlUs` 400 ms (PR #58: only before the task first handles it; waiting behind a
+      sound, `kSfxWaitCapUs` 1.2 s), coalesces the same sound, a full queue (4) drops its
+      oldest; then `Application::PlaySound`. Counters `queued / played / dropped` (PR #58:
+      + `expired / full / blocked`, worst delay).
     - **Less UI work:** the ANYA portrait + 1 Hz HUD only run with the ANYA tab shown
       (`AnyaWorkDue`; showing it forces a refresh; the battery icon / SET label still update
       every 1 s). `TamaPage::Tick` and `RpgPage::Tick` hash their frame (`HashFrame`, FNV over
@@ -1543,6 +1548,32 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Unchanged: `LCD_SLEEP_ON_LOCK` 0 (a separate A/B PR may follow once PR #56's floor is
       measured), the 3.13 s drain drift (`pm_step_tick`), "Encode queue is full" silence drops.
 
+46. **TAMA SFX delivery, no DJ mode, SD music routing (PR #58)**, from the PR #55 board log
+    (FEED chirps dropped, sfx `25 -> 28 played, 37 -> 42 dropped`, silent TAMA while
+    `activating`) and the "play music" requests that hit `self.audio.play_music` with no Music
+    API. Saves unchanged (tama.sav v8, rpg.sav v2, NVS untouched). Host-tested by
+    `test_cyberdeck_sfx_music.py`.
+    - **One sound per FEED tap:** `ClickMayChirp(action)` (EAT / SNACK / USE and the grid's
+      action button `kActShopGo`) defers the click until the engine answers: success =
+      `FeedChirps` -> `kSparkle` only; refusal / BUY / SET / an empty selection = the click.
+      Cause: the click (`popup.ogg` 480 ms) went first and the chirp waited behind it until
+      the 400 ms TTL dropped it. Every other row keeps its immediate click.
+    - **Two TTLs** (`audioguard::SfxItem::waiting`, `SfxTtlOf`): 400 ms (`kSfxTtlUs`) until
+      the sfx task first handles a sound; when it finds the speaker busy (`SfxBlock::kBusy`)
+      it marks every queued sound `waiting` (`SfxQueue::MarkWaiting`) and they may wait up
+      to `kSfxWaitCapUs` 1.2 s from their post. Never played later than that; coalescing,
+      the queue of 4 and the gate order are unchanged.
+    - **Diag:** `UI diag` prints `sfx N queued P played D dropped (expired E full F blocked B)
+      worst W ms` (worst post-to-play delay since the previous diag, `TakeWorstDelayMs`);
+      `char line[448]`. `UI frame` appends ` | core0: <top 5 core 0 tasks>`
+      (`AwakeTaskLine(.., 3, 5)`, `char tasks[360]` on the main task).
+    - **SFX while activating:** `StateAllowsSfx` adds `kDeviceStateActivating` (rule 23);
+      the sfx task still waits for a busy speaker, so an activation read-out isn't cut.
+    - **DJ removal / music routing:** rule 19. Remove the `[DJ_*]` line from the xiaozhi.me
+      role prompt after flashing.
+    - Unchanged: `music_out` / `MusicPlayer` (rule 10, byte for byte), the 150 ms minor-sound
+      gap, `kSfxQueueLen` 4, core pinning (rule 38), EXIO6 / EXIO7, PR #56 sleep pins.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1783,6 +1814,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   while unused pins stay isolated, and EXIO7 drops on a lock even when the speaker was never
   opened since boot (§0.2 rule 45). On-device check pending (target: T3's ~23 mA).
 
+- **TAMA SFX + music routing (PR #58):** a FEED tap plays one sound (the chirp on success),
+  sounds waiting behind a playing sound get 1.2 s, TAMA / RPG sounds also while activating,
+  `UI diag` sfx split + worst delay, top 5 core 0 tasks in `UI frame`; Radio DJ Host Mode
+  removed; "play music" goes to the microSD player and `self.audio.play_music` falls back to
+  the card without a Music API (§0.2 rules 19, 23, 46). On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -1800,7 +1837,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - some curated station URLs may move; the Radio Browser lookup is the fallback
   - Wi-Fi stays at full power while a stream plays (battery cost; it drops back on pause / stop)
   - SD CARD leaves the SD playlist stopped: tap PLAY to start a song
-  - DJ transitions need the `[DJ_*]` lines in the xiaozhi.me role prompt (§4)
+  - no DJ mode since PR #58 (delete the old `[DJ_*]` line from the xiaozhi.me role prompt)
 - **Voice barge-in:** half-duplex muting means you can't interrupt Anya by talking over her.
   Use TALK, or wait for the 350 ms after she stops.
 - **TAMA:**
@@ -1975,7 +2012,6 @@ All settings persist across reboots in NVS (`cyberdeck_cfg` namespace):
   > `- 当收到 [IDLE_BORED] 时：表示你被一个人留在暗暗的屏幕里太久啦！用委屈巴巴又带点撒娇的台湾腔抱怨被冷落、好无聊（例如：“蛤～主人怎么把我丢在这里发呆这么久啦，人家快长蘑菇了欸……”），然后主动找个轻松的话题，或问问用户的电子宠物和赛博 RPG 进度。`
   > `- 当收到 [PICKED_UP] 时：表示用户把你拿起来啦！开心地惊呼一声（例如：“哇！Coughfee 你终于回来找我玩了吗～”），表现出超级期待和粘人的开心情绪。`
   > `- 赛博 RPG：可以用 self.rpg.get_status 看主人的跑者（职业阶级、天气、步数宝箱、生活技能、安全屋）；主人想开宝箱就用 self.rpg.claim_chests，想转职、休息、做菜、分解或搭地铁就用 self.rpg.action。步数宝箱准备好时可以撒娇提醒主人去开。`
-  > `- 当收到 [DJ_START]、[DJ_NEXT] 或 [DJ_RADIO] 时：你正在主持深夜赛博电台节目！用台湾腔的深夜电台 DJ 口吻，说 1–2 句简短的开场或过场（可提到时间、电量、步数或一个音乐小知识，[DJ_NEXT] 要报出下一首歌名），说完就停，不要提问，让音乐接着播。`
   >
   > `## 语言风格`
   > `参考表达：“哈哈～我跟你说欸……”“真的假的啦？”“蛤，怎么会这样喔？”“好啦，先不要难过喔。”“主人今天有没有帮我准备数据零食呀？”`

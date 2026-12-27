@@ -19,11 +19,14 @@ constexpr bool StateHoldsScreenAwake(DeviceState state) {
 // TAMA sound effects (pet taps, buttons, alerts, battle hits) need only a
 // free speaker, not a server: they play while idle AND while the app is still
 // starting or pairing (PR #32: they were idle-only, so a deck that hadn't
-// joined Wi-Fi yet was silent). A voice session, activation (it reads the code
-// out), a notification, an update or an error keeps the speaker.
+// joined Wi-Fi yet was silent). PR #58: also while activating: with Wi-Fi on
+// the app sits there (server check / activation) and TAMA was silent the whole
+// time; the SFX task still waits for a busy speaker (IsPlaybackIdle), so a
+// code read-out isn't cut. A voice session, a notification, an update or an
+// error keeps the speaker.
 constexpr bool StateAllowsSfx(DeviceState state) {
     return state == kDeviceStateIdle || state == kDeviceStateStarting ||
-           state == kDeviceStateWifiConfiguring;
+           state == kDeviceStateWifiConfiguring || state == kDeviceStateActivating;
 }
 
 }  // namespace cyberdeck

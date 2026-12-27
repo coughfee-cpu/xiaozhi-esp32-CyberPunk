@@ -22,8 +22,7 @@
 //   - global radio: the curated stations in stream_util plus Radio Browser
 //     search by name, country or genre (MP3 / AAC, no HLS)
 //   - podcasts: iTunes podcast search, then the feed's newest MP3 episodes
-//   - Radio DJ Host Mode: Anya introduces the show and talks between tracks
-//     (a [DJ_*] wake-word invocation, then the music waits for her to finish)
+// (PR #58: Radio DJ Host Mode was removed.)
 // Lookups run on one worker task (core 0, PSRAM stack); MusicPlayer does the
 // streaming. The Play*() calls are for the MCP tools (main task): they wait at
 // most `wait_ms` for the lookup, then report "still searching" and let it
@@ -51,7 +50,7 @@ public:
     Outcome PlayPodcast(const std::string& query, int episode, uint32_t wait_ms);
     // [ MP3 ] RADIO list: plays a built-in station without waiting.
     void PlayStationAsync(int index);
-    // [ MP3 ] SD CARD: leaves online mode. Stops DJ mode and the stream,
+    // [ MP3 ] SD CARD: leaves online mode. Stops the stream,
     // clears the online queue, cancels lookups still in flight (they never
     // start a stream afterwards) and reloads the microSD playlist.
     void ExitToSd();
@@ -62,24 +61,10 @@ public:
     bool music_api_configured() const;
     std::string music_api_summary() const;
 
-    // ---- Radio DJ Host Mode
-    enum class DjSource : uint8_t { kSd = 0, kRadio, kMusic, kPodcast };
-    // From the MCP tool (mid-conversation): queues the first track behind a
-    // voice gate and returns the intro brief for the assistant's reply.
-    std::string StartDj(DjSource source, const std::string& query);
-    void StopDj();
-    bool dj_active() const { return dj_active_; }
-    // Voice "next" in DJ mode: the next track starts after the reply; returns
-    // what it is so the assistant can introduce it.
-    std::string DjSkip();
-
-    // Battery % and daily steps for the DJ's patter (set by the board).
-    void SetStatusProvider(std::function<void(int& battery, int& steps)> provider);
-
 private:
     OnlineAudio() = default;
 
-    enum class JobKind : uint8_t { kMusic, kRadio, kPodcast, kStation, kSkip, kDjNext, kNotify };
+    enum class JobKind : uint8_t { kMusic, kRadio, kPodcast, kStation, kSkip, kNotify };
     // Shared by the waiting caller and the worker; whoever drops it last
     // deletes the semaphore, so a caller that timed out is never a problem.
     struct Result {
@@ -113,9 +98,6 @@ private:
     bool ResolveItemUrl(Item& item, std::string& error);
     void Skip(int dir);
     bool OnTrackEnd(bool was_stream);  // player task
-    void DjAnnounce(stream_util::DjCue cue, const std::string& title, const std::string& artist);
-    void DjTick();  // worker, ~1 Hz: radio title commentary
-    int PickSdTrack(int after);
     void Notify(const std::string& text);
     void ImportSdConfig();
 
@@ -132,13 +114,6 @@ private:
     uint32_t job_epoch_ = 0;          // worker: epoch of the job being handled
     void ClearQueue();
     bool Cancelled() const { return job_epoch_ != epoch_.load(); }
-
-    std::atomic<bool> dj_active_{false};
-    std::atomic<uint8_t> dj_source_{0};
-    int64_t dj_last_talk_us_ = 0;
-    uint32_t dj_meta_seen_ = 0;
-    int dj_sd_last_ = -1;
-    std::function<void(int&, int&)> status_provider_;
 };
 
 #endif  // CYBERDECK_ONLINE_AUDIO_H

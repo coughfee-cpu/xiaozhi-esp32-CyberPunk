@@ -410,7 +410,8 @@ CPP_TEST = textwrap.dedent(
         d.i2s_out_open = true;
         d.sfx_queued = -2147483647;
         d.sfx_played = d.sfx_dropped = d.input_throttled = d.input_errors = d.habitat_skipped = 4294967295u;
-        char line[320];
+        d.sfx_expired = d.sfx_full = d.sfx_blocked = d.sfx_worst_delay_ms = d.afe_behind = 4294967295u;
+        char line[448];
         int n = FormatUiDiag(line, sizeof(line), d);
         assert(n > 0 && n < static_cast<int>(sizeof(line)));  // worst case fits
         assert(std::strstr(line, "UI diag (periodic): tab TAMA, 8.0 fps"));
@@ -615,7 +616,7 @@ class AudioGuardWiringTest(unittest.TestCase):
                       "sfx.queued()", "habitat_skipped()", "FormatUiDiag(line, sizeof(line), d)"):
             self.assertIn(field, diag)
         self.assertIn("app.Schedule(", diag)  # printed on the main task
-        self.assertIn("char line[352]", diag)  # PR #53: + afe_behind
+        self.assertIn("char line[448]", diag)  # PR #53: + afe_behind; PR #58: + sfx split
         self.assertIn("g_frames_flushed.fetch_add(1", disp)
 
     def test_sd_clip_index_and_henshin(self):

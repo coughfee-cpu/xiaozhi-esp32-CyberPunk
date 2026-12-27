@@ -107,6 +107,12 @@ constexpr bool FeedChirps(uint8_t action, bool ok) {
     return ok && (action == kActFeed || action == kActSnack || action == kActUseSupp);
 }
 
+// PR #58: clicks whose sound waits for the engine's answer (one sound per tap:
+// the FeedChirps chirp or the click, never both).
+constexpr bool ClickMayChirp(uint8_t action) {
+    return action == kActFeed || action == kActSnack || action == kActUseSupp || action == kActShopGo;
+}
+
 void NoScroll(lv_obj_t* obj) {
     lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
@@ -1650,10 +1656,17 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
     if (self == nullptr || btn == nullptr) {
         return;
     }
-    self->PlaySfx(Sfx::kButton);
     uint32_t packed = static_cast<uint32_t>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
     uint8_t action = static_cast<uint8_t>(packed >> 16);
     int arg = static_cast<int>(packed & 0xFFFF) - 1;
+    // PR #58: a click that may chirp (EAT / SNACK / USE, or the grid's action
+    // button) plays one sound after the engine answers: the chirp on success,
+    // else the click. Before, the click (popup.ogg, 480 ms) went first and the
+    // chirp queued behind it until its 400 ms TTL dropped it.
+    const bool may_chirp = ClickMayChirp(action);
+    if (!may_chirp) {
+        self->PlaySfx(Sfx::kButton);
+    }
     if (self->HandleVsAction(action, arg)) {
         return;  // VS rows (TRAIN / SPAR / ADVENTURE / COLOSSEUM and the runs)
     }
@@ -1677,6 +1690,7 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
     }
     if (action == kActShopGo) {
         if (!self->ShopGoAction(action, arg)) {
+            self->PlaySfx(Sfx::kButton);
             return;
         }
         // Falls through to the engine with the concrete action (BUY / EAT / ...).
@@ -1726,6 +1740,8 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
     // owner's SFX gate still applies (StateAllowsSfx, music, clip, DND).
     if (FeedChirps(action, res.ok)) {
         self->PlaySfx(Sfx::kSparkle);
+    } else if (may_chirp) {
+        self->PlaySfx(Sfx::kButton);  // PR #58: the deferred click (refusal, BUY, SET, ...)
     }
     // The panel refreshes on the next Tick() from the new state.
 }

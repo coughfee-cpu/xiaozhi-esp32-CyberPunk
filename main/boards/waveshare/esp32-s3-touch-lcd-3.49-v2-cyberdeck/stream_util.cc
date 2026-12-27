@@ -28,18 +28,6 @@ std::string Key(const std::string& s) {
     return out;
 }
 
-// Cuts to at most `max` bytes without splitting a UTF-8 character.
-std::string Clip(const std::string& s, size_t max) {
-    if (s.size() <= max) {
-        return s;
-    }
-    size_t n = max;
-    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) {
-        n--;
-    }
-    return s.substr(0, n);
-}
-
 std::string PathOf(const std::string& url) {
     size_t scheme = url.find("://");
     size_t start = scheme == std::string::npos ? 0 : url.find('/', scheme + 3);
@@ -828,34 +816,6 @@ std::string MusicSongUrl(const std::string& base, MusicApi type, const std::stri
         default:
             return "";  // Meting / XiaoZhi search results carry the stream URL
     }
-}
-
-// ============================================================== DJ
-
-std::string DjPrompt(DjCue cue, const std::string& title, const std::string& artist,
-                     const std::string& hhmm, int battery_percent, int steps) {
-    std::string tag = cue == DjCue::kStart ? "[DJ_START] Opening track: "
-                      : cue == DjCue::kNext ? "[DJ_NEXT] Up next: "
-                                            : "[DJ_RADIO] Now on air: ";
-    std::string track = Clip(Trim(title), 60);
-    if (track.empty()) {
-        track = "a mystery track";
-    }
-    std::string a = Clip(Trim(artist), 40);
-    if (!a.empty()) {
-        track += " - " + a;
-    }
-    std::string out = tag + track;
-    if (!hhmm.empty()) {
-        out += " | " + hhmm;
-    }
-    if (battery_percent >= 0) {
-        out += " | battery " + std::to_string(battery_percent) + "%";
-    }
-    if (steps >= 0) {
-        out += " | " + std::to_string(steps) + " steps";
-    }
-    return out;
 }
 
 }  // namespace stream_util

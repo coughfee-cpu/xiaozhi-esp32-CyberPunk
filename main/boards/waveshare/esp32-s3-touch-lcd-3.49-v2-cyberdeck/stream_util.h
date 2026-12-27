@@ -146,13 +146,6 @@ std::string MusicSearchUrl(const std::string& base, MusicApi type, const std::st
 std::string MusicSongUrl(const std::string& base, MusicApi type, const std::string& source,
                          const std::string& id);
 
-// ------------------------------------------------------------ DJ host mode
-enum class DjCue : uint8_t { kStart = 0, kNext, kRadio };
-// Short text the device sends as a wake-word invocation, e.g.
-// "[DJ_NEXT] Up next: Title - Artist | 23:41 | battery 78% | 4210 steps".
-std::string DjPrompt(DjCue cue, const std::string& title, const std::string& artist,
-                     const std::string& hhmm, int battery_percent, int steps);
-
 }  // namespace stream_util
 
 #endif  // CYBERDECK_STREAM_UTIL_H
