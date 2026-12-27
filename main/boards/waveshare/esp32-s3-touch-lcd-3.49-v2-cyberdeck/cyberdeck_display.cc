@@ -1116,7 +1116,8 @@ void CyberdeckDisplay::LogUiDiag(const char* reason) {
     d.sfx_played = sfx.played();
     d.sfx_dropped = sfx.dropped();
     d.habitat_skipped = tama_page_.habitat_skipped();
-    char line[320];
+    d.afe_behind = app.GetAudioService().AfeBehindSeconds();  // PR #53
+    char line[352];
     audioguard::FormatUiDiag(line, sizeof(line), d);
     std::string text(line);
     // PR #49: where the frame time goes (LVGL render / panel flush / flush

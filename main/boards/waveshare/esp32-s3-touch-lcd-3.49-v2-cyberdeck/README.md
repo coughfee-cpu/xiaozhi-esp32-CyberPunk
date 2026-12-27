@@ -261,6 +261,18 @@ ES7210 reference channel. The Cyberdeck differences are:
      parked by the board` if one was queued).
   5. *FEED:* EAT a ration: a chirp after the button pop.
 
+- **Core 0 diagnostics + locked cadence (PR #53)**, from the PR #51 COM3 log:
+  - the AFE's "Ringbuffer of AFE(FEED) is full" warning is muted (errors still print); instead
+    `UI diag` ends with `afe_behind N`: seconds in which the wake-word task fell behind real time
+    (it should stay 0; a rising count means core 0 is overloaded);
+  - a TAMA / RPG sound that can't play in time now shows as `dropped` at once instead of sitting
+    in `queued`;
+  - while locked, the step FIFO is drained every 3.0 s on a fixed 1 s loop (it drifted to ~3.3 s
+    on battery);
+  - `power.last_lock` adds `ema_mv_delta`, `usb_at_lock`, `usb_at_wake`, `fifo_full`,
+    `fifo_late`, `max_gap_ms`; a missing estimate is `null` with a reason (e.g. `too_short`)
+    instead of `-1`.
+
 ### Boot and voice sessions
 
 - The screen always starts unlocked. The backlight comes on at your saved brightness

@@ -174,6 +174,8 @@ private:
     lockpwr::FifoStats fifo_stats_;
     int32_t fifo_mag_[Qmi8658::kFifoSamples] = {};
     int slow_ticks_ = 0;            // seconds since the last locked 60 s tick
+    TickType_t lock_last_wake_ = 0;  // PR #53: fixed 1 s locked period (xTaskDelayUntil)
+    bool lock_wake_valid_ = false;   // reset on every lock entry
     bool tama_due_ = false;         // tick TAMA on the next second (just unlocked)
 
     // Shake detection: one bit per 50 ms sample, 1 = |a| above the threshold.

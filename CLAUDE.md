@@ -1424,6 +1424,52 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `*.sav` (plus the old `*.bin`); a host test fails if any such path is tracked. Already
       tracked repo images (`tools/tama_preview.png`, `docs/v1/*`) stay tracked.
 
+42. **Core 0 overload diagnostics, locked step cadence, `last_lock` clarity (PR #53)**, from the
+    PR #51 COM3 log: with Wi-Fi + the MultiNet wake word, core 0 hit 100 % on TAMA / RPG / SET
+    (`audio_input` 47-50 %, `audio_afe` 40-43 %, `lcd_flush` c0 p6), then `AFE(FEED)` warnings
+    and three `IDLE0` task_wdt; FEED chirps sat "2 queued, 0 played"; battery locks drained the
+    step FIFO every ~3.33 s; `last_lock` showed `estimated_ma: -1` and opposite-sign deltas.
+    Saves unchanged (tama.sav v8, rpg.sav v2, NVS untouched). Host-tested by
+    `test_cyberdeck_core0_diag.py`.
+    - **`audio_afe` stays on core 0 (p5).** IDF v6.1's Xtensa port pins any task to the core
+      it is running on at its first FPU / PIE instruction (`portasm.S`
+      `_frxt_coproc_exc_hook`: "CP operations are incompatible with unpinned tasks"), and
+      esp-sr's AFE / MultiNet use both. `tskNO_AFFINITY` would land it on one random core per
+      boot, never spread across both (that is also what "no affinity" did before PR #49). The
+      core 0 placement / UI-load decision is separate; never assume an unpinned DSP task
+      migrates.
+    - **Why core 0 saturates:** the ESP32-S3's 32 KB data cache is shared by both cores; TAMA /
+      RPG full-frame redraws (LVGL core 1 writes 220 KB, `lcd_flush` core 0 reads it back,
+      habitat composite + hash) evict the AEC / MultiNet PSRAM data
+      (`AFE_MEMORY_ALLOC_MORE_PSRAM`), so `audio_input` (AEC runs in `feed()`) slows from ~33 %
+      to ~50 % with no extra work. Core 0 was already at 99-100 % before the first warning;
+      the warning spam (~100 lines/s from the p8 task) then kept it there.
+    - **AFE warnings:** `esp_log_level_set(AFE_LOG_TAG "AFE", ESP_LOG_ERROR)` in
+      `LateInitialize()` (errors still print; tag from the log line format, esp-sr itself is not
+      patched). **`afe_behind N`** in `UI diag` = 1 s windows in which the AFE task fetched under
+      90 % of real time while audio kept being fed (`main/audio/engines/afe_rate_meter.h`, pure;
+      `AfeAudioEngine` feeds it, `AudioEngine::AfeBehindSeconds()` default 0; a feed gap > 200 ms
+      or a reset restarts the window, so a paused mic never counts).
+    - **SFX:** `SfxPlayer::Post()`, `queued()` and `dropped()` call `SfxQueue::ExpireAll()`, so a
+      starved `sfx` task shows its sounds as dropped at once instead of "queued" forever. Why
+      USE did not raise the count: the queue coalesces per sound (`kPopup` row tap + `kSuccess`
+      chirp were both pending). Dedup, the 400 ms TTL and `StateAllowsSfx` are unchanged; the
+      chirp is silent only while core 0 starves `sfx` / `opus_codec` / `audio_output` (all p4).
+    - **Locked loop:** a fixed 1000 ms period (`xTaskDelayUntil`) anchored at the first locked
+      pass (`lock_wake_valid_` reset in `SetLowPower(true)`); a pass ending a whole period late
+      re-bases at now (`lockpwr::LockLoopLate`), never back-to-back catch-up passes. Drains land
+      every 3.0 s (was `work + vTaskDelay(1000)` = ~1.11 s per pass on battery, ~3.33 s per
+      drain, one slow pass from the FIFO's 4096 ms). 1 Hz loop, 3 s drain, 31.25 Hz accel-only
+      FIFO unchanged.
+    - **`power.last_lock`:** `LockSummary` is 40 bytes, magic `LK53` (RTC RAM only; an older
+      summary is dropped once). New: `ema_mv_delta` (smoothed mV, the source of
+      `curve_percent_delta`; `raw_mv_delta` is one unsmoothed burst), `usb_at_lock` /
+      `usb_at_wake`, `fifo_full`, `fifo_late`, `max_gap_ms`. `estimated_ma` /
+      `light_sleep_permille` are `null` with `estimated_ma_reason` (`too_short`, `usb`,
+      `rising`, `disagree`, `no_drop`, `unknown`) / `light_sleep_reason` instead of -1
+      (`PackMa` keeps the reason as a negative code). The `get_status` description explains
+      them. Both deltas stay signed wake - lock; battery constants are unchanged.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1643,6 +1689,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   `shot2.bin` for a DOUBLE's second projectile, `.gitignore` for local SD overrides + a
   tracked-path test (§0.2 rule 41). On-device check pending.
 
+- **Core 0 diagnostics + locked cadence (PR #53), from the PR #51 COM3 log:** AFE warning spam
+  muted to errors with an `afe_behind` UI diag counter, SFX stale entries expire on post, the
+  locked step loop on a fixed 1 s period (3.0 s drains), and a clearer `power.last_lock` (null +
+  reason, smoothed mV delta, USB at lock / wake, FIFO health). `audio_afe` stays on core 0 (IDF
+  pins a task on its first FPU use); the core 0 load itself is still open (§0.2 rule 42).
+  On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -1744,6 +1797,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     poll, the banner staying visible, the USB host flag, the offline MQTT stop and the `hai`
     phrases need a device run; if light sleep still reads 0 on battery, the lock dump's top
     tasks name the next waker
+  - **core 0 still saturates with Wi-Fi + the wake word on TAMA / RPG** (PR #53 only mutes the
+    AFE warning spam and measures it as `afe_behind`): FEED / TAMA chirps can stay silent there
+    until the load is reduced; `audio_afe` can't simply be unpinned (rule 42). The esp-sr log
+    tag ("AFE") is taken from the log line format; if the spam still prints, the tag differs
 
 ## 1. Hardware, SDK & Zero-PC Build Constraints
 - **Target Board:** Waveshare `ESP32-S3-Touch-LCD-3.49B V2` (`Rev1.1` PCB revision — electrically identical to `ESP32-S3-Touch-LCD-3.49 V2`).

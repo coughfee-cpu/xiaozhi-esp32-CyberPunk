@@ -37,6 +37,10 @@ public:
     virtual void EncodeWakeWordData() = 0;
     virtual bool GetWakeWordOpus(std::vector<uint8_t>& opus) = 0;
     virtual const std::string& GetLastDetectedWakeWord() const = 0;
+
+    // PR #53: seconds (1 s windows) in which the AFE fetched under 90 % of real
+    // time while audio was fed (afe_rate_meter.h). 0 for engines without an AFE.
+    virtual uint32_t AfeBehindSeconds() const { return 0; }
 };
 
 #endif

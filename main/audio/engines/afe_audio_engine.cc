@@ -277,6 +277,7 @@ void AfeAudioEngine::Feed(std::vector<int16_t>&& data) {
         afe_iface_->feed(afe_data_, input_buffer_.data());
         input_buffer_.erase(input_buffer_.begin(), input_buffer_.begin() + chunk_size);
     }
+    last_feed_us_.store(esp_timer_get_time());  // PR #53: the rate meter's "input is flowing"
 }
 
 void AfeAudioEngine::EnableWakeWordDetection(bool enable) {
@@ -422,6 +423,7 @@ void AfeAudioEngine::ApplyPendingReset() {
     std::lock_guard<std::mutex> lock(input_buffer_mutex_);
     input_buffer_.clear();
     afe_iface_->reset_buffer(afe_data_);
+    rate_meter_.Reset();  // PR #53: a new session measures from scratch
 }
 
 void AfeAudioEngine::ProcessingTask() {
@@ -450,6 +452,13 @@ void AfeAudioEngine::ProcessingTask() {
                 ESP_LOGW(TAG, "AFE fetch failed: %d", result->ret_value);
             }
             continue;
+        }
+
+        // PR #53: fetched audio vs the wall clock (afe_rate_meter.h). data_size
+        // is the mono output, one sample per input frame, at 16 kHz.
+        if (rate_meter_.OnFetch(static_cast<uint32_t>(result->data_size / sizeof(int16_t)), esp_timer_get_time(),
+                                last_feed_us_.load(), 16000)) {
+            behind_seconds_.store(rate_meter_.behind());
         }
 
         EventBits_t bits = xEventGroupGetBits(event_group_);

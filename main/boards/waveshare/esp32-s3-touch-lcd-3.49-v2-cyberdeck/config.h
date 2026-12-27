@@ -22,6 +22,11 @@
 // After Anya speaks, feed the mic as silence until this long after the last
 // speaker sample so her own echo tail is not detected as the user's speech.
 #define AUDIO_ECHO_TAIL_GUARD_MS 350
+// PR #53: esp-sr's "Ringbuffer of AFE(FEED) is full" warning (tag "AFE", the
+// tag on the PR #51 log lines) printed ~100 lines/s from audio_input (p8, core
+// 0) once the AFE fell behind, which kept it behind. Its level is set to ERROR
+// (real AFE errors still print); "afe_behind" in UI diag counts the overload.
+#define AFE_LOG_TAG              "AFE"
 
 #define AUDIO_I2S_GPIO_MCLK GPIO_NUM_7
 #define AUDIO_I2S_GPIO_WS   GPIO_NUM_46

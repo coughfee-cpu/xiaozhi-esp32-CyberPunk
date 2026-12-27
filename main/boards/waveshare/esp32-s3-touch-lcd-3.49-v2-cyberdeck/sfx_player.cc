@@ -64,7 +64,9 @@ bool SfxPlayer::Post(Sound sound) {
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        queue_.Push(static_cast<uint8_t>(sound), esp_timer_get_time());
+        const int64_t now = esp_timer_get_time();
+        queue_.ExpireAll(now);  // PR #53: a starved task never leaves stale sounds "queued"
+        queue_.Push(static_cast<uint8_t>(sound), now);
     }
     xTaskNotifyGive(task_);
     return true;
@@ -72,11 +74,13 @@ bool SfxPlayer::Post(Sound sound) {
 
 int SfxPlayer::queued() {
     std::lock_guard<std::mutex> lock(mutex_);
+    queue_.ExpireAll(esp_timer_get_time());  // PR #53: only sounds that can still play
     return queue_.size();
 }
 
 uint32_t SfxPlayer::dropped() {
     std::lock_guard<std::mutex> lock(mutex_);
+    queue_.ExpireAll(esp_timer_get_time());
     return queue_.dropped() + queue_.expired() + blocked_.load();
 }
 
