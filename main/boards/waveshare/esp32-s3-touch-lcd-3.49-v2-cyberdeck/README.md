@@ -273,6 +273,13 @@ ES7210 reference channel. The Cyberdeck differences are:
     `fifo_late`, `max_gap_ms`; a missing estimate is `null` with a reason (e.g. `too_short`)
     instead of `-1`.
 
+- **Idle redraw throttle (PR #54):** with Wi-Fi on and the wake word listening, the TAMA habitat
+  and the RPG lane redraw at about 2 fps once nothing moves and the screen hasn't been touched
+  for 5 s. This frees core 0 for the wake word. Touching the screen, any animation (hop, eating,
+  hearts, WC flush, head shake, wall attack, coin cue), a fight, RPG combat or walking brings the
+  normal 8 / 25 fps back at once; offline (wake word parked) nothing changes. The RPG world keeps
+  running in real time; only its drawing slows. `UI frame` lines show `redraw idle on|off`.
+
 ### Boot and voice sessions
 
 - The screen always starts unlocked. The backlight comes on at your saved brightness

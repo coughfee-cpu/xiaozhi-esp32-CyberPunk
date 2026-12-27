@@ -116,6 +116,52 @@ constexpr bool GameRealtime(bool tama_tab, bool tama_fight_shown, bool rpg_tab, 
     return (tama_tab && tama_fight_shown) || (rpg_tab && rpg_engaged);
 }
 
+// ------------------------------------------------------- idle redraw (PR #54)
+// With Wi-Fi + the wake word live, core 0 runs audio_input (AEC) + the AFE /
+// MultiNet; every full-frame redraw adds lcd_flush work and shared-cache
+// traffic there (rule 42). While nothing moves on its own and the screen has
+// not been touched for kTouchHoldMs, the idle TAMA habitat / RPG lane redraw at
+// ~2 fps. Parked wake word (offline, locked, fights, combat, music) = today's
+// rates; a touch or an animation brings the full rate back at once.
+constexpr uint32_t kIdleRedrawMs = 500;      // TAMA timer period while idle-throttled
+constexpr uint32_t kTouchHoldMs = 5000;      // full rate this long after the last touch
+constexpr int kRpgIdleComposeEvery = 12;     // RPG: compose every 12th 40 ms tick (~2 fps)
+
+// True when the idle throttle applies: the wake word really listens (running
+// and not parked by the board), no touch for kTouchHoldMs, nothing animating.
+constexpr bool IdleRedraw(bool wake_word_running, bool mic_parked, uint32_t inactive_ms, bool busy) {
+    return wake_word_running && !mic_parked && inactive_ms >= kTouchHoldMs && !busy;
+}
+
+// TAMA page timer period: fights 40 ms (unchanged), idle-throttled 500 ms,
+// otherwise the 125 ms habitat rate.
+constexpr uint32_t TamaPeriodMs(bool fight_shown, bool idle_redraw, uint32_t tick_ms, uint32_t battle_ms) {
+    return fight_shown ? battle_ms : idle_redraw ? kIdleRedrawMs : tick_ms;
+}
+
+// RPG lane: the engine keeps its 40 ms steps; only compose + invalidate are
+// thinned while idle. Leaving idle composes on the very next tick.
+struct ComposeThrottle {
+    int count = 0;
+    bool Due(bool idle) {
+        if (!idle) {
+            count = 0;
+            return true;
+        }
+        if (++count >= kRpgIdleComposeEvery) {
+            count = 0;
+            return true;
+        }
+        return false;
+    }
+};
+
+// A time-based blink (on / off every half period), independent of the page
+// tick rate: the TAMA "!" keeps its 1 s rhythm at 8 or 2 fps.
+constexpr bool BlinkOn(uint32_t now_ms, uint32_t period_ms = 1000) {
+    return period_ms != 0 && (now_ms % period_ms) >= period_ms / 2;
+}
+
 // ------------------------------------------------------------ MQTT gate
 // MqttProtocol's reconnect timer and Start() asked lwIP for api.tenclass.net
 // with the radio off: getaddrinfo() 202, "Failed to resolve MQTT host" after

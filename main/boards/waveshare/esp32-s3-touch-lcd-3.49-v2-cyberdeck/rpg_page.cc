@@ -910,6 +910,7 @@ void RpgPage::Tick() {
     uint32_t accent = 0;
     uint32_t seq = 0;
     char msg[64] = {};
+    bool walking = false;
     RpgGame::GetInstance().Run([&](Engine& eng) {
         if (!drawer_open_) {
             if (held_dir_ != 0 && !eng.walking()) eng.Walk(held_dir_);
@@ -947,6 +948,7 @@ void RpgPage::Tick() {
         }
         accent = eng.safehouse_accent();
         combat_ = eng.in_combat() && !drawer_open_;  // PR #49: wake word park (GAME)
+        walking = eng.walking();
         seq = eng.message_seq();
         if (seq != msg_seq_) snprintf(msg, sizeof(msg), "%s", eng.message());
     });
@@ -992,6 +994,10 @@ void RpgPage::Tick() {
     fx_.Tick(drawer_open_ ? 0 : ms);
     UpdateHud();
     if (drawer_open_) return;  // the drawer covers the lane: no need to compose
+    // PR #54: idle lane (nothing moving, wake word listening, no touch for 5 s)
+    // composed every 12th tick (~2 fps); the engine above still stepped.
+    idle_redraw_ = idle_allowed_ && !combat_ && !walking && held_dir_ == 0 && !fx_.Busy();
+    if (!compose_.Due(idle_redraw_)) return;
     RpgGame::GetInstance().Run([&](Engine& eng) { render::ComposeLane(frame_, eng, assets_, fx_, tick_); });
     // PR #48: FULL render redraws the whole screen per invalidation; skip a
     // lane frame identical to the last one.

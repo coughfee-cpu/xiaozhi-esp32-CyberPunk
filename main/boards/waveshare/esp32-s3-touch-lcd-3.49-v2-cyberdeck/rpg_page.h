@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "audio_guard.h"
+#include "frame_policy.h"
 #include "rpg_render.h"
 
 // [ RPG ] tab (Phase 4A): side-scrolling lane on the left (kLaneW x 150,
@@ -23,6 +24,11 @@ class RpgPage {
 public:
     // PR #49: real-time combat on the lane (frame_policy.h GameRealtime).
     bool in_combat() const { return combat_; }
+    // PR #54: the display allows the idle throttle (wake word listening, no
+    // touch for 5 s); the page adds its own conditions (no combat, not
+    // walking, no held direction, no effects, drawer closed).
+    void SetIdleRedrawAllowed(bool on) { idle_allowed_ = on; }
+    bool idle_redraw() const { return idle_redraw_; }
     enum class Sfx : uint8_t { kButton, kHit, kCrit, kHurt, kDodge, kCounter, kLoot, kLevel, kDefeat, kWorld, kChest,
                                kPromote };
     static constexpr uint32_t kTickMs = 40;  // 25 FPS lane
@@ -83,6 +89,9 @@ private:
     lv_obj_t* chest_count_ = nullptr;
 
     uint16_t* frame_ = nullptr;     // kLaneW x kLaneH (PSRAM)
+    bool idle_allowed_ = false;
+    bool idle_redraw_ = false;
+    framepolicy::ComposeThrottle compose_;  // PR #54: idle lane composed at ~2 fps
     audioguard::RedrawGate lane_gate_;  // PR #48: an unchanged lane frame isn't invalidated
     uint16_t* pool_ = nullptr;      // procedural art (PSRAM)
     uint16_t* icons_ = nullptr;     // drawer icons on the panel colour (PSRAM)
