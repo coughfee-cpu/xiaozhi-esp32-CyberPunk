@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cstdio>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -74,6 +75,39 @@ static const axs15231b_lcd_init_cmd_t kLcdInitCmds[] = {
     {0x11, (uint8_t[]){0x00}, 0, 150},  // SLPOUT: >= 120 ms before the next sleep command
     {0x29, (uint8_t[]){0x00}, 0, 100},
 };
+
+// PR #56 (T3): ESP_SLEEP_GPIO_RESET_WORKAROUND (kept on) isolates every pad in
+// light sleep: output off, input off, no pull. The panel's QSPI lines, the I2S
+// clocks into the closed codecs and the SD lines then floated, which cost ~31
+// mA while locked (T3: 54 -> 23 mA with no isolation at all). These driven /
+// bus pins keep their awake pad state instead (gpio_sleep_sel_dis); I2S DIN
+// (an input facing the closed ES7210), the battery ADC, the unused TCA9554
+// INT and every unused pin stay isolated; PWR / BOOT are already exempt as
+// wake pins (gpio_wakeup_enable). The TCA9554 holds its own output latch, so
+// EXIO6 / EXIO7 don't depend on any of this.
+static constexpr gpio_num_t kSleepKeepPins[] = {
+    LCD_CS,  LCD_PCLK, LCD_D0, LCD_D1, LCD_D2, LCD_D3,          // panel QSPI (CS idles high)
+    DISPLAY_BACKLIGHT_PIN,                                       // LEDC PWM, duty 0 = low
+    AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT,  // to the codecs
+    SD_PIN_CLK, SD_PIN_CMD, SD_PIN_D0,                           // SDMMC (CMD / D0 keep their pull-ups)
+    SENSOR_I2C_SDA_PIN, SENSOR_I2C_SCL_PIN, TOUCH_I2C_SDA_PIN, TOUCH_I2C_SCL_PIN,  // I2C idles high
+};
+
+constexpr bool SleepKeepListOk() {
+    const gpio_num_t isolated[] = {AUDIO_I2S_GPIO_DIN, BATTERY_ADC_GPIO, EXIO_INT_GPIO, BOOT_BUTTON_GPIO,
+                                   PWR_BUTTON_GPIO};
+    for (size_t i = 0; i < sizeof(kSleepKeepPins) / sizeof(kSleepKeepPins[0]); i++) {
+        if (kSleepKeepPins[i] < 0) return false;
+        for (gpio_num_t pin : isolated) {
+            if (kSleepKeepPins[i] == pin) return false;
+        }
+        for (size_t j = i + 1; j < sizeof(kSleepKeepPins) / sizeof(kSleepKeepPins[0]); j++) {
+            if (kSleepKeepPins[i] == kSleepKeepPins[j]) return false;
+        }
+    }
+    return true;
+}
+static_assert(SleepKeepListOk(), "sleep keep list: no duplicates, no NC pin, DIN / ADC / INT / buttons stay isolated");
 
 class CyberdeckBoard : public WifiBoard {
 private:
@@ -1435,6 +1469,30 @@ private:
         AnyaBehaviorManager::GetInstance().Start(display_, imu_, battery_);
         SfxPlayer::GetInstance().Start();  // TAMA / RPG sounds (PR #48)
         StartAudioPriorityBoost();
+        KeepDrivenPinsInSleep();  // PR #56: after every pin-owning driver is set up
+    }
+
+    // PR #56: see kSleepKeepPins. Once, at the end of LateInitialize (display,
+    // codec, SD and LEDC have configured their pins by then; only
+    // gpio_wakeup_disable would turn the sleep switch back on, and nothing here
+    // calls it). The dump shows "SleepSelEn: 0" for each pin (printed after the
+    // USB console is up, unlike IDF's early sleep_gpio lines).
+    void KeepDrivenPinsInSleep() {
+        uint64_t mask = 0;
+        int kept = 0;
+        for (gpio_num_t pin : kSleepKeepPins) {
+            if (gpio_sleep_sel_dis(pin) == ESP_OK) {
+                mask |= 1ULL << pin;
+                kept++;
+            } else {
+                ESP_LOGW(TAG, "Sleep GPIO: GPIO%d keeps the isolated sleep state", static_cast<int>(pin));
+            }
+        }
+        ESP_LOGI(TAG,
+                 "Sleep GPIO: %d driven / bus pins keep their awake state in light sleep (mask 0x%012llx); "
+                 "I2S DIN, battery ADC, EXIO INT and unused pins stay isolated, PWR / BOOT are wake pins",
+                 kept, static_cast<unsigned long long>(mask));
+        gpio_dump_io_configuration(stdout, mask);
     }
 
     // PR #48: real-time audio outranks UI rendering (audio_guard.h

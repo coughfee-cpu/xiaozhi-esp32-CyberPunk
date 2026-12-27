@@ -293,6 +293,13 @@ public:
         if (!i2s_forced_off_) {
             ForceI2sOffIfIdleLocked();
         }
+        // PR #56 (T1): a speaker output never opened since boot has no
+        // kCloseOutput step, so EXIO7 stayed high through the lock. Both devices
+        // closed + locked (keep_output off): drop it here too. The next open
+        // raises it again (20 ms settle + 60 ms silence, kOpenOutput).
+        if (!input_enabled() && !output_enabled() && amp_.OnOutputClosing(keep_output_.load()) && amp_pin_) {
+            amp_pin_(false, "locked, speaker never opened");
+        }
     }
 
     void OutputData(std::vector<int16_t>& data) override {

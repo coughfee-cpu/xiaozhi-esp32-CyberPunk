@@ -284,6 +284,10 @@ ES7210 reference channel. The Cyberdeck differences are:
   habitat / lane (or ATK / SK / DASH) brings 8 / 25 fps back for 5 s. While idle and listening,
   the pet no longer starts its wall-attack loop. `UI frame` now says why the slow rate is off:
   `redraw idle off (fight|parked|menu|touch|anim)`.
+- **Lower locked drain (PR #56):** in light sleep the display, backlight, audio-clock, SD and
+  I2C pins now hold their normal state instead of floating (a test build showed ~54 mA -> ~23 mA
+  locked on battery); unused pins stay protected. The speaker amplifier is also switched off when
+  you lock right after boot, before any sound has played. The boot log shows `Sleep GPIO: ...`.
 
 ### Boot and voice sessions
 
