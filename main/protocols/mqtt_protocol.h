@@ -41,6 +41,10 @@ private:
     // reconnect loop did two 7 s DNS timeouts per retry with the radio off,
     // then raised an error alert). The retry pauses and OnNetworkUp() resumes it.
     static bool NetworkReady();
+    // PR #51: offline, destroy the client (esp-mqtt's own auto-reconnect kept
+    // retrying every ~15 s); main task only. OnNetworkUp() restarts it.
+    void ScheduleDropOffline();
+    void DropClientOffline();
     std::atomic<bool> retry_paused_{false};
     // Alive flag for safe scheduled callbacks - set to false in destructor
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);

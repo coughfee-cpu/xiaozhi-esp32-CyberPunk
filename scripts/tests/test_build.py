@@ -1809,7 +1809,7 @@ class LanguageBuildTests(unittest.TestCase):
                 name_filter="esp32-s3-touch-lcd-3.49-v2-cyberdeck",
                 language="zh-CN",
                 wake_word="custom",
-                custom_wake_word="hi xiao wen,xiao wen,hi a ni ya,a ni ya",
+                custom_wake_word="hai xiao wen,xiao wen,hai a ni ya,a ni ya",
                 custom_wake_word_display="小雯",
                 custom_wake_word_threshold=30,
                 idf_version=(6, 1, 0),
@@ -1823,7 +1823,7 @@ class LanguageBuildTests(unittest.TestCase):
             self.assertIn("CONFIG_USE_AFE_WAKE_WORD=n", fragment)
             self.assertIn("CONFIG_SR_MN_CN_MULTINET7_QUANT=y", fragment)
             self.assertIn(
-                'CONFIG_CUSTOM_WAKE_WORD="hi xiao wen,xiao wen,hi a ni ya,a ni ya"', fragment
+                'CONFIG_CUSTOM_WAKE_WORD="hai xiao wen,xiao wen,hai a ni ya,a ni ya"', fragment
             )
             self.assertIn('CONFIG_CUSTOM_WAKE_WORD_DISPLAY="小雯"', fragment)
             self.assertFalse(any(item.startswith("CONFIG_SR_WN_") for item in fragment))

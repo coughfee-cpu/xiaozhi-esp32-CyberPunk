@@ -116,7 +116,7 @@ CPP_TEST = textwrap.dedent(
         SleepAccum a;
         a.Add(0);
         a.Add(-5);
-        assert(a.entries == 0 && a.ms == 0);
+        assert(a.entries == 0 && a.ms == 0 && a.attempts == 2);  // PR #51: skips count as attempts
         long long total = 0;
         std::mt19937 rng(7);
         for (int i = 0; i < 100000; i++) {
@@ -124,22 +124,22 @@ CPP_TEST = textwrap.dedent(
             total += us;
             a.Add(us);
         }
-        assert(a.entries == 100000);
+        assert(a.entries == 100000 && a.attempts == 100002);
         assert(static_cast<long long>(a.ms) * 1000 + a.rem_us == total);
         // Clamp: a huge value can't overflow the 32-bit math.
         SleepAccum b;
         b.Add(10000000000LL);
         assert(b.ms == 0xFFFFFFFFu / 1000u);
         // Unsigned deltas across a wrap.
-        SleepMark from{0xFFFFFFF0u, 0xFFFFFF00u}, to{0x10u, 0x100u};
+        SleepMark from{0u, 0xFFFFFFF0u, 0xFFFFFF00u}, to{0u, 0x10u, 0x100u};
         assert(to.ms - from.ms == 0x200u && to.entries - from.entries == 0x20u);
         assert(SleepPermille(500, 1000) == 500);
         assert(SleepPermille(2000, 1000) == 1000);
         assert(SleepPermille(5, 0) == 0);
         char line[128];
-        FormatSleep(line, sizeof(line), SleepMark{10, 1000}, SleepMark{110, 9000}, 10000);
+        FormatSleep(line, sizeof(line), SleepMark{20, 10, 1000}, SleepMark{170, 110, 9000}, 10000);
         assert(std::strstr(line, "light sleep 80.0 %") != nullptr);
-        assert(std::strstr(line, "100 entries") != nullptr);
+        assert(std::strstr(line, "attempts 150, slept 100") != nullptr);
     }
 
     // The locked behavior loop: vTaskDelay(1000) with tickless idle wakes a

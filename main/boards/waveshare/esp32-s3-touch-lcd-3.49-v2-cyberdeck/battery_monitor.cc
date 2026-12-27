@@ -8,6 +8,14 @@
 
 #include "config.h"
 
+#include <sdkconfig.h>
+#if CONFIG_IDF_TARGET_ESP32S3 && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+#include <driver/usb_serial_jtag.h>
+#define CYBERDECK_USJ_HOST 1
+#else
+#define CYBERDECK_USJ_HOST 0
+#endif
+
 #define TAG "BatteryMonitor"
 
 static_assert(BATTERY_BURST_SAMPLES >= 8 && BATTERY_BURST_SAMPLES <= 64, "burst size");
@@ -91,6 +99,7 @@ BatteryMonitor::Reading BatteryMonitor::Get() const {
     r.millivolts = millivolts_.load();
     r.raw_millivolts = raw_millivolts_.load();
     r.charging = charging_.load();
+    r.usb_host = usb_host_.load();
     return r;
 }
 
@@ -156,15 +165,25 @@ void BatteryMonitor::Poll() {
         trend_[trend_index_] = avg_mv;
         trend_index_ = (trend_index_ + 1) % kTrendLen;
     }
-    bool charging = charging_.load();
+    bool guess = voltage_charging_;
     int delta = trend_count_ >= 2 ? avg_mv - oldest : 0;
     if (avg_mv >= BATTERY_FULL_MV + 30) {
-        charging = true;  // above a full cell: USB-C is feeding the charger
+        guess = true;  // above a full cell: USB-C is feeding the charger
     } else if (delta >= 15) {
-        charging = true;
+        guess = true;
     } else if (delta <= -8) {
-        charging = false;
+        guess = false;
     }
+    voltage_charging_ = guess;
+    // PR #51: a PC on the USB-C port is seen directly (its 1 ms frames). A
+    // steady charge voltage never trips the rise guess, so a reboot on USB
+    // used to show the charging terminal voltage as 98 %, "usb no".
+#if CYBERDECK_USJ_HOST
+    const bool host = usb_serial_jtag_is_connected();
+#else
+    const bool host = false;
+#endif
+    const bool charging = host || guess;
 
     // While charging the terminal voltage sits above the resting voltage.
     int resting_mv = charging ? avg_mv - BATTERY_CHARGE_OFFSET_MV : avg_mv;
@@ -175,7 +194,10 @@ void BatteryMonitor::Poll() {
 
     int64_t now = esp_timer_get_time();
     if (shown_percent_ < 0) {
-        shown_percent_ = target;  // first reading
+        // First reading: on USB (host frames at boot) `target` already has the
+        // charge offset taken off, so a reboot on USB no longer starts at the
+        // charging terminal voltage's 98 %.
+        shown_percent_ = target;
         last_charge_step_us_ = now;
     } else {
         bool charge_step = (now - last_charge_step_us_) >= 30 * 1000000LL;
@@ -190,6 +212,7 @@ void BatteryMonitor::Poll() {
     raw_millivolts_ = static_cast<int>(battery_mv + 0.5f);
     percent_ = shown_percent_;
     charging_ = charging;
+    usb_host_ = host;
 }
 
 int BatteryMonitor::StepShownPercent(int shown, int target, bool charging, bool charge_step_allowed) {

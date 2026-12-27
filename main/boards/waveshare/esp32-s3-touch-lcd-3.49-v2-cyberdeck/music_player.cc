@@ -497,8 +497,12 @@ void MusicPlayer::WriterTask() {
                 }
             }
             stream_start_us = 0;
-            // Woken early by the decoder when playback (re)starts.
-            ulTaskNotifyTake(pdTRUE, Ticks(20));
+            // Stopped / paused: block until Handle() or OpenTrack() changes the
+            // state (WakeWriter) or the decoder adds audio. A 20 ms poll here
+            // (PR #50 log: core 1 state R while locked) kept FreeRTOS from ever
+            // idling the 30 ms tickless light sleep needs. Only a voice hold
+            // still polls, to resume on time when the session ends.
+            ulTaskNotifyTake(pdTRUE, hold ? Ticks(kHoldPollMs) : portMAX_DELAY);
             continue;
         }
         auto codec = Board::GetInstance().GetAudioCodec();
@@ -737,6 +741,15 @@ void MusicPlayer::Handle(const Command& c) {
             }
             break;
     }
+    // Every playback state change happens here (or in OpenTrack): wake the
+    // writer, which blocks without a timeout while nothing plays.
+    WakeWriter();
+}
+
+void MusicPlayer::WakeWriter() {
+    if (TaskHandle_t writer = writer_task_.load(); writer != nullptr) {
+        xTaskNotifyGive(writer);
+    }
 }
 
 void MusicPlayer::Scan() {
@@ -934,6 +947,7 @@ bool MusicPlayer::OpenTrack(int index) {
 
     LoadCover(path, meta);
     state_ = State::kPlaying;
+    WakeWriter();  // also reached from OnTrackEnd (next / repeat), outside Handle
     return true;
 }
 

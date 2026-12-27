@@ -31,6 +31,7 @@ MqttProtocol::MqttProtocol() {
                     if (!protocol->retry_paused_.exchange(true)) {
                         ESP_LOGI(TAG, "No network: MQTT reconnect paused until Wi-Fi connects");
                     }
+                    protocol->ScheduleDropOffline();  // stops esp-mqtt's own retries too
                     return;
                 }
                 if (app.GetDeviceState() == kDeviceStateIdle) {
@@ -101,6 +102,35 @@ bool MqttProtocol::NetworkReady() {
     return esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0;
 }
 
+// PR #51: esp-mqtt reconnects by itself (auto-reconnect, ~15 s) as long as the
+// client exists, so pausing our timer alone left TCP / TLS attempts running
+// offline. Destroy the client on the main task; OnNetworkUp() (or an explicit
+// open: TALK / wake word) creates a fresh one with fresh callbacks.
+void MqttProtocol::ScheduleDropOffline() {
+    auto alive = alive_;
+    Application::GetInstance().Schedule([this, alive]() {
+        if (*alive) {
+            DropClientOffline();
+        }
+    });
+}
+
+void MqttProtocol::DropClientOffline() {
+    if (mqtt_ == nullptr || NetworkReady()) {
+        return;
+    }
+    if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+        // A session is still winding down: look again later (the timer
+        // callback reschedules this while offline).
+        esp_timer_start_once(reconnect_timer_, MQTT_RECONNECT_INTERVAL_MS * 1000);
+        return;
+    }
+    retry_paused_.store(true);
+    esp_timer_stop(reconnect_timer_);
+    ESP_LOGI(TAG, "No network: MQTT client stopped (no background retries) until Wi-Fi connects");
+    mqtt_.reset();
+}
+
 void MqttProtocol::OnNetworkUp() {
     // Only a retry this gate paused: the normal start path (first connect)
     // and a client that is already up are left alone.
@@ -162,6 +192,14 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
     mqtt_->OnDisconnected([this]() {
         if (on_disconnected_ != nullptr) {
             on_disconnected_();
+        }
+        if (!NetworkReady()) {
+            // PR #51: offline, stop the client instead of retrying.
+            if (!retry_paused_.exchange(true)) {
+                ESP_LOGI(TAG, "No network: MQTT reconnect paused until Wi-Fi connects");
+            }
+            ScheduleDropOffline();
+            return;
         }
         ESP_LOGI(TAG, "MQTT disconnected, schedule reconnect in %d seconds",
                  MQTT_RECONNECT_INTERVAL_MS / 1000);
@@ -252,7 +290,7 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
 }
 
 bool MqttProtocol::SendText(const std::string& text) {
-    if (publish_topic_.empty()) {
+    if (publish_topic_.empty() || mqtt_ == nullptr) {  // PR #51: dropped offline
         return false;
     }
     if (!mqtt_->Publish(publish_topic_, text)) {

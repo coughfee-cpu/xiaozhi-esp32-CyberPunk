@@ -600,8 +600,11 @@ private:
             "self.cyberdeck.get_status",
             "Get the Cyberdeck status: active tab, battery percent and charging state, Work/DND "
             "mode, Anya affection and boredom, Wi-Fi, daily steps, MP3 player, the [ RPG ] lane "
-            "summary (zone, job, level, HP, weapon, relic pity, care buff, SD art) and the "
-            "[ TAMA ] pet summary.",
+            "summary (zone, job, level, HP, weapon, relic pity, care buff, SD art), the "
+            "[ TAMA ] pet summary and the power report. power.last_lock is the last screen lock "
+            "on battery: duration (seconds), estimated mA, raw mV change, battery % change, "
+            "light sleep %, steps counted and step-buffer drains. When asked how the last lock "
+            "or standby went, read power.last_lock and report those numbers.",
             PropertyList(), [this](const PropertyList&) -> ReturnValue {
                 static const char* tabs[] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
                 auto cfg = CyberdeckSettings::GetInstance().Get();
@@ -658,7 +661,9 @@ private:
                 if (int32_t t = behavior.temperature_deci_c(); t != AnyaBehaviorManager::kNoTemp) {
                     cJSON_AddNumberToObject(root, "board_temp_c", t / 10.0);
                 }
-                cJSON_AddItemToObject(root, "power", CyberdeckPower::GetInstance().StatusJson());
+                cJSON* power = CyberdeckPower::GetInstance().StatusJson();
+                LogLastLock(power);
+                cJSON_AddItemToObject(root, "power", power);
                 cJSON_AddItemToObject(root, "rpg", RpgGame::GetInstance().SummaryJson());
                 cJSON_AddItemToObject(root, "tama", TamaGame::GetInstance().StatusJson());
                 return root;
@@ -740,6 +745,19 @@ private:
     // holds EXIO7 low for kAmpTestMs while the output stays open, so the reply
     // to this very call is the test tone: silent = low shuts the amp down.
     static constexpr int kAmpTestMs = 6000;
+    // PR #51: get_status logs what it hands the AI for the last lock, so a
+    // missing answer can be told apart from missing data.
+    __attribute__((noinline)) static void LogLastLock(cJSON* power) {
+        cJSON* last = power != nullptr ? cJSON_GetObjectItem(power, "last_lock") : nullptr;
+        if (last == nullptr) {
+            ESP_LOGI(TAG, "get_status: power.last_lock none (no valid lock summary since power-on)");
+            return;
+        }
+        char* text = cJSON_PrintUnformatted(last);
+        ESP_LOGI(TAG, "get_status: power.last_lock %s", text != nullptr ? text : "?");
+        cJSON_free(text);
+    }
+
     __attribute__((noinline)) void RegisterAmpTestTool(McpServer& mcp) {
         mcp.AddTool(
             "self.cyberdeck.speaker_amp_test",
@@ -1318,6 +1336,7 @@ private:
                 m.pct = r.percent;
                 m.curve_pct = r.millivolts > 0 ? BatteryMonitor::MillivoltsToPercent(r.millivolts) : -1;
                 m.charging = r.charging;
+                m.usb = lockpwr::UsbSourceOf(r.usb_host, r.charging);
             }
         };
         // PR #47: the I2S channels behind the codec (both off once both devices
@@ -1533,6 +1552,15 @@ public:
     // uplink audio and the UDP probe's pongs, and the server then closes the
     // session right after the wake greeting. The application sets PERFORMANCE
     // itself before it opens the channel and LOW_POWER once it is closed.
+    // PR #51: "xiao wen" fired 70 ms after "Wake word parked (locked)" and
+    // opened a session while locked. Parking is scheduled on the main task, so
+    // a detection already queued then is dropped here (mic_parked() is set
+    // when the park is decided, before the scheduled stop runs).
+    bool ShouldIgnoreWakeWord() override {
+        auto& power = CyberdeckPower::GetInstance();
+        return power.mic_parked() && power.park_reasons() != 0;
+    }
+
     void SetPowerSaveLevel(PowerSaveLevel level) override {
         auto& app = Application::GetInstance();
         DeviceState state = app.GetDeviceState();

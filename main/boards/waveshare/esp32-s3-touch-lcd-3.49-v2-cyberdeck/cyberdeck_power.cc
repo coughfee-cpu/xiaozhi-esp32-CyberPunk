@@ -194,7 +194,7 @@ void CyberdeckPower::SetScreenAwake(bool awake, const char* source) {
         }
         char line[160];
         snprintf(line, sizeof(line), "Battery lock: %d mV (raw %d) %d %% [curve %d %%] usb %s, lock_start_ms %lld by %s",
-                 mark.mv, mark.raw_mv, mark.pct, mark.curve_pct, mark.charging ? "yes" : "no",
+                 mark.mv, mark.raw_mv, mark.pct, mark.curve_pct, lockpwr::UsbTextOf(mark),
                  static_cast<long long>(now / 1000), lock_source_);
         std::string text(line);
         app.Schedule([this, text]() {
@@ -235,6 +235,9 @@ void CyberdeckPower::SetScreenAwake(bool awake, const char* source) {
             have_lock_mark_ = false;  // a missed lock edge can never reuse this start
         } else {
             text += "\n(no lock mark: battery delta skipped)";
+            text += "\nWake banner: skipped (";
+            text += lockpwr::WakeBannerSkip(false, 0);
+            text += ")";
         }
         app.Schedule([this, text]() {
             ESP_LOGI(TAG, "%s", text.c_str());
@@ -367,6 +370,7 @@ cJSON* CyberdeckPower::StatusJson() {
     cJSON_AddNumberToObject(o, "battery_raw_mv", mark.raw_mv);
     cJSON_AddNumberToObject(o, "battery_percent", mark.pct);
     cJSON_AddBoolToObject(o, "usb_charging", mark.charging);
+    cJSON_AddStringToObject(o, "usb", lockpwr::UsbTextOf(mark));
     cJSON_AddStringToObject(o, "wifi_state", probes_.wifi ? probes_.wifi() : "unknown");
 #if defined(CONFIG_BT_ENABLED) && CONFIG_BT_ENABLED
     cJSON_AddStringToObject(o, "ble_state", CyberdeckSettings::GetInstance().Get().bt_enabled ? "on" : "off");
@@ -412,6 +416,7 @@ cJSON* CyberdeckPower::StatusJson() {
         cJSON_AddNumberToObject(l, "estimated_ma", last.ma);
         cJSON_AddNumberToObject(l, "light_sleep_permille", last.sleep_permille);
         cJSON_AddNumberToObject(l, "steps", last.steps);
+        cJSON_AddNumberToObject(l, "step_buffer_drains", last.drains);
         cJSON_AddItemToObject(o, "last_lock", l);
     }
     if (have_wake_mark_) {
@@ -707,7 +712,7 @@ void CyberdeckPower::LogLockState(int64_t locked_for_us) {
              awake_held ? "HELD" : "free", audio_held ? "HELD" : "free",
              MusicPlayer::GetInstance().state() == MusicPlayer::State::kPlaying ? "playing" : "off");
     {
-        char sleep_line[128];
+        char sleep_line[160];
         char fifo_line[200];
         FormatLockLines(sleep_line, sizeof(sleep_line), fifo_line, sizeof(fifo_line), locked_for_us / 1000, SleepNow(),
                         nullptr);
@@ -723,13 +728,15 @@ void CyberdeckPower::LogLockState(int64_t locked_for_us) {
 
 lockpwr::SleepMark CyberdeckPower::SleepNow() {
     lockpwr::SleepMark m;
+    m.attempts = g_sleep.attempts;
     m.entries = g_sleep.entries;
     m.ms = g_sleep.ms;
     return m;
 }
 
 void CyberdeckPower::FormatLockLines(char* sleep_line, size_t sleep_len, char* fifo_line, size_t fifo_len,
-                                     int64_t locked_ms, lockpwr::SleepMark now_mark, int64_t* steps_out) {
+                                     int64_t locked_ms, lockpwr::SleepMark now_mark, int64_t* steps_out,
+                                     uint32_t* drains_out) {
     if (sleep_counter_) {
         lockpwr::FormatSleep(sleep_line, sleep_len, sleep_at_lock_, now_mark, locked_ms);
     } else {
@@ -749,6 +756,9 @@ void CyberdeckPower::FormatLockLines(char* sleep_line, size_t sleep_len, char* f
     if (steps_out != nullptr) {
         *steps_out = steps;
     }
+    if (drains_out != nullptr) {
+        *drains_out = fifo ? f.drains : 0;
+    }
 }
 
 // PR #50: the wake's sleep / step lines, the RTC summary and (locks of 10 min or
@@ -757,10 +767,12 @@ void CyberdeckPower::BuildWakeSummary(std::string& text, const lockpwr::BatteryM
                                       const lockpwr::DrainEstimate& est, int64_t secs, int64_t now) {
     const int64_t locked_ms = (now - lock_us_) / 1000;
     const lockpwr::SleepMark sleep_now = SleepNow();
-    char sleep_line[128];
+    char sleep_line[160];
     char fifo_line[200];
     int64_t steps = 0;
-    FormatLockLines(sleep_line, sizeof(sleep_line), fifo_line, sizeof(fifo_line), locked_ms, sleep_now, &steps);
+    uint32_t drains = 0;
+    FormatLockLines(sleep_line, sizeof(sleep_line), fifo_line, sizeof(fifo_line), locked_ms, sleep_now, &steps,
+                    &drains);
     text += "\nLock summary: ";
     text += sleep_line;
     text += "\nLock summary: ";
@@ -774,9 +786,11 @@ void CyberdeckPower::BuildWakeSummary(std::string& text, const lockpwr::BatteryM
     sum.sleep_permille = static_cast<int16_t>(
         sleep_counter_ ? lockpwr::SleepPermille(sleep_now.ms - sleep_at_lock_.ms, locked_ms) : -1);
     sum.steps = static_cast<uint32_t>(steps > 0 ? steps : 0);
+    sum.drains = static_cast<uint16_t>(drains > 0xFFFF ? 0xFFFF : drains);
     lockpwr::SealLockSummary(sum);
     memcpy(g_last_lock_words, &sum, sizeof(sum));
-    if (secs >= lockpwr::kLockNoticeMinSecs) {
+    const char* skip = lockpwr::WakeBannerSkip(true, secs);
+    if (skip == nullptr) {
         char notice[112];
         lockpwr::FormatLockNotice(notice, sizeof(notice), sum);
         text += "\n";
@@ -786,7 +800,14 @@ void CyberdeckPower::BuildWakeSummary(std::string& text, const lockpwr::BatteryM
             auto* display = Board::GetInstance().GetDisplay();
             if (display != nullptr) {
                 display->ShowNotification(shown, 5000);
+                ESP_LOGI(TAG, "Wake banner: shown (%s)", shown.c_str());
+            } else {
+                ESP_LOGI(TAG, "Wake banner: skipped (no display)");
             }
         });
+    } else {
+        char line[96];
+        snprintf(line, sizeof(line), "\nWake banner: skipped (%s, locked %lld s)", skip, static_cast<long long>(secs));
+        text += line;
     }
 }

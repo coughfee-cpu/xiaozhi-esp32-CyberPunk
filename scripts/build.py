@@ -1946,7 +1946,7 @@ def main(argv: Optional[list[str]] = None) -> None:
         metavar="PINYIN",
         help=(
             "With --wake-word custom: MultiNet phrase(s) in pinyin; separate "
-            "aliases with commas, e.g. 'hi xiao wen,xiao wen,hi a ni ya,a ni ya'"
+            "aliases with commas, e.g. 'hai xiao wen,xiao wen,hai a ni ya,a ni ya'"
         ),
     )
     parser.add_argument(

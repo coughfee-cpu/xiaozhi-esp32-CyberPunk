@@ -10,7 +10,7 @@ Build (the same command the CI `cyberdeck` job runs):
 ```sh
 python3 scripts/build.py waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck \
     --wake-word custom \
-    --custom-wake-word "hi xiao wen,xiao wen,hi a ni ya,a ni ya" \
+    --custom-wake-word "hai xiao wen,xiao wen,hai a ni ya,a ni ya" \
     --custom-wake-word-display "小雯"
 ```
 
@@ -36,7 +36,7 @@ I2S peripheral, not LEDC.
 The build parameters above select the ESP-SR MultiNet (`mn7_cn`) custom wake word with
 four aliases. The repository keeps wake-word settings out of board `config.json` files,
 so they are passed to `scripts/build.py` instead:
-`"hi xiao wen,xiao wen,hi a ni ya,a ni ya"`. Saying **"Hi 小雯"**, **"小雯"**,
+`"hai xiao wen,xiao wen,hai a ni ya,a ni ya"`. Saying **"Hi 小雯"**, **"小雯"**,
 **"Hi Anya"** or **"Anya"** wakes the assistant. `CustomWakeWord` splits the list on
 commas and registers each alias as its own MultiNet command.
 The CI build also passes `--custom-wake-word-threshold 30` (default 20) so these short
@@ -226,6 +226,40 @@ ES7210 reference channel. The Cyberdeck differences are:
      (speaker open)` before the sound.
   4. *Overnight:* lock on battery as before; on wake read the note (or `power.last_lock`) and
      compare the mA with the previous ~33 mA, and check `sleep` is high (90 %+).
+
+- **Light sleep, banner, offline fixes (PR #51)**, from the PR #50 COM3 log (light sleep
+  0.0 % on every lock):
+  - the MP3 player's speaker task no longer wakes every 20 ms when nothing plays (that kept
+    the chip from ever light-sleeping); it sleeps until PLAY / a state change wakes it;
+  - lock dumps say `light sleep N % (attempts A, slept S, ...)`: `attempts 0` means FreeRTOS
+    never idled 30 ms (a busy task), `slept 0` with attempts means every sleep was too short;
+  - **with a PC on the USB port the chip stays awake on purpose** (`usb_serial_jtag` lock in the
+    dumps, so COM3 keeps logging); unplug it (or use a wall charger) to measure the lock. The
+    battery lines say `usb yes (host)` (PC frames seen) or `usb yes (voltage)` (the voltage
+    guess, e.g. a wall charger), and a reboot on USB no longer reads 98 %;
+  - the wake banner is no longer wiped by the clock refresh, and every wake logs
+    `Wake banner: shown` or `skipped (<reason>)`; `get_status` logs the `power.last_lock` it
+    returns (with `step_buffer_drains`), and its description tells Anya about it;
+  - offline, the MQTT client is stopped (no hidden retries every 15 s); it restarts when Wi-Fi
+    connects;
+  - wake phrases are now `hai xiao wen, xiao wen, hai a ni ya, a ni ya` (MultiNet rejected
+    the old `hi ...` spellings), and a detection that arrives just after the wake word was
+    parked (lock) is ignored instead of opening a session;
+  - a successful EAT / SNACK / USE in FEED plays the success chirp.
+
+  **Post-flash board test (PR #51):**
+  1. *Light sleep on battery:* unplug USB, lock for >= 10 min, wake: the banner should show and
+     stay ~5 s with `sleep` well above 0 %. Then ask Anya how the last lock went (she reads
+     `power.last_lock`).
+  2. *On COM3:* lock: the dump lists `usb_serial_jtag` as a held lock and `light sleep 0.0 %
+     (attempts ...)`; that is expected with a PC attached. Battery lines say `usb yes (host)`.
+  3. *Offline:* turn Wi-Fi off in [ SET ]: one `MQTT client stopped` line, then no MQTT lines
+     every 15 s. TALK shows one immediate "can't connect". Turn Wi-Fi on: `Network up:
+     reconnecting to MQTT server now`.
+  4. *Wake words:* "Hi 小雯", "小雯", "Hi Anya", "Anya" each wake her (no `invalid command` at
+     boot); lock right after speaking: no session starts while locked (`Wake word ignored:
+     parked by the board` if one was queued).
+  5. *FEED:* EAT a ration: a chirp after the button pop.
 
 ### Boot and voice sessions
 

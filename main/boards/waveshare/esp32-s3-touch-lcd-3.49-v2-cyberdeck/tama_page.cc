@@ -102,6 +102,11 @@ enum Action : uint8_t {
     kActLoveSel,       // RELATIONS: select a character (PR #42), arg: npc
 };
 
+// PR #51: the FEED actions that chirp (kSparkle) when the engine accepts them.
+constexpr bool FeedChirps(uint8_t action, bool ok) {
+    return ok && (action == kActFeed || action == kActSnack || action == kActUseSupp);
+}
+
 void NoScroll(lv_obj_t* obj) {
     lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_OFF);
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
@@ -1686,7 +1691,7 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
         // it mid-dispatch: the next Tick() rebuilds instead (rule 24).
         return;
     }
-    TamaGame::GetInstance().Do([action, arg](Engine& eng) -> Result {
+    const Result res = TamaGame::GetInstance().Do([action, arg](Engine& eng) -> Result {
         switch (action) {
             case kActFeed: return eng.Feed(arg);
             case kActSnack: return eng.Snack(arg);
@@ -1713,6 +1718,12 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
             default: return Result{};
         }
     });
+    // PR #51: a successful EAT / SNACK / USE chirps (FEED was silent next to
+    // TRAIN's hit / win sounds). Refusals keep the refuse shake, no chirp. The
+    // owner's SFX gate still applies (StateAllowsSfx, music, clip, DND).
+    if (FeedChirps(action, res.ok)) {
+        self->PlaySfx(Sfx::kSparkle);
+    }
     // The panel refreshes on the next Tick() from the new state.
 }
 
