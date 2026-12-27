@@ -436,6 +436,47 @@ inline bool ClipMatches(const char* file, const char* event) {
     return false;
 }
 
+
+// ------------------------------------------------------------- speaker amp
+// PR #50: TCA9554 EXIO7 is the speaker amplifier's control pin (Waveshare's V2
+// demo calls it NS_MODE and drives it high; AUDIO_CODEC_PA_PIN is NC). It used
+// to stay high forever, so the class-D amp idled through every screen lock.
+// Now it follows the codec output, and only a real close turns it off:
+// - kOpenOutput: codec open -> EXIO7 high (if it was low) -> a short settle
+//   -> the 60 ms DMA silence -> audio. The DAC is biased before the amp
+//   wakes, so there is no pop, and the first word is not clipped.
+// - kCloseOutput: EXIO7 low -> codec close. That step only runs while
+//   keep_output is off (screen locked, PlanCloseOutput); awake, the output
+//   close is deferred and the amp stays on, so TAMA / UI sounds stay instant.
+// - Boot: high (Tca9554Latch), on = true.
+// - A test override (MCP self.cyberdeck.speaker_amp_test) holds the pin low for
+//   a few seconds without changing `on`, to prove on the device that low really
+//   silences the amp.
+// Settle after raising EXIO7, before the priming silence (only on the first
+// sound after a lock; the pin is already high while the screen is awake).
+constexpr int kAmpSettleMs = 20;
+
+struct AmpGate {
+    bool on = true;         // what the codec output wants (EXIO7 high)
+    bool test_low = false;  // speaker_amp_test: pin forced low
+    // Called right after the codec output opened. True = raise the pin now
+    // (and settle before the priming silence).
+    bool OnOutputOpened() {
+        if (on) return false;
+        on = true;
+        return !test_low;
+    }
+    // Called right before the codec output closes. True = drop the pin first.
+    // Never while keep_output (awake): that close is deferred anyway.
+    bool OnOutputClosing(bool keep_output) {
+        if (!on || keep_output) return false;
+        on = false;
+        return !test_low;
+    }
+    // The level the pin should have now.
+    bool pin_high() const { return on && !test_low; }
+};
+
 }  // namespace audioguard
 
 #endif  // CYBERDECK_AUDIO_GUARD_H

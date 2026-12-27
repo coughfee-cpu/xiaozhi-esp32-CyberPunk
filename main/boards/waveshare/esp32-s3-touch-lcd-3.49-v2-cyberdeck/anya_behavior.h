@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <climits>
+#include <mutex>
 #include <cstdint>
 #include <string>
 
@@ -14,6 +15,7 @@
 
 class CyberdeckDisplay;
 #include "deck_sensors.h"
+#include "lock_power.h"
 class BatteryMonitor;
 
 // Clinginess, boredom & nickname engine for Cyberpunk Anya / 小雯.
@@ -69,6 +71,10 @@ public:
     // XiaoZhi emotion name ("angry", "crying", "thinking", ...) -> mood.
     // Returns false for emotions that keep the current mood (e.g. "neutral").
     static bool MoodForEmotion(const char* emotion, Mood& mood);
+
+    // PR #50: this lock's FIFO drain counters and the steps they counted (any
+    // task; the lock dumps and the wake summary read them).
+    void LockStepStats(lockpwr::FifoStats& stats, int64_t& steps, bool& fifo);
 
     static AnyaBehaviorManager& GetInstance() {
         static AnyaBehaviorManager instance;
@@ -164,6 +170,8 @@ private:
     StepDetector locked_steps_;     // fed with the FIFO's 31.25 Hz samples
     FifoClock fifo_clock_{Qmi8658::kLowPowerSampleMs};  // sample-counted FIFO timestamps
     int64_t locked_step_total_ = 0; // steps counted while this lock lasts (log)
+    std::mutex lock_stats_mutex_;   // PR #50: fifo_stats_ / locked_step_total_ for other tasks
+    lockpwr::FifoStats fifo_stats_;
     int32_t fifo_mag_[Qmi8658::kFifoSamples] = {};
     int slow_ticks_ = 0;            // seconds since the last locked 60 s tick
     bool tama_due_ = false;         // tick TAMA on the next second (just unlocked)

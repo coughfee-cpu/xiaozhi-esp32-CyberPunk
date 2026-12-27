@@ -123,7 +123,11 @@ void AnyaBehaviorManager::SetLowPower(bool low_power) {
         fifo_steps_ = imu_ != nullptr && imu_->EnterLowPower();
         locked_steps_ = StepDetector(lockpwr::kLockStepAlpha);
         fifo_clock_.Reset();
-        locked_step_total_ = 0;
+        {
+            std::lock_guard<std::mutex> lock(lock_stats_mutex_);
+            locked_step_total_ = 0;
+            fifo_stats_ = lockpwr::FifoStats();
+        }
         last_fifo_drain_us_ = esp_timer_get_time();
         ESP_LOGI(TAG, "Screen locked: IMU %s",
                  fifo_steps_ ? "accel 31.25 Hz FIFO, steps drained every 3 s, 1 Hz loop"
@@ -161,8 +165,15 @@ void AnyaBehaviorManager::DrainStepFifo() {
     if (!fifo_steps_ || imu_ == nullptr) {
         return;
     }
-    last_fifo_drain_us_ = esp_timer_get_time();
+    const int64_t drain_us = esp_timer_get_time();
+    const uint32_t gap_ms = static_cast<uint32_t>((drain_us - last_fifo_drain_us_) / 1000);
+    last_fifo_drain_us_ = drain_us;
     int n = imu_->ReadFifoMagnitudes(fifo_mag_, Qmi8658::kFifoSamples);
+    {
+        // PR #50: drains during light sleep must stay on time (no full FIFO).
+        std::lock_guard<std::mutex> lock(lock_stats_mutex_);
+        fifo_stats_.OnDrain(n, gap_ms, Qmi8658::kFifoSamples, Qmi8658::kLowPowerSampleMs);
+    }
     if (n <= 0) {
         return;
     }
@@ -174,8 +185,20 @@ void AnyaBehaviorManager::DrainStepFifo() {
     for (int i = 0; i < n; i++, t += Qmi8658::kLowPowerSampleMs) {
         added += locked_steps_.Feed(fifo_mag_[i], t);
     }
-    locked_step_total_ += added;
+    {
+        std::lock_guard<std::mutex> lock(lock_stats_mutex_);
+        locked_step_total_ += added;
+    }
     AddSteps(added, now_us);
+}
+
+static_assert(Qmi8658::kFifoSamples == lockpwr::kLockFifoSamples, "lock_power.h FIFO depth");
+
+void AnyaBehaviorManager::LockStepStats(lockpwr::FifoStats& stats, int64_t& steps, bool& fifo) {
+    std::lock_guard<std::mutex> lock(lock_stats_mutex_);
+    stats = fifo_stats_;
+    steps = locked_step_total_;
+    fifo = fifo_steps_;
 }
 
 bool AnyaBehaviorManager::IsQuietHours() const {

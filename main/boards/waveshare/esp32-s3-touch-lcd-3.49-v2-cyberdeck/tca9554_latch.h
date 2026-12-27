@@ -45,6 +45,7 @@ inline bool DrivesHigh(Regs live, uint8_t pin) {
 #ifdef ESP_PLATFORM
 #include <driver/i2c_master.h>
 #include <esp_err.h>
+#include <mutex>
 
 class Tca9554Latch {
 public:
@@ -53,12 +54,18 @@ public:
     bool Init(i2c_master_bus_handle_t bus, uint8_t addr, uint8_t high, uint8_t low);
     // Drives `pins` (already outputs) to `level`. Read-modify-write on the cached
     // output register, so other pins never change.
+    // PR #50: serialised (the codec's speaker amp control, EXIO7, now runs on
+    // audio tasks next to the PWR / lock paths' EXIO1 / EXIO6 writes).
     esp_err_t Set(uint8_t pins, bool level);
+    // PR #50: the chip's output latch and the pins' actual levels (input
+    // register), for the amp diagnostics. Never writes anything.
+    esp_err_t ReadBack(uint8_t* output, uint8_t* input);
     bool ok() const { return dev_ != nullptr; }
 
 private:
     i2c_master_dev_handle_t dev_ = nullptr;
     tca9554::Regs regs_{0xFF, 0xFF};
+    std::mutex mutex_;
     esp_err_t Write(uint8_t reg, uint8_t value);
     esp_err_t Read(uint8_t reg, uint8_t* value);
 };

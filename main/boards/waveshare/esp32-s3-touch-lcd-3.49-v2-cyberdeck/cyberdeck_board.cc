@@ -95,6 +95,7 @@ private:
     int64_t pwr_arm_high_since_ = -1;
     std::atomic<bool> shutting_down_{false};  // power-off started: PWR ignored
     bool network_started_ = false;
+    esp_timer_handle_t amp_test_timer_ = nullptr;  // PR #50 speaker_amp_test
 
     void InitializeI2c() {
         i2c_master_bus_config_t cfg = {};
@@ -711,6 +712,7 @@ private:
         RegisterRpgChestTool(mcp);
         RegisterRpgActionTool(mcp);
         RegisterGameVoiceTool(mcp);
+        RegisterAmpTestTool(mcp);
         RegisterAudioTools();
     }
 
@@ -730,6 +732,44 @@ private:
                 CyberdeckSettings::GetInstance().SetGameVoiceWake(on);
                 CyberdeckPower::GetInstance().Update();
                 return std::string(on ? "game voice wake on" : "game voice wake off");
+            });
+    }
+
+    // PR #50: on-device check that EXIO7 low really silences the speaker amp
+    // (the pin is named NS_MODE in Waveshare's demo; no schematic in hand). It
+    // holds EXIO7 low for kAmpTestMs while the output stays open, so the reply
+    // to this very call is the test tone: silent = low shuts the amp down.
+    static constexpr int kAmpTestMs = 6000;
+    __attribute__((noinline)) void RegisterAmpTestTool(McpServer& mcp) {
+        mcp.AddTool(
+            "self.cyberdeck.speaker_amp_test",
+            "Hardware check of the speaker amplifier switch (TCA9554 EXIO7). Holds the amp pin low for "
+            "6 seconds, then restores it. Say the returned sentence: if the user can hear it, the pin does "
+            "not switch the amp off (report that); if it is silent, the lock-time amp shutdown works. "
+            "Only when the user asks for the speaker amp test.",
+            PropertyList(), [this](const PropertyList&) -> ReturnValue {
+                auto* codec = static_cast<CyberdeckAudioCodec*>(GetAudioCodec());
+                codec->AmpTest(true);
+                if (amp_test_timer_ == nullptr) {
+                    esp_timer_create_args_t args = {};
+                    args.callback = [](void*) {
+                        Application::GetInstance().Schedule([]() {
+                            static_cast<CyberdeckAudioCodec*>(Board::GetInstance().GetAudioCodec())->AmpTest(false);
+                        });
+                    };
+                    args.name = "amp_test";
+                    esp_timer_create(&args, &amp_test_timer_);
+                }
+                if (amp_test_timer_ != nullptr) {
+                    esp_timer_stop(amp_test_timer_);
+                    esp_timer_start_once(amp_test_timer_, kAmpTestMs * 1000LL);
+                } else {
+                    codec->AmpTest(false);
+                    return std::string("amp test could not start (no timer)");
+                }
+                return std::string(
+                    "Speaker amp test running: the amp pin is low for 6 seconds. If you can hear this sentence, "
+                    "the pin does not switch the amplifier off.");
             });
     }
 
@@ -1289,6 +1329,13 @@ private:
         p.keep_output = [this](bool keep) {
             static_cast<CyberdeckAudioCodec*>(GetAudioCodec())->SetKeepOutputWithInput(keep);
         };
+        p.lock_steps = [](lockpwr::FifoStats& stats, int64_t& steps, bool& fifo) {
+            AnyaBehaviorManager::GetInstance().LockStepStats(stats, steps, fifo);
+        };
+        p.amp = [this]() -> const char* {
+            return static_cast<CyberdeckAudioCodec*>(GetAudioCodec())->amp_high() ? "on (EXIO7 high)"
+                                                                                   : "off (EXIO7 low)";
+        };
         p.wifi = [this]() -> const char* {
             if (!CyberdeckSettings::GetInstance().Get().wifi_enabled || !network_started_) {
                 return "off";
@@ -1551,6 +1598,24 @@ public:
             return true;
         }();
         (void)keep_set;
+        // PR #50: TCA9554 EXIO7 = the speaker amp (audio_guard.h AmpGate): low
+        // only while locked with the speaker closed. Read-modify-write through
+        // Tca9554Latch (EXIO6, the power hold, is never touched); the readback
+        // shows the pin's real level in the log.
+        static const bool amp_set = [this] {
+            audio_codec.SetAmpControl([this](bool high, const char* why) {
+                SetExio(EXIO_AUX, high ? 1 : 0, "EXIO7 (speaker amp)");
+                uint8_t out = 0, in = 0;
+                if (io_expander_.ok() && io_expander_.ReadBack(&out, &in) == ESP_OK) {
+                    ESP_LOGI(TAG, "Speaker amp: EXIO7 %s (%s), readback out 0x%02X pin %s", high ? "high" : "low",
+                             why, out, (in & EXIO_AUX) != 0 ? "high" : "low");
+                } else {
+                    ESP_LOGI(TAG, "Speaker amp: EXIO7 %s (%s), readback failed", high ? "high" : "low", why);
+                }
+            });
+            return true;
+        }();
+        (void)amp_set;
         return &audio_codec;
     }
 
