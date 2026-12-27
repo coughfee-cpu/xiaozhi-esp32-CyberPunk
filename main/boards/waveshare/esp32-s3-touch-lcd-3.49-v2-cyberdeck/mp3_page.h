@@ -12,9 +12,8 @@
 //   cover 96x96 | title / artist / album / seek bar | visualizer 200x100
 //   PREV  PLAY  NEXT  RPT                         VIZ [radio icon] [SD card icon]
 // RADIO opens a list of the built-in stations (OnlineAudio); SD CARD leaves
-// online mode for the microSD playlist. Radio DJ Host Mode is voice-only
-// (self.audio.start_dj_session): there is no DJ button. Streams show their
-// source (RADIO / PODCAST / ONLINE), LIVE
+// online mode for the microSD playlist (there is no DJ mode since PR #58).
+// Streams show their source (RADIO / PODCAST / ONLINE), LIVE
 // instead of a duration and BUFFERING while the network catches up.
 // Build() and Tick() run in the LVGL task with the display lock held.
 class Mp3Page {

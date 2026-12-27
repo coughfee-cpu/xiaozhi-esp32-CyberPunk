@@ -187,7 +187,7 @@ void Mp3Page::Build(lv_obj_t* page) {
     // Source toggles as padded icon buttons (24 px pixel icons in 60 x 44):
     // RADIO opens the station list; SD CARD leaves online mode (radio / podcast
     // / music API) for the microSD playlist. The active source is a filled
-    // tile. DJ mode is voice-only (self.audio.start_dj_session).
+    // tile. (PR #58: Radio DJ Host Mode was removed.)
     BuildSourceIcons();
     radio_btn_ = Button(page, src_icon_px_ != nullptr ? "" : "RADIO", 514, 106, 60, 44, kCyan, kBtnRadio,
                         OnButton, this);

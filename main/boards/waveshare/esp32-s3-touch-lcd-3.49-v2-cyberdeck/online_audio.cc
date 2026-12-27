@@ -8,7 +8,6 @@
 #include <cJSON.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
-#include <esp_random.h>
 #include <esp_timer.h>
 #include <freertos/task.h>
 
@@ -23,15 +22,12 @@
 
 #define TAG "OnlineAudio"
 
-using stream_util::DjCue;
 using stream_util::MusicApi;
 
 namespace {
 
 constexpr size_t kJsonMax = 128 * 1024;
 constexpr size_t kRssMax = 3 * 1024 * 1024;  // stop reading a feed after 3 MB
-constexpr int64_t kDjRadioTalkGapUs = 10LL * 60 * 1000 * 1000;
-constexpr uint32_t kDjGateMs = 20000;
 const char* const kRadioBrowserHosts[] = {"de1.api.radio-browser.info", "de2.api.radio-browser.info",
                                           "fi1.api.radio-browser.info", "nl1.api.radio-browser.info"};
 
@@ -85,18 +81,6 @@ std::string JsonNames(const cJSON* v) {
     return out;
 }
 
-std::string LocalHhMm() {
-    time_t now = time(nullptr);
-    struct tm tm_now = {};
-    localtime_r(&now, &tm_now);
-    if (tm_now.tm_year + 1900 < 2024) {
-        return "";
-    }
-    char buf[8];
-    snprintf(buf, sizeof(buf), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
-    return buf;
-}
-
 bool NetworkUsable() {
     return CyberdeckSettings::GetInstance().Get().wifi_enabled;
 }
@@ -138,11 +122,6 @@ void OnlineAudio::Start() {
     player.SetStreamSkipHandler([](int dir) { OnlineAudio::GetInstance().Post(JobKind::kSkip, "", dir); });
     player.SetTrackEndHandler([](bool was_stream) { return OnlineAudio::GetInstance().OnTrackEnd(was_stream); });
     ImportSdConfig();
-}
-
-void OnlineAudio::SetStatusProvider(std::function<void(int&, int&)> provider) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    status_provider_ = std::move(provider);
 }
 
 void OnlineAudio::Post(JobKind kind, const std::string& query, int arg) {
@@ -188,14 +167,14 @@ OnlineAudio::Outcome OnlineAudio::Run(JobKind kind, const std::string& query, in
 void OnlineAudio::WorkerTask() {
     while (true) {
         Job* job = nullptr;
-        if (xQueueReceive(queue_, &job, Ticks(1000)) == pdTRUE && job != nullptr) {
+        // PR #58: blocks until a job arrives (the DJ radio check woke it every second).
+        if (xQueueReceive(queue_, &job, portMAX_DELAY) == pdTRUE && job != nullptr) {
             Handle(*job);
             if (job->result != nullptr) {
                 xSemaphoreGive(job->result->done);
             }
             delete job;
         }
-        DjTick();
     }
 }
 
@@ -225,23 +204,6 @@ void OnlineAudio::Handle(Job& job) {
         case JobKind::kSkip:
             Skip(job.arg);
             return;
-        case JobKind::kDjNext: {
-            // A DJ stream track ended: introduce and play the next queue item.
-            size_t next;
-            Item item;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (items_.empty()) {
-                    MusicPlayer::GetInstance().Stop();
-                    return;
-                }
-                next = static_cast<size_t>(item_index_ + 1) % items_.size();
-                item = items_[next];
-            }
-            DjAnnounce(DjCue::kNext, item.title, item.artist);
-            out = PlayItem(next);
-            break;
-        }
         case JobKind::kNotify:
             Notify(job.query);
             return;
@@ -841,25 +803,6 @@ bool OnlineAudio::OnTrackEnd(bool was_stream) {
         std::lock_guard<std::mutex> lock(mutex_);
         kind = queue_kind_;
     }
-    if (dj_active_) {
-        if (!was_stream) {
-            auto& player = MusicPlayer::GetInstance();
-            int pick = PickSdTrack(player.GetInfo().index);
-            if (pick < 0) {
-                return false;
-            }
-            auto paths = player.GetTrackPaths();
-            auto label = MusicPlayer::DescribeTrack(paths[pick], true);
-            dj_sd_last_ = pick;
-            DjAnnounce(DjCue::kNext, label.title, label.artist);
-            player.PlayIndex(pick);
-            return true;
-        }
-        if (kind == "music" || kind == "podcast") {
-            Post(JobKind::kDjNext);
-            return true;
-        }
-    }
     if (!was_stream) {
         return false;
     }
@@ -874,139 +817,6 @@ bool OnlineAudio::OnTrackEnd(bool was_stream) {
     return false;
 }
 
-// ============================================================== DJ
-
-int OnlineAudio::PickSdTrack(int after) {
-    auto paths = MusicPlayer::GetInstance().GetTrackPaths();
-    const int n = static_cast<int>(paths.size());
-    if (n == 0) {
-        return -1;
-    }
-    if (n == 1) {
-        return 0;
-    }
-    // Shuffle, but never the same track twice in a row.
-    int pick = static_cast<int>(esp_random() % static_cast<uint32_t>(n));
-    if (pick == after || pick == dj_sd_last_) {
-        pick = (pick + 1 + static_cast<int>(esp_random() % static_cast<uint32_t>(n - 1))) % n;
-    }
-    return pick;
-}
-
-void OnlineAudio::DjAnnounce(DjCue cue, const std::string& title, const std::string& artist) {
-    auto cfg = CyberdeckSettings::GetInstance().Get();
-    auto& app = Application::GetInstance();
-    if (!dj_active_ || cfg.dnd || !cfg.wifi_enabled || app.GetDeviceState() != kDeviceStateIdle) {
-        return;  // quiet transition: just play
-    }
-    int battery = -1, steps = -1;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (status_provider_) {
-            status_provider_(battery, steps);
-        }
-    }
-    std::string prompt = stream_util::DjPrompt(cue, title, artist, LocalHhMm(), battery, steps);
-    ESP_LOGI(TAG, "DJ: %s", prompt.c_str());
-    dj_last_talk_us_ = esp_timer_get_time();
-    // Music waits behind the gate until Anya's reply is over, and the session
-    // ends right after it (no listening turn), so the next track starts.
-    MusicPlayer::GetInstance().ArmVoiceGate(kDjGateMs);
-    app.WakeWordInvoke(prompt);
-    app.EndConversationAfterSpeech();
-}
-
-void OnlineAudio::DjTick() {
-    if (!dj_active_ || static_cast<DjSource>(dj_source_.load()) != DjSource::kRadio) {
-        return;
-    }
-    auto& player = MusicPlayer::GetInstance();
-    if (!player.streaming() || !player.stream_live() || player.state() != MusicPlayer::State::kPlaying) {
-        return;
-    }
-    uint32_t v = player.stream_meta_version();
-    if (v == dj_meta_seen_) {
-        return;
-    }
-    if (esp_timer_get_time() - dj_last_talk_us_ < kDjRadioTalkGapUs) {
-        return;  // keep the title change for later; talk at most every 10 min
-    }
-    dj_meta_seen_ = v;
-    auto info = player.GetInfo();
-    if (!info.title.empty()) {
-        DjAnnounce(DjCue::kRadio, info.title, info.artist);
-    }
-}
-
-std::string OnlineAudio::StartDj(DjSource source, const std::string& query) {
-    auto& player = MusicPlayer::GetInstance();
-    if (player.streaming()) {
-        // A live station (or any stream) is playing: stop it cleanly first,
-        // so the session starts from a known state instead of racing it.
-        // Commands run in order on the player task, so the new source below
-        // always comes after the stop.
-        ESP_LOGI(TAG, "DJ: stopping the current stream before the show");
-        epoch_++;
-        ClearQueue();
-        player.ExitStream();
-    }
-    dj_active_ = true;
-    dj_source_ = static_cast<uint8_t>(source);
-    dj_last_talk_us_ = esp_timer_get_time();
-    dj_meta_seen_ = player.stream_meta_version();
-    int battery = -1, steps = -1;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (status_provider_) status_provider_(battery, steps);
-    }
-    std::string title, artist, detail;
-    if (source == DjSource::kSd) {
-        int pick = PickSdTrack(player.GetInfo().index);
-        if (pick < 0) {
-            dj_active_ = false;
-            return "error: no music on the SD card; try source radio, music or podcast";
-        }
-        auto paths = player.GetTrackPaths();
-        auto label = MusicPlayer::DescribeTrack(paths[pick], true);
-        title = label.title;
-        artist = label.artist;
-        dj_sd_last_ = pick;
-        player.ArmVoiceGate(kDjGateMs);
-        player.PlayIndex(pick);
-    } else {
-        player.ArmVoiceGate(kDjGateMs);
-        Outcome out = source == DjSource::kRadio     ? PlayRadio(query, 0, 6000)
-                      : source == DjSource::kPodcast ? PlayPodcast(query, 1, 8000)
-                                                     : PlayMusic(query, 6000);
-        if (!out.ok) {
-            dj_active_ = false;
-            return "error: " + out.detail;
-        }
-        title = out.pending ? query : out.title;
-        artist = out.artist;
-        detail = out.detail;
-    }
-    std::string hhmm = LocalHhMm();
-    std::string brief =
-        "DJ mode is ON. Speak now as Anya, a late-night cyberpunk radio DJ: open the show in "
-        "character (one or two lively sentences";
-    if (!hhmm.empty()) brief += ", it's " + hhmm;
-    if (battery >= 0) brief += ", battery " + std::to_string(battery) + "%";
-    if (steps >= 0) brief += ", " + std::to_string(steps) + " steps today";
-    brief += "), add one fun music fact, then introduce the first ";
-    brief += source == DjSource::kRadio ? "station: " : source == DjSource::kPodcast ? "episode: " : "track: ";
-    brief += title.empty() ? "a surprise" : title;
-    if (!artist.empty()) brief += " by " + artist;
-    if (!detail.empty() && source != DjSource::kSd) brief += " (" + detail + ")";
-    brief += ". Keep it under 20 seconds: the music starts when you finish. Between tracks the "
-             "device will send [DJ_NEXT] / [DJ_RADIO] cues; answer each with a short DJ transition.";
-    return brief;
-}
-
-void OnlineAudio::StopDj() {
-    dj_active_ = false;
-}
-
 void OnlineAudio::ClearQueue() {
     std::lock_guard<std::mutex> lock(mutex_);
     items_.clear();
@@ -1018,36 +828,7 @@ void OnlineAudio::ClearQueue() {
 void OnlineAudio::ExitToSd() {
     ESP_LOGI(TAG, "Exit online audio: back to the microSD playlist");
     epoch_++;
-    dj_active_ = false;
     ClearQueue();
-    auto& player = MusicPlayer::GetInstance();
-    player.ArmVoiceGate(0);  // drop a pending DJ intro gate (expires at once)
-    player.ExitStream();
+    MusicPlayer::GetInstance().ExitStream();
 }
 
-std::string OnlineAudio::DjSkip() {
-    auto& player = MusicPlayer::GetInstance();
-    if (!player.streaming()) {
-        int pick = PickSdTrack(player.GetInfo().index);
-        if (pick < 0) {
-            return "";
-        }
-        auto paths = player.GetTrackPaths();
-        auto label = MusicPlayer::DescribeTrack(paths[pick], true);
-        dj_sd_last_ = pick;
-        player.ArmVoiceGate(kDjGateMs);
-        player.PlayIndex(pick);
-        return label.artist.empty() ? label.title : label.title + " by " + label.artist;
-    }
-    std::string next;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!items_.empty()) {
-            const auto& it = items_[static_cast<size_t>(item_index_ + 1) % items_.size()];
-            next = it.artist.empty() ? it.title : it.title + " by " + it.artist;
-        }
-    }
-    player.ArmVoiceGate(kDjGateMs);
-    Post(JobKind::kSkip, "", 1);
-    return next;
-}

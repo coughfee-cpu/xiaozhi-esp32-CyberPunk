@@ -644,7 +644,7 @@ void CyberdeckPower::SetGameRealtime(bool on) {
     }
 }
 
-void CyberdeckPower::AwakeTaskLine(char* out, size_t len, int n) {
+void CyberdeckPower::AwakeTaskLine(char* out, size_t len, int n, int core0_n) {
     if (len == 0) {
         return;
     }
@@ -677,6 +677,17 @@ void CyberdeckPower::AwakeTaskLine(char* out, size_t len, int n) {
                         r->name, static_cast<int>(r->core), static_cast<unsigned>(r->prio), all[i].per_mille / 10,
                         all[i].per_mille % 10);
         shown++;
+    }
+    // PR #58: the busiest core 0 tasks (audio, Wi-Fi, lcd_flush, sfx, opus ...).
+    int shown0 = 0;
+    for (int i = 0; i < count && shown0 < core0_n && pos > 0 && static_cast<size_t>(pos) < len; i++) {
+        const lockpwr::TaskRow* r = all[i].row;
+        if (r == nullptr || r->core != 0 || strncmp(r->name, "IDLE", 4) == 0) {
+            continue;
+        }
+        pos += snprintf(out + pos, len - static_cast<size_t>(pos), "%s %s p%u %d.%d%%", shown0 == 0 ? " | core0:" : ",",
+                        r->name, static_cast<unsigned>(r->prio), all[i].per_mille / 10, all[i].per_mille % 10);
+        shown0++;
     }
     awake_audit_ = std::move(rows);
     awake_audit_clock_ = clock;

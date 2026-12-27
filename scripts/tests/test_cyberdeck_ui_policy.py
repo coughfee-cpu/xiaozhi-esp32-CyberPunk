@@ -57,7 +57,7 @@ TEST = textwrap.dedent(
         assert(!StateAllowsSfx(kDeviceStateConnecting));
         assert(!StateAllowsSfx(kDeviceStateListening));
         assert(!StateAllowsSfx(kDeviceStateSpeaking));
-        assert(!StateAllowsSfx(kDeviceStateActivating));  // reads the code out
+        assert(StateAllowsSfx(kDeviceStateActivating));  // PR #58: TAMA sounds while activating
         assert(!StateAllowsSfx(kDeviceStateNotifying));
         assert(!StateAllowsSfx(kDeviceStateUpgrading));
         assert(!StateAllowsSfx(kDeviceStateAudioTesting));

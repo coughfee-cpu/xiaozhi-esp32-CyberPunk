@@ -687,7 +687,6 @@ private:
                     if (!info.error.empty()) {
                         cJSON_AddStringToObject(mp3, "error", info.error.c_str());
                     }
-                    cJSON_AddBoolToObject(mp3, "dj_mode", OnlineAudio::GetInstance().dj_active());
                     cJSON_AddStringToObject(mp3, "music_api",
                                             OnlineAudio::GetInstance().music_api_summary().c_str());
                     if (info.index >= 0) {
@@ -893,6 +892,62 @@ private:
             });
     }
 
+    // self.music.play, and PR #58: self.audio.play_music without a Music API.
+    // any_track: a query that matches nothing still plays (resume / the first
+    // track) instead of an error. Queued to the player task, returns at once.
+    __attribute__((noinline)) ReturnValue PlaySdMusic(const std::string& query, int index, bool any_track) {
+        auto& player = MusicPlayer::GetInstance();
+        const auto state = player.state();
+        if (state == MusicPlayer::State::kNoCard) {
+            return std::string("error: no microSD card");
+        }
+        auto paths = player.GetTrackPaths();
+        if (paths.empty()) {
+            return std::string("error: no .mp3 / .wav files on the card (add them to /music)");
+        }
+        int pick = -1;
+        bool pick_missed = false;
+        if (index > 0) {
+            if (index > static_cast<int>(paths.size())) {
+                return std::string("error: index out of range, there are ") +
+                       std::to_string(paths.size()) + " tracks";
+            }
+            pick = index - 1;
+        } else if (!query.empty()) {
+            pick = FindTrack(paths, query);
+            pick_missed = pick < 0;
+            if (pick < 0 && !any_track) {
+                return std::string("error: no track matches \"") + query + "\"";
+            }
+        }
+        if (display_ != nullptr) {
+            display_->ShowTab(CyberdeckDisplay::kTabMp3);
+        }
+        // Called mid-conversation: let Anya finish her short reply, then
+        // end the session (no extra listening turn) so music starts at once.
+        Application::GetInstance().EndConversationAfterSpeech();
+        if (pick >= 0) {
+            player.PlayIndex(pick);
+        } else {
+            player.Resume();
+            pick = std::max(player.GetInfo().index, 0);
+        }
+        auto label = MusicPlayer::DescribeTrack(paths[pick], true);
+        cJSON* root = cJSON_CreateObject();
+        cJSON_AddStringToObject(root, "status", "playing");
+        cJSON_AddStringToObject(root, "source", "microsd");
+        if (pick_missed) {
+            cJSON_AddStringToObject(root, "note", "no track matched the query: playing the microSD library");
+        }
+        cJSON_AddNumberToObject(root, "index", pick + 1);
+        cJSON_AddStringToObject(root, "title", label.title.c_str());
+        cJSON_AddStringToObject(root, "artist", label.artist.c_str());
+        if (label.duration_ms > 0) {
+            cJSON_AddNumberToObject(root, "duration_s", label.duration_ms / 1000);
+        }
+        return root;
+    }
+
     // self.music.*: lets the assistant browse and drive the [ MP3 ] player.
     // Every action is queued to the player task and returns at once; nothing
     // here waits on audio or takes the LVGL lock except ShowTab().
@@ -926,7 +981,8 @@ private:
 
         mcp.AddTool(
             "self.music.play",
-            "Play music from the microSD card and show the MP3 tab. Give either `query` (part "
+            "Play music on the deck: the default tool for \"play music / 播放音乐 / 放歌\" and any "
+            "song request. Plays from the microSD card and shows the MP3 tab. Give either `query` (part "
             "of a song title or artist, case-insensitive) or `index` (1-based number from "
             "self.music.list_tracks). With neither, resumes or starts the first track. "
             "The voice session ends right after your short spoken confirmation so the music "
@@ -935,52 +991,8 @@ private:
             PropertyList({Property("query", kPropertyTypeString, ""),
                           Property("index", kPropertyTypeInteger, 0, 0, 256)}),
             [this](const PropertyList& properties) -> ReturnValue {
-                auto& player = MusicPlayer::GetInstance();
-                const auto state = player.state();
-                if (state == MusicPlayer::State::kNoCard) {
-                    return std::string("error: no microSD card");
-                }
-                auto paths = player.GetTrackPaths();
-                if (paths.empty()) {
-                    return std::string("error: no .mp3 / .wav files on the card (add them to /music)");
-                }
-                const std::string query = properties["query"].value<std::string>();
-                const int index = properties["index"].value<int>();
-                int pick = -1;
-                if (index > 0) {
-                    if (index > static_cast<int>(paths.size())) {
-                        return std::string("error: index out of range, there are ") +
-                               std::to_string(paths.size()) + " tracks";
-                    }
-                    pick = index - 1;
-                } else if (!query.empty()) {
-                    pick = FindTrack(paths, query);
-                    if (pick < 0) {
-                        return std::string("error: no track matches \"") + query + "\"";
-                    }
-                }
-                if (display_ != nullptr) {
-                    display_->ShowTab(CyberdeckDisplay::kTabMp3);
-                }
-                // Called mid-conversation: let Anya finish her short reply, then
-                // end the session (no extra listening turn) so music starts at once.
-                Application::GetInstance().EndConversationAfterSpeech();
-                if (pick >= 0) {
-                    player.PlayIndex(pick);
-                } else {
-                    player.Resume();
-                    pick = std::max(player.GetInfo().index, 0);
-                }
-                auto label = MusicPlayer::DescribeTrack(paths[pick], true);
-                cJSON* root = cJSON_CreateObject();
-                cJSON_AddStringToObject(root, "status", "playing");
-                cJSON_AddNumberToObject(root, "index", pick + 1);
-                cJSON_AddStringToObject(root, "title", label.title.c_str());
-                cJSON_AddStringToObject(root, "artist", label.artist.c_str());
-                if (label.duration_ms > 0) {
-                    cJSON_AddNumberToObject(root, "duration_s", label.duration_ms / 1000);
-                }
-                return root;
+                return PlaySdMusic(properties["query"].value<std::string>(), properties["index"].value<int>(),
+                                   false);
             });
 
         mcp.AddTool(
@@ -1001,13 +1013,6 @@ private:
                     player.Resume();
                 } else if (action == "stop") {
                     player.Stop();
-                } else if (action == "next" && OnlineAudio::GetInstance().dj_active()) {
-                    // DJ mode: the next track waits for Anya's spoken transition.
-                    Application::GetInstance().EndConversationAfterSpeech();
-                    std::string next = OnlineAudio::GetInstance().DjSkip();
-                    return next.empty() ? std::string("ok: next")
-                                        : "ok: DJ mode, introduce the next track in one short DJ "
-                                          "sentence: " + next;
                 } else if (action == "next") {
                     Application::GetInstance().EndConversationAfterSpeech();
                     player.Next();
@@ -1192,9 +1197,9 @@ private:
             });
     }
 
-    // self.audio.*: online radio, podcasts, a user-configured music API and
-    // Radio DJ Host Mode (online_audio.h). The lookups run on their own task;
-    // these tools wait a few seconds for them at most.
+    // self.audio.*: online radio, podcasts and a user-configured music API
+    // (online_audio.h; PR #58: Radio DJ Host Mode removed). The lookups run on
+    // their own task; these tools wait a few seconds for them at most.
     __attribute__((noinline)) void RegisterAudioTools() {
         auto& mcp = McpServer::GetInstance();
         auto outcome_json = [this](const OnlineAudio::Outcome& out, const char* kind) -> ReturnValue {
@@ -1245,15 +1250,20 @@ private:
 
         mcp.AddTool(
             "self.audio.play_music",
-            "Search and stream a song online through the user's music API (NetEase Cloud Music / "
-            "QQ Music / Kugou / Kuwo / Baidu, depending on the API set with "
-            "self.audio.set_music_api). query: song and/or artist, e.g. \"晴天 周杰伦\" or "
-            "\"Yellow by Coldplay\". Without a configured API it returns an error: then offer "
-            "the microSD music (self.music.play) or radio instead. NEXT plays the next search "
-            "result.",
+            "Only when the user explicitly asks to stream a song ONLINE (\"stream it online\", "
+            "\"search the internet for ...\"): search and stream through the user's music API "
+            "(NetEase Cloud Music / QQ Music / Kugou / Kuwo / Baidu, set with "
+            "self.audio.set_music_api). For a plain \"play music / 播放音乐\" use self.music.play. "
+            "query: song and/or artist, e.g. \"晴天 周杰伦\". Without a configured API it plays "
+            "the microSD library instead (a matching track, else resume / the first track) and "
+            "returns source: microsd. NEXT plays the next search result.",
             PropertyList({Property("query", kPropertyTypeString)}),
-            [outcome_json](const PropertyList& properties) -> ReturnValue {
-                auto out = OnlineAudio::GetInstance().PlayMusic(properties["query"].value<std::string>(), 7000);
+            [this, outcome_json](const PropertyList& properties) -> ReturnValue {
+                const std::string query = properties["query"].value<std::string>();
+                if (!OnlineAudio::GetInstance().music_api_configured()) {
+                    return PlaySdMusic(query, 0, true);  // PR #58: no Music API -> the microSD library
+                }
+                auto out = OnlineAudio::GetInstance().PlayMusic(query, 7000);
                 return outcome_json(out, "music");
             });
 
@@ -1273,42 +1283,6 @@ private:
                                                               properties["source"].value<std::string>());
             });
 
-        mcp.AddTool(
-            "self.audio.start_dj_session",
-            "Start Radio DJ Host Mode: you become Anya, a late-night cyberpunk radio DJ. source: "
-            "sd (microSD music, shuffled; default), radio, music (online music API) or podcast; "
-            "query: what to play for radio / music / podcast. Returns a brief: speak the show "
-            "intro from it right away (one or two sentences); the first track starts when you "
-            "finish. Afterwards the device sends [DJ_NEXT] / [DJ_RADIO] messages between tracks: "
-            "answer each with a short in-character DJ transition (one or two sentences).",
-            PropertyList({Property("source", kPropertyTypeString, "sd"), Property("query", kPropertyTypeString, "")}),
-            [this](const PropertyList& properties) -> ReturnValue {
-                std::string src = Lower(properties["source"].value<std::string>());
-                const std::string query = properties["query"].value<std::string>();
-                using S = OnlineAudio::DjSource;
-                S source = src == "radio" ? S::kRadio : src == "music" ? S::kMusic
-                           : src == "podcast" ? S::kPodcast : S::kSd;
-                if (source != S::kSd && query.empty() && source != S::kRadio) {
-                    return std::string("error: query is required for music / podcast");
-                }
-                std::string brief = OnlineAudio::GetInstance().StartDj(source, query.empty() ? "synthwave" : query);
-                if (brief.rfind("error", 0) != 0) {
-                    if (display_ != nullptr) {
-                        display_->ShowTab(CyberdeckDisplay::kTabMp3);
-                    }
-                    Application::GetInstance().EndConversationAfterSpeech();
-                }
-                return brief;
-            });
-
-        mcp.AddTool(
-            "self.audio.stop_dj_session",
-            "Stop Radio DJ Host Mode (the music keeps playing without commentary; use "
-            "self.music.control stop to stop it too).",
-            PropertyList(), [](const PropertyList&) -> ReturnValue {
-                OnlineAudio::GetInstance().StopDj();
-                return std::string("ok: DJ mode off");
-            });
     }
 
     static const char* MusicStateName(MusicPlayer::State state) {
@@ -1458,13 +1432,7 @@ private:
         TamaCache::GetInstance().StartPreload(sd);  // SD art -> PSRAM (Tier 1 then Tier 2), off LVGL
         RpgCache::GetInstance().StartPreload(sd);   // /sdcard/rpg_assets + /sdcard/maps (Tier 1 first)
         MusicPlayer::GetInstance().Start();  // scans the card; shows "NO SD" without one
-        // Online radio / podcasts / music API / DJ (lookups on core 0).
-        OnlineAudio::GetInstance().SetStatusProvider([this](int& battery, int& steps) {
-            if (battery_ != nullptr) {
-                battery = battery_->Get().percent;
-            }
-            steps = static_cast<int>(AnyaBehaviorManager::GetInstance().daily_steps());
-        });
+        // Online radio / podcasts / music API (lookups on core 0).
         OnlineAudio::GetInstance().Start();
         AnyaBehaviorManager::GetInstance().Start(display_, imu_, battery_);
         SfxPlayer::GetInstance().Start();  // TAMA / RPG sounds (PR #48)

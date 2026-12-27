@@ -205,13 +205,24 @@ constexpr uint32_t SleepTicks(int ms, uint32_t tick_rate_hz) {
 // by the cyberdeck "sfx" task. An entry older than kSfxTtlUs is dropped, never
 // played late; the same sound pending twice is one entry; a full queue drops
 // its oldest entry (the newest tap wins).
+//
+// PR #58: kSfxTtlUs only covers the time before the sfx task first handles a
+// sound. Once it has seen it and the sound waits behind the previous sound
+// (SfxBlock::kBusy: our own popup.ogg is 480 ms, success.ogg 1020 ms), it may
+// wait up to kSfxWaitCapUs from its post: a chirp after a click used to expire
+// at 400 ms while the click was still playing.
 constexpr int64_t kSfxTtlUs = 400000;
+constexpr int64_t kSfxWaitCapUs = 1200000;
 constexpr int kSfxQueueLen = 4;
 
 struct SfxItem {
     uint8_t sound = 0;
     int64_t at_us = 0;
+    bool waiting = false;  // PR #58: the task saw it and it waits behind a sound
 };
+
+constexpr int64_t SfxTtlOf(const SfxItem& it) { return it.waiting ? kSfxWaitCapUs : kSfxTtlUs; }
+constexpr bool SfxStale(const SfxItem& it, int64_t now_us) { return now_us - it.at_us > SfxTtlOf(it); }
 
 class SfxQueue {
 public:
@@ -238,7 +249,7 @@ public:
         while (count_ > 0) {
             SfxItem it = items_[0];
             RemoveAt(0);
-            if (now_us - it.at_us > kSfxTtlUs) {
+            if (SfxStale(it, now_us)) {
                 expired_++;
                 continue;
             }
@@ -256,7 +267,7 @@ public:
     }
 
     void ExpireOlderThan(int64_t now_us) {
-        while (count_ > 0 && now_us - items_[0].at_us > kSfxTtlUs) {
+        while (count_ > 0 && SfxStale(items_[0], now_us)) {
             RemoveAt(0);
             expired_++;
         }
@@ -268,13 +279,20 @@ public:
     // count as dropped at once instead of when the task next runs.
     void ExpireAll(int64_t now_us) {
         for (int i = 0; i < count_;) {
-            if (now_us - items_[i].at_us > kSfxTtlUs) {
+            if (SfxStale(items_[i], now_us)) {
                 RemoveAt(i);
                 expired_++;
             } else {
                 i++;
             }
         }
+    }
+
+    // PR #58: the task found the speaker busy: every queued sound has now been
+    // handled once and may wait up to kSfxWaitCapUs (still never played late
+    // beyond that).
+    void MarkWaiting() {
+        for (int i = 0; i < count_; i++) items_[i].waiting = true;
     }
 
     void Clear() { count_ = 0; }
@@ -397,6 +415,11 @@ struct UiDiag {
     int sfx_queued = 0;
     uint32_t sfx_played = 0;
     uint32_t sfx_dropped = 0;  // full + expired + blocked
+    // PR #58: the dropped split + the worst post-to-play delay in the window.
+    uint32_t sfx_expired = 0;
+    uint32_t sfx_full = 0;
+    uint32_t sfx_blocked = 0;
+    uint32_t sfx_worst_delay_ms = 0;
     uint32_t input_throttled = 0;
     uint32_t input_errors = 0;
     uint32_t habitat_skipped = 0;
@@ -406,13 +429,15 @@ struct UiDiag {
 inline int FormatUiDiag(char* buf, size_t n, const UiDiag& d) {
     return snprintf(buf, n,
                     "UI diag (%s): tab %s, %u.%u fps, tick gap %u ms, sram %u free / %u min, psram %u KB, "
-                    "state %s, i2s in %s out %s, sfx %d queued %u played %u dropped, input throttled %u "
-                    "errors %u, habitat skipped %u, afe_behind %u",
+                    "state %s, i2s in %s out %s, sfx %d queued %u played %u dropped (expired %u full %u "
+                    "blocked %u) worst %u ms, input throttled %u errors %u, habitat skipped %u, afe_behind %u",
                     d.reason, d.tab, static_cast<unsigned>(d.fps_x10 / 10), static_cast<unsigned>(d.fps_x10 % 10),
                     static_cast<unsigned>(d.max_tick_gap_ms), static_cast<unsigned>(d.free_sram),
                     static_cast<unsigned>(d.min_sram), static_cast<unsigned>(d.free_psram / 1024), d.device_state,
                     d.i2s_in_open ? "open" : "closed", d.i2s_out_open ? "open" : "closed", d.sfx_queued,
                     static_cast<unsigned>(d.sfx_played), static_cast<unsigned>(d.sfx_dropped),
+                    static_cast<unsigned>(d.sfx_expired), static_cast<unsigned>(d.sfx_full),
+                    static_cast<unsigned>(d.sfx_blocked), static_cast<unsigned>(d.sfx_worst_delay_ms),
                     static_cast<unsigned>(d.input_throttled), static_cast<unsigned>(d.input_errors),
                     static_cast<unsigned>(d.habitat_skipped), static_cast<unsigned>(d.afe_behind));
 }

@@ -84,6 +84,17 @@ uint32_t SfxPlayer::dropped() {
     return queue_.dropped() + queue_.expired() + blocked_.load();
 }
 
+uint32_t SfxPlayer::expired() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    queue_.ExpireAll(esp_timer_get_time());
+    return queue_.expired();
+}
+
+uint32_t SfxPlayer::full() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return queue_.dropped();
+}
+
 void SfxPlayer::Task() {
     auto& app = Application::GetInstance();
     TickType_t wait = portMAX_DELAY;
@@ -106,6 +117,11 @@ void SfxPlayer::Task() {
             cyberdeck::StateAllowsSfx(app.GetDeviceState()), music_audible, SdVoice::GetInstance().IsPlaying(),
             CyberdeckSettings::GetInstance().Get().dnd, app.GetAudioService().IsPlaybackIdle());
         if (audioguard::SfxShouldWait(block)) {
+            {
+                // PR #58: handled once, now waiting behind a sound: the 1.2 s cap applies.
+                std::lock_guard<std::mutex> lock(mutex_);
+                queue_.MarkWaiting();
+            }
             wait = audioguard::SleepTicks(kRetryMs, configTICK_RATE_HZ);  // until it frees up or expires
             continue;
         }
@@ -123,6 +139,11 @@ void SfxPlayer::Task() {
         } else {
             app.PlaySound(SoundOf(item.sound));
             played_.fetch_add(1);
+            const int64_t delay_us = esp_timer_get_time() - item.at_us;
+            const uint32_t delay_ms = delay_us > 0 ? static_cast<uint32_t>(delay_us / 1000) : 0;
+            uint32_t worst = worst_delay_ms_.load();
+            while (delay_ms > worst && !worst_delay_ms_.compare_exchange_weak(worst, delay_ms)) {
+            }
         }
         wait = 0;  // drain the rest of the queue
     }

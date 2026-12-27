@@ -101,7 +101,9 @@ public:
     // Awake UI diag (main task only): busy share of both cores and the top
     // `n` tasks by CPU since the previous call, e.g.
     // "cpu0 41.2% cpu1 63.0% | taskLVGL c1 p3 55.1%, audio_afe c0 p5 30.4%, ...".
-    void AwakeTaskLine(char* out, size_t len, int n = 3);
+    // PR #58: core0_n > 0 appends " | core0: ..." with the top core 0 tasks
+    // (the 4th+ core 0 tasks made up the gap between cpu0 and the top 3).
+    void AwakeTaskLine(char* out, size_t len, int n = 3, int core0_n = 0);
     // Screen locked with LOCK VOICE WAKE on: Wi-Fi stays at MIN_MODEM.
     bool locked_listening() const { return locked_listening_.load(); }
     // An online stream (radio / podcast / music API) is playing: Wi-Fi power
