@@ -240,9 +240,10 @@ private:
     // PR #54: idle redraw throttle (frame_policy.h IdleRedraw): the wake word
     // listens and no touch for 5 s. UpdateTamaPeriod() re-times the TAMA timer
     // (40 / 125 / 500 ms) and fires it at once when the rate goes back up.
-    bool IdleRedrawAllowed() const;
+    bool WakeWordListening() const;  // PR #55: running and not parked by the board
     void UpdateTamaPeriod();
     bool tama_idle_redraw_ = false;
+    framepolicy::IdleBlock tama_idle_block_ = framepolicy::IdleBlock::kParked;  // PR #55
     int64_t diag_window_us_ = 0;
     uint32_t diag_frames_ = 0;
     uint32_t anya_skipped_ticks_ = 0;

@@ -1131,12 +1131,22 @@ void CyberdeckDisplay::LogUiDiag(const char* reason) {
     g_frame_win.Clear();
     char why[32];
     char tail[320];
-    // PR #54: the idle habitat / lane redraw at ~2 fps right now.
-    const bool redraw_idle = (active_tab_ == kTabTama && tama_idle_redraw_) ||
-                             (active_tab_ == kTabRpg && rpg_page_.idle_redraw());
+    // PR #54: the idle habitat / lane redraw at ~2 fps right now. PR #55:
+    // "off (<reason>)" on TAMA / RPG (fight, parked, menu, touch, anim),
+    // "n/a" on the other tabs.
+    char redraw[24];
+    if (active_tab_ == kTabTama || active_tab_ == kTabRpg) {
+        const framepolicy::IdleBlock b = active_tab_ == kTabTama ? tama_idle_block_ : rpg_page_.idle_block();
+        if (b == framepolicy::IdleBlock::kNone) {
+            snprintf(redraw, sizeof(redraw), "on");
+        } else {
+            snprintf(redraw, sizeof(redraw), "off (%s)", framepolicy::IdleBlockText(b));
+        }
+    } else {
+        snprintf(redraw, sizeof(redraw), "n/a");
+    }
     snprintf(tail, sizeof(tail), "UI frame (%s): %s, wake word %s, redraw idle %s", reason, frame,
-             framepolicy::ParkText(CyberdeckPower::GetInstance().park_reasons(), why, sizeof(why)),
-             redraw_idle ? "on" : "off");
+             framepolicy::ParkText(CyberdeckPower::GetInstance().park_reasons(), why, sizeof(why)), redraw);
     std::string frame_text(tail);
     app.Schedule([text, frame_text]() {
         ESP_LOGI(TAG, "%s", text.c_str());
@@ -1986,31 +1996,37 @@ void CyberdeckDisplay::OnTamaTick() {
     UpdateTamaPeriod();
 }
 
-// PR #54: the wake word really listens (running, not parked by the board)
-// and the screen has not been touched for kTouchHoldMs.
-bool CyberdeckDisplay::IdleRedrawAllowed() const {
-    return framepolicy::IdleRedraw(Application::GetInstance().GetAudioService().IsWakeWordRunning(),
-                                   CyberdeckPower::GetInstance().mic_parked(), lv_display_get_inactive_time(nullptr),
-                                   false);
+// PR #54 / #55: the wake word really listens (running, not parked by the board).
+bool CyberdeckDisplay::WakeWordListening() const {
+    return Application::GetInstance().GetAudioService().IsWakeWordRunning() &&
+           !CyberdeckPower::GetInstance().mic_parked();
 }
 
 // 25 FPS while a battle / training gauge sweeps, 8 FPS otherwise, 2 FPS for
 // the idle habitat while the wake word listens (PR #54). Also run from the
-// 100 ms UI tick, so a touch brings 8 FPS back within one UI tick.
+// 100 ms UI tick. PR #55: only a habitat press counts as activity (5 s of
+// 8 FPS); a row / icon tap runs one tick at once and keeps the period, and
+// the reason the throttle is off is kept for `UI frame`.
 void CyberdeckDisplay::UpdateTamaPeriod() {
     if (tama_timer_ == nullptr || asleep_ || active_tab_ != kTabTama) {
         return;
     }
-    const bool fight = tama_page_.fight_on_screen();
-    tama_idle_redraw_ = !fight && !tama_page_.anim_busy() && IdleRedrawAllowed();
-    const uint32_t period = tama_page_.period_ms(tama_idle_redraw_);
+    const bool listening = WakeWordListening();
+    const uint32_t since = lv_tick_elaps(tama_page_.scene_touch_ms());
+    tama_page_.SetCalm(framepolicy::Calm(listening, false, since));
+    tama_idle_block_ = framepolicy::IdleBlockOf(listening, false, since, tama_page_.fight_on_screen(),
+                                                tama_page_.anim_busy());
+    tama_idle_redraw_ = tama_idle_block_ == framepolicy::IdleBlock::kNone;
+    tama_page_.SetIdleRedraw(tama_idle_redraw_);
+    const uint32_t period = tama_page_.period_ms();
+    bool ready = tama_page_.TakeTickNow();
     if (period != tama_period_ms_) {
-        const bool faster = period < tama_period_ms_;
+        ready = ready || period < tama_period_ms_;  // e.g. a habitat touch: no wait for the slow tick
         tama_period_ms_ = period;
         lv_timer_set_period(tama_timer_, period);
-        if (faster) {
-            lv_timer_ready(tama_timer_);  // e.g. a touch: no wait for the slow tick
-        }
+    }
+    if (ready) {
+        lv_timer_ready(tama_timer_);
     }
 }
 
@@ -2025,7 +2041,7 @@ void CyberdeckDisplay::OnRpgTick() {
         last_wallet_us = now;
         rpg_page_.SetWallet(TamaGame::GetInstance().Credits());
     }
-    rpg_page_.SetIdleRedrawAllowed(IdleRedrawAllowed());  // PR #54
+    rpg_page_.SetIdleInputs(WakeWordListening(), lv_tick_elaps(rpg_page_.scene_touch_ms()));  // PR #54/#55
     rpg_page_.Tick();
     UpdateGameRealtime();  // PR #49: lane combat parks the wake word
 }

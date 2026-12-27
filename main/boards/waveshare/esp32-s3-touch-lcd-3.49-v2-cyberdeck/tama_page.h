@@ -37,8 +37,23 @@ public:
     static constexpr uint32_t kBattleTickMs = 40;  // 25 FPS while the gauge sweeps
     // The owner re-times the page timer to this after every Tick().
     // PR #54: 500 ms while idle-throttled (frame_policy.h IdleRedraw).
-    uint32_t period_ms(bool idle_redraw = false) const {
-        return framepolicy::TamaPeriodMs(fight_shown(), idle_redraw, kTickMs, kBattleTickMs);
+    // PR #55: the owner sets the throttle state first, so timers inside the
+    // page (coin cue, log line, patrol) count the real tick length.
+    uint32_t period_ms() const {
+        return framepolicy::TamaPeriodMs(fight_shown(), idle_redraw_, kTickMs, kBattleTickMs);
+    }
+    void SetIdleRedraw(bool on) { idle_redraw_ = on; }
+    // PR #55: calm (wake word listening, no habitat touch for 5 s): the
+    // cosmetic wall patrol doesn't start, so the idle habitat stays at 2 fps.
+    void SetCalm(bool on) { calm_ = on; }
+    // PR #55: last habitat press (lv_tick ms); menu rows / icons don't count.
+    uint32_t scene_touch_ms() const { return scene_touch_ms_; }
+    // PR #55: a row / icon / light button was tapped: run one tick now (the
+    // panel rebuild, the action's events), whatever the period.
+    bool TakeTickNow() {
+        const bool t = tick_now_;
+        tick_now_ = false;
+        return t;
     }
     // PR #54: something on the habitat moves on its own (full 8 fps needed).
     bool anim_busy() const;
@@ -270,6 +285,10 @@ private:
     bool yen_glyph_ = false;
     uint32_t panel_sig_ = 0;
     bool panel_dirty_ = true;
+    bool idle_redraw_ = false;     // PR #54/#55: 500 ms period right now
+    bool calm_ = false;            // PR #55: no wall patrol while calm
+    bool tick_now_ = false;        // PR #55: a menu tap wants one tick now
+    uint32_t scene_touch_ms_ = 0;  // PR #55: last habitat press
     uint32_t seen_event_ = 0;
     uint32_t seen_daycare_ = 0;
     int log_left_ms_ = 0;

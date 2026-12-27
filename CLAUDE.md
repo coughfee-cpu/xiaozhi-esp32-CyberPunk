@@ -1489,6 +1489,30 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       effects (`FxList::Busy()`), drawer closed. Leaving idle composes on the next tick.
     - **Diagnostics:** `UI frame` adds `redraw idle on|off` (the active TAMA / RPG tab).
 
+44. **Menu taps refresh once; only scene touches count (PR #55)**, from the PR #54 board log
+    (TAMA never reached `redraw idle on` while browsing menus: cpu0 96-100 %, one IDLE0 watchdog
+    with `lcd_flush` running, `afe_behind` 1 -> 10, FEED chirps dropped; RPG snapped back to
+    25 fps after drawer use). Saves unchanged (tama.sav v8, rpg.sav v2). Host-tested by
+    `test_cyberdeck_tap_redraw.py`.
+    - **Scene touch, not any touch:** the 5 s full-rate hold starts only from a habitat press
+      (`TamaPage::scene_touch_ms()`, set in `OnHabitatPressed`, meter taps included) or a lane
+      press / ATK / SK / DASH (`RpgPage::scene_touch_ms()`), never from
+      `lv_display_get_inactive_time()`. Rows, icons, the light button, MENU and drawer rows set
+      `tick_now_` (TAMA: `TakeTickNow()` -> `lv_timer_ready`, one tick for the panel rebuild /
+      action, the period unchanged; RPG: closing the drawer `ComposeThrottle::Kick()`s one
+      compose).
+    - **Calm** (`framepolicy::Calm`: wake word listening, no scene touch for 5 s): the cosmetic
+      wall patrol doesn't start (`!calm_`), so it can't hold 8 fps by itself. User-started
+      animations (eating, hop, hearts, WC flush, head shake, coin cue, evolution flash) still
+      keep 125 ms for their 1.5-3 s. `flash_ticks_` now counts down in `Tick()`, not
+      `Render()` (a pet asleep / away / loading its art skipped the draw and the flash never
+      ran out).
+    - **Reason:** `framepolicy::IdleBlockOf` (fight > parked > menu > touch > anim > none);
+      `UI frame` prints `redraw idle on`, `off (fight|parked|menu|touch|anim)` on TAMA / RPG,
+      `n/a` elsewhere.
+    - Unchanged: offline / parked rates (8 / 25 fps), fights 40 ms + `battle_clock_`, the RPG
+      engine's 40 ms steps, core pinning, every rule 43 value.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1717,7 +1741,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 
 - **Idle redraw throttle (PR #54):** the idle TAMA habitat and RPG lane redraw at ~2 fps while
   the wake word listens and nobody touches the screen (8 / 25 fps again on touch, animations,
-  fights, combat or a parked wake word) (§0.2 rule 43). On-device check pending.
+  fights, combat or a parked wake word) (§0.2 rule 43). Board log: RPG idle 4.9 fps / cpu0 80 %;
+  TAMA menus stayed at 8 fps (fixed in PR #55).
+
+- **Tap redraw fix (PR #55):** TAMA menu taps and the RPG drawer refresh once instead of starting
+  5 s of full-rate redraws, no wall patrol while calm, a stuck evolution flash fixed, and
+  `redraw idle off (<reason>)` in `UI frame` (§0.2 rule 44). On-device check pending.
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
@@ -1821,9 +1850,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     phrases need a device run; if light sleep still reads 0 on battery, the lock dump's top
     tasks name the next waker
   - **core 0 load with Wi-Fi + the wake word:** PR #54 throttles only the *idle* TAMA / RPG
-    redraws (rule 43); while you tap through TAMA menus (5 s after each touch) or animations
-    run, the old load returns, so `afe_behind` may still rise there; `audio_afe` can't simply be
-    unpinned (rule 42). The esp-sr log
+    redraws (rule 43) and PR #55 stops menu taps from restarting full-rate redraws (rule 44);
+    habitat / lane touches, fights, RPG combat and short user-started animations still run at
+    8 / 25 fps, so `afe_behind` may still rise there; `audio_afe` can't simply be unpinned
+    (rule 42). The esp-sr log
     tag ("AFE") is taken from the log line format; if the spam still prints, the tag differs
 
 ## 1. Hardware, SDK & Zero-PC Build Constraints

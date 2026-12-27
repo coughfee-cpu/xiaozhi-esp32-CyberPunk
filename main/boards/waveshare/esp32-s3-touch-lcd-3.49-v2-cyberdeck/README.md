@@ -279,6 +279,11 @@ ES7210 reference channel. The Cyberdeck differences are:
   hearts, WC flush, head shake, wall attack, coin cue), a fight, RPG combat or walking brings the
   normal 8 / 25 fps back at once; offline (wake word parked) nothing changes. The RPG world keeps
   running in real time; only its drawing slows. `UI frame` lines show `redraw idle on|off`.
+- **Menu taps refresh once (PR #55):** tapping TAMA menu rows, icons or the light button, or
+  using the RPG drawer, updates the screen once and keeps the slow idle rate; only touching the
+  habitat / lane (or ATK / SK / DASH) brings 8 / 25 fps back for 5 s. While idle and listening,
+  the pet no longer starts its wall-attack loop. `UI frame` now says why the slow rate is off:
+  `redraw idle off (fight|parked|menu|touch|anim)`.
 
 ### Boot and voice sessions
 

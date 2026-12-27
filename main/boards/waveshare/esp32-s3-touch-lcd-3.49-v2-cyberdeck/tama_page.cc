@@ -506,6 +506,7 @@ void TamaPage::UpdateSleepButton() {
 
 void TamaPage::OnSleepClicked(lv_event_t* e) {
     auto* self = static_cast<TamaPage*>(lv_event_get_user_data(e));
+    if (self != nullptr) self->tick_now_ = true;  // PR #55: one tick now, no 5 s of 8 fps
     if (self == nullptr) {
         return;
     }
@@ -525,6 +526,7 @@ void TamaPage::OnSleepClicked(lv_event_t* e) {
 
 void TamaPage::OnIconClicked(lv_event_t* e) {
     auto* self = static_cast<TamaPage*>(lv_event_get_user_data(e));
+    if (self != nullptr) self->tick_now_ = true;  // PR #55: one tick now, no 5 s of 8 fps
     auto* btn = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
     if (self == nullptr || btn == nullptr) {
         return;
@@ -1643,6 +1645,7 @@ void TamaPage::BuildCare() {
 
 void TamaPage::OnRowClicked(lv_event_t* e) {
     auto* self = static_cast<TamaPage*>(lv_event_get_user_data(e));
+    if (self != nullptr) self->tick_now_ = true;  // PR #55: one tick now, no 5 s of 8 fps
     auto* btn = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
     if (self == nullptr || btn == nullptr) {
         return;
@@ -1733,6 +1736,8 @@ void TamaPage::OnHabitatPressed(lv_event_t* e) {
     if (self == nullptr || indev == nullptr || self->habitat_img_ == nullptr) {
         return;
     }
+    self->scene_touch_ms_ = lv_tick_get();  // PR #55: a scene touch (full rate for 5 s)
+    self->tick_now_ = true;
     if (self->fight_shown()) {
         self->OnBattleTap();  // anywhere on the habitat locks the meter / starts the wave
         return;
@@ -1914,7 +1919,7 @@ void TamaPage::UpdateRoaming() {
         // then walk back inward. Cosmetic only.
         const bool eligible = st_.sleep == 0 && st_.sick == 0 && !st_.choosing_egg && stg != Stage::kEgg &&
                               eat_ticks_ == 0 && hop_ticks_ == 0 && !flush_.active() && !refuse_.active() &&
-                              !fight_shown();
+                              !fight_shown() && !calm_;  // PR #55: no cosmetic loop while calm
         const bool arriving = eligible && motion_ == Motion::kIdle && patrol_.phase() == anim::EdgePatrol::Phase::kArmed &&
                               patrol_.AtWall(static_cast<int>(pet_x_));
         const int roll = arriving ? static_cast<int>(rnd(100)) : 0;  // vs anim::EdgePatrol::kAttackPercent
@@ -2107,7 +2112,6 @@ void TamaPage::Render() {
     }
     bool white = false;
     if (flash_ticks_ > 0) {
-        flash_ticks_--;
         if (flash_ticks_ & 2) {
             Whiten(scratch_, sprite, art::kSprite * art::kSprite);
             sprite = scratch_;
@@ -2348,6 +2352,12 @@ void TamaPage::Tick() {
 
     if (eat_ticks_ > 0) {
         eat_ticks_--;
+    }
+    // PR #55: counted here, not in Render(): a pet asleep, away or still
+    // loading its art skips the sprite draw, and the flash then never ran
+    // out (anim_busy() held 8 fps).
+    if (flash_ticks_ > 0) {
+        flash_ticks_--;
     }
     {
         // Body language runs on elapsed time. A long gap (tab hidden, screen

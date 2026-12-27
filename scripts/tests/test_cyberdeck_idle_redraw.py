@@ -77,7 +77,7 @@ class PolicyTest(unittest.TestCase):
 class TamaWiringTest(unittest.TestCase):
     def test_period_from_policy(self):
         h = board("tama_page.h")
-        self.assertIn("framepolicy::TamaPeriodMs(fight_shown(), idle_redraw, kTickMs, kBattleTickMs)", h)
+        self.assertIn("framepolicy::TamaPeriodMs(fight_shown(), idle_redraw_, kTickMs, kBattleTickMs)", h)
         self.assertIn("static constexpr uint32_t kTickMs = 125;", h)
         self.assertIn("bool anim_busy() const;", h)
 
@@ -95,12 +95,16 @@ class TamaWiringTest(unittest.TestCase):
 
     def test_display_retimes_and_restores_on_touch(self):
         d = board("cyberdeck_display.cc")
-        allowed = body(d, "bool CyberdeckDisplay::IdleRedrawAllowed() const")
+        allowed = body(d, "bool CyberdeckDisplay::WakeWordListening() const")
         self.assertIn("IsWakeWordRunning()", allowed)
-        self.assertIn("CyberdeckPower::GetInstance().mic_parked()", allowed)
-        self.assertIn("lv_display_get_inactive_time(nullptr)", allowed)
+        self.assertIn("!CyberdeckPower::GetInstance().mic_parked()", allowed)
         upd = body(d, "void CyberdeckDisplay::UpdateTamaPeriod()")
-        self.assertIn("!fight && !tama_page_.anim_busy() && IdleRedrawAllowed()", upd)
+        # PR #55: only a habitat press counts (not lv_display_get_inactive_time).
+        self.assertIn("lv_tick_elaps(tama_page_.scene_touch_ms())", upd)
+        self.assertNotIn("lv_display_get_inactive_time", upd)
+        self.assertIn("tama_page_.fight_on_screen()", upd)
+        self.assertIn("tama_page_.anim_busy()", upd)
+        self.assertIn("tama_page_.TakeTickNow()", upd)
         self.assertIn("lv_timer_ready(tama_timer_)", upd)
         self.assertIn("UpdateTamaPeriod();", body(d, "void CyberdeckDisplay::OnUiTick()"))
         self.assertIn("UpdateTamaPeriod();", body(d, "void CyberdeckDisplay::OnTamaTick()"))
@@ -116,15 +120,16 @@ class RpgWiringTest(unittest.TestCase):
         r = board("rpg_page.cc")
         tick = body(r, "void RpgPage::Tick()")
         self.assertIn("ms = std::clamp(ms, 0, 120);", tick)
-        self.assertLess(tick.index("eng.Update(static_cast<uint32_t>(ms));"), tick.index("compose_.Due(idle_redraw_)"))
+        self.assertLess(tick.index("eng.Update(static_cast<uint32_t>(ms));"), tick.index("compose_.Due(idle_redraw())"))
         self.assertIn("static constexpr uint32_t kTickMs = 40;", board("rpg_page.h"))
 
     def test_idle_conditions(self):
         tick = body(board("rpg_page.cc"), "void RpgPage::Tick()")
-        self.assertIn("idle_redraw_ = idle_allowed_ && !combat_ && !walking && held_dir_ == 0 && !fx_.Busy();", tick)
+        self.assertIn("framepolicy::IdleBlockOf(wake_ok_, false, since_touch_ms_, combat_,", tick)
+        self.assertIn("walking || held_dir_ != 0 || fx_.Busy(), drawer_open_);", tick)
         # The throttle sits after the drawer early-return: drawer open = no compose anyway.
-        self.assertLess(tick.index("if (drawer_open_) return;"), tick.index("compose_.Due(idle_redraw_)"))
-        self.assertIn("rpg_page_.SetIdleRedrawAllowed(IdleRedrawAllowed());",
+        self.assertLess(tick.index("if (drawer_open_) return;"), tick.index("compose_.Due(idle_redraw())"))
+        self.assertIn("rpg_page_.SetIdleInputs(WakeWordListening(), lv_tick_elaps(rpg_page_.scene_touch_ms()));",
                       body(board("cyberdeck_display.cc"), "void CyberdeckDisplay::OnRpgTick()"))
         busy = body(board("rpg_render.h"), "bool Busy() const")
         self.assertIn("shake_ms > 0", busy)
@@ -134,6 +139,7 @@ class DiagAndGuardrailTest(unittest.TestCase):
     def test_ui_frame_field(self):
         diag = body(board("cyberdeck_display.cc"), "void CyberdeckDisplay::LogUiDiag(const char* reason)")
         self.assertIn('"UI frame (%s): %s, wake word %s, redraw idle %s"', diag)
+        self.assertIn('"off (%s)", framepolicy::IdleBlockText(b)', diag)
         self.assertIn("char tail[320];", diag)
 
     def test_unchanged(self):
