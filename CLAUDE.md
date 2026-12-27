@@ -1513,6 +1513,36 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Unchanged: offline / parked rates (8 / 25 fps), fights 40 ms + `battle_clock_`, the RPG
       engine's 40 ms steps, core pinning, every rule 43 value.
 
+45. **Light-sleep pins + fresh-boot speaker amp (PR #56)**, from the T3 throwaway build (never
+    merged): unplugged, Wi-Fi off, ~92 % light sleep, every pad isolated (PR #53) = ~54 mA,
+    no isolation (T3) = ~23 mA. Saves unchanged (tama.sav v8, rpg.sav v2). Host-tested by
+    `test_cyberdeck_sleep_gpio.py`.
+    - **Cause:** `ESP_SLEEP_GPIO_RESET_WORKAROUND` (S3 default y, selects `PM_SLP_DISABLE_GPIO`
+      with tickless idle) isolates **every** pad in light sleep (output off, input off, no pull;
+      IDF `sleep_gpio.c` `esp_sleep_config_gpio_isolate` + `esp_sleep_enable_gpio_switch`). Only
+      `gpio_wakeup_enable()` pins are exempt (PWR / BOOT, iot_button power save). The panel's
+      QSPI lines (CS too), the I2S clocks into the closed codecs and the SD lines floated.
+    - **Fix:** both options stay at their defaults (unused pins stay isolated); `kSleepKeepPins`
+      in `cyberdeck_board.cc` gets `gpio_sleep_sel_dis()` once at the end of `LateInitialize()`
+      (`KeepDrivenPinsInSleep`): LCD 9-14, backlight 42, I2S MCLK 7 / BCLK 15 / WS 46 / DOUT
+      45, SD CLK 41 / CMD 39 / D0 40 (internal pull-ups kept), I2C 47 / 48 and 17 / 18. Isolated
+      on purpose: I2S DIN 6 (input facing the closed ES7210), battery ADC 4, TCA9554 INT 8
+      (unused), every unused pin; 0 / 16 are wake pins. A `static_assert` keeps DIN / ADC / INT /
+      buttons out of the list. Never call `gpio_wakeup_disable` / `gpio_sleep_sel_en` on these
+      pins (that turns the switch back on). Boot log: `Sleep GPIO: 18 driven / bus pins ...` +
+      `gpio_dump_io_configuration` (`SleepSelEn: 0`). IDF's own `sleep_gpio` lines are early
+      logs, printed before the USB console reconnects (not in COM3 logs).
+    - **TCA9554 / EXIO6 / EXIO7:** the expander holds its own output latch; this PR adds no
+      expander write except the T1 amp drop below (through the existing `SetExio` path).
+    - **T1** (confirmed on the PR #54 board: a lock right after boot, before any sound, left
+      `speaker amp on`): a speaker output never opened has no `kCloseOutput` step.
+      `CyberdeckAudioCodec::EnsureI2sIdle()` (run once per lock on the main task) now also drops
+      EXIO7 when both devices are closed and `keep_output` is off:
+      `Speaker amp: EXIO7 low (locked, speaker never opened)`. The next open raises it, 20 ms
+      settle, 60 ms silence (rule 39 unchanged).
+    - Unchanged: `LCD_SLEEP_ON_LOCK` 0 (a separate A/B PR may follow once PR #56's floor is
+      measured), the 3.13 s drain drift (`pm_step_tick`), "Encode queue is full" silence drops.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1748,6 +1778,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   5 s of full-rate redraws, no wall patrol while calm, a stuck evolution flash fixed, and
   `redraw idle off (<reason>)` in `UI frame` (§0.2 rule 44). On-device check pending.
 
+- **Light-sleep pins + T1 amp (PR #56), from the T3 test build (~54 -> ~23 mA locked):** the
+  driven / bus pins (LCD, backlight, I2S out, SD, I2C) keep their awake pad state in light sleep
+  while unused pins stay isolated, and EXIO7 drops on a lock even when the speaker was never
+  opened since boot (§0.2 rule 45). On-device check pending (target: T3's ~23 mA).
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -1841,7 +1876,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - with LOCK VOICE WAKE off the ES7210 and ES8311 close right after locking, and
     "Hi 小雯" / "Anya" don't work until the screen is woken
   - the AXS15231B panel stays powered while locked (rule 17), which sets a floor on the
-    locked current; the locked double tap needs touches of at least ~80 ms
+    locked current (likely the largest part of the ~23 mA left after PR #56); the locked
+    double tap needs touches of at least ~80 ms
   - light sleep needs battery power: with a PC on USB-C the `usb_serial_jtag` lock keeps the
     chip awake on purpose (PR #51, so COM3 keeps logging); a wall charger has no host, so the
     chip may sleep there
