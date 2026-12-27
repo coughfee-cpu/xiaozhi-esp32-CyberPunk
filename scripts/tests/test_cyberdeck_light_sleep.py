@@ -76,8 +76,8 @@ int main() {
     assert(std::strcmp(WakeBannerSkip(true, kLockNoticeMinSecs - 1), "lock under 10 min") == 0);
     assert(std::strcmp(WakeBannerSkip(false, 99999), "no lock mark") == 0);
 
-    // Step-buffer drains live in the old reserved word: same size, sealed.
-    static_assert(sizeof(LockSummary) == 28, "RTC summary size unchanged (PR #50: 28 bytes)");
+    // Step-buffer drains are sealed (PR #53 grew the RTC summary to 40 bytes).
+    static_assert(sizeof(LockSummary) == 40, "RTC summary size (PR #53: 40 bytes, magic LK53)");
     LockSummary s;
     s.locked_s = 900; s.steps = 412; s.drains = 300;
     SealLockSummary(s);

@@ -127,6 +127,8 @@ public:
     bool IsVoiceDetected() const { return voice_detected_; }
     bool IsIdle();
     bool IsPlaybackIdle();
+    // PR #53: the AFE task falling behind real time (see afe_rate_meter.h).
+    uint32_t AfeBehindSeconds() const { return audio_engine_ ? audio_engine_->AfeBehindSeconds() : 0; }
     bool IsWakeWordRunning() const {
         return xEventGroupGetBits(event_group_) & AS_EVENT_WAKE_WORD_RUNNING;
     }

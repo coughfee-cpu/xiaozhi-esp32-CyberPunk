@@ -602,9 +602,14 @@ private:
             "mode, Anya affection and boredom, Wi-Fi, daily steps, MP3 player, the [ RPG ] lane "
             "summary (zone, job, level, HP, weapon, relic pity, care buff, SD art), the "
             "[ TAMA ] pet summary and the power report. power.last_lock is the last screen lock "
-            "on battery: duration (seconds), estimated mA, raw mV change, battery % change, "
-            "light sleep %, steps counted and step-buffer drains. When asked how the last lock "
-            "or standby went, read power.last_lock and report those numbers.",
+            "on battery: duration (seconds), estimated mA, raw mV change (one reading), "
+            "ema_mv_delta (smoothed mV change, the one curve_percent_delta comes from), battery % "
+            "change, light sleep per mille, usb_at_lock / usb_at_wake, steps counted, step-buffer "
+            "drains, fifo_full / fifo_late (should be 0) and max_gap_ms (~3000). estimated_ma or "
+            "light_sleep_permille null means no estimate, never zero or negative mA: say why from "
+            "estimated_ma_reason (too_short = under 15 min, usb = USB-C at lock or wake, rising, "
+            "disagree, no_drop) or light_sleep_reason. When asked how the last lock or standby "
+            "went, read power.last_lock and report those numbers.",
             PropertyList(), [this](const PropertyList&) -> ReturnValue {
                 static const char* tabs[] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
                 auto cfg = CyberdeckSettings::GetInstance().Get();
@@ -1391,6 +1396,9 @@ private:
             return;
         }
         late_init_done_ = true;
+        // PR #53: warnings from esp-sr's AFE off (errors stay on); the overload
+        // shows as UI diag "afe_behind N" (afe_rate_meter.h) instead.
+        esp_log_level_set(AFE_LOG_TAG, ESP_LOG_ERROR);
         InitializeSensors();
         // DFS + automatic light sleep, with PM locks that keep full speed while
         // the screen is awake or audio plays (see cyberdeck_power.h).

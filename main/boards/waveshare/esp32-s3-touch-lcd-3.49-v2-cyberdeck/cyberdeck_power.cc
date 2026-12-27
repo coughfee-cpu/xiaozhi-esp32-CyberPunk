@@ -412,11 +412,28 @@ cJSON* CyberdeckPower::StatusJson() {
         cJSON* l = cJSON_CreateObject();
         cJSON_AddNumberToObject(l, "seconds", last.locked_s);
         cJSON_AddNumberToObject(l, "raw_mv_delta", last.dmv);
+        cJSON_AddNumberToObject(l, "ema_mv_delta", last.ema_dmv);
         cJSON_AddNumberToObject(l, "curve_percent_delta", last.dpct);
-        cJSON_AddNumberToObject(l, "estimated_ma", last.ma);
-        cJSON_AddNumberToObject(l, "light_sleep_permille", last.sleep_permille);
+        // PR #53: no estimate = null + a reason (-1 used to read as "-1 mA").
+        if (last.ma >= 0) {
+            cJSON_AddNumberToObject(l, "estimated_ma", last.ma);
+        } else {
+            cJSON_AddNullToObject(l, "estimated_ma");
+        }
+        cJSON_AddStringToObject(l, "estimated_ma_reason", lockpwr::MaReason(last.ma));
+        if (last.sleep_permille >= 0) {
+            cJSON_AddNumberToObject(l, "light_sleep_permille", last.sleep_permille);
+        } else {
+            cJSON_AddNullToObject(l, "light_sleep_permille");
+            cJSON_AddStringToObject(l, "light_sleep_reason", lockpwr::SleepReason(last.sleep_permille));
+        }
+        cJSON_AddBoolToObject(l, "usb_at_lock", (last.usb & lockpwr::kUsbAtLock) != 0);
+        cJSON_AddBoolToObject(l, "usb_at_wake", (last.usb & lockpwr::kUsbAtWake) != 0);
         cJSON_AddNumberToObject(l, "steps", last.steps);
         cJSON_AddNumberToObject(l, "step_buffer_drains", last.drains);
+        cJSON_AddNumberToObject(l, "fifo_full", last.fifo_full);
+        cJSON_AddNumberToObject(l, "fifo_late", last.fifo_late);
+        cJSON_AddNumberToObject(l, "max_gap_ms", last.max_gap_ms);
         cJSON_AddItemToObject(o, "last_lock", l);
     }
     if (have_wake_mark_) {
@@ -736,7 +753,7 @@ lockpwr::SleepMark CyberdeckPower::SleepNow() {
 
 void CyberdeckPower::FormatLockLines(char* sleep_line, size_t sleep_len, char* fifo_line, size_t fifo_len,
                                      int64_t locked_ms, lockpwr::SleepMark now_mark, int64_t* steps_out,
-                                     uint32_t* drains_out) {
+                                     uint32_t* drains_out, lockpwr::FifoStats* fifo_out) {
     if (sleep_counter_) {
         lockpwr::FormatSleep(sleep_line, sleep_len, sleep_at_lock_, now_mark, locked_ms);
     } else {
@@ -759,6 +776,9 @@ void CyberdeckPower::FormatLockLines(char* sleep_line, size_t sleep_len, char* f
     if (drains_out != nullptr) {
         *drains_out = fifo ? f.drains : 0;
     }
+    if (fifo_out != nullptr) {
+        *fifo_out = fifo ? f : lockpwr::FifoStats();
+    }
 }
 
 // PR #50: the wake's sleep / step lines, the RTC summary and (locks of 10 min or
@@ -771,8 +791,9 @@ void CyberdeckPower::BuildWakeSummary(std::string& text, const lockpwr::BatteryM
     char fifo_line[200];
     int64_t steps = 0;
     uint32_t drains = 0;
+    lockpwr::FifoStats fifo;
     FormatLockLines(sleep_line, sizeof(sleep_line), fifo_line, sizeof(fifo_line), locked_ms, sleep_now, &steps,
-                    &drains);
+                    &drains, &fifo);
     text += "\nLock summary: ";
     text += sleep_line;
     text += "\nLock summary: ";
@@ -782,11 +803,18 @@ void CyberdeckPower::BuildWakeSummary(std::string& text, const lockpwr::BatteryM
     sum.locked_s = static_cast<uint32_t>(secs > 0 ? secs : 0);
     sum.dmv = mark.raw_mv - lock_mark_.raw_mv;
     sum.dpct = static_cast<int16_t>(mark.curve_pct - lock_mark_.curve_pct);
-    sum.ma = static_cast<int16_t>(est.why == lockpwr::Drain::kOk ? est.ma : -1);
+    sum.ma = lockpwr::PackMa(est);  // PR #53: < 0 keeps the reason (JSON: null + reason)
     sum.sleep_permille = static_cast<int16_t>(
         sleep_counter_ ? lockpwr::SleepPermille(sleep_now.ms - sleep_at_lock_.ms, locked_ms) : -1);
     sum.steps = static_cast<uint32_t>(steps > 0 ? steps : 0);
     sum.drains = static_cast<uint16_t>(drains > 0xFFFF ? 0xFFFF : drains);
+    // PR #53: the smoothed mV delta (the one curve_percent_delta comes from),
+    // USB at either end, and the step FIFO health for battery-only runs.
+    sum.ema_dmv = lockpwr::Clamp16(static_cast<int64_t>(mark.mv) - lock_mark_.mv);
+    sum.usb = lockpwr::UsbFlags(lock_mark_, mark);
+    sum.fifo_full = lockpwr::ClampU16(fifo.full);
+    sum.fifo_late = lockpwr::ClampU16(fifo.late);
+    sum.max_gap_ms = lockpwr::ClampU16(fifo.max_gap_ms);
     lockpwr::SealLockSummary(sum);
     memcpy(g_last_lock_words, &sum, sizeof(sum));
     const char* skip = lockpwr::WakeBannerSkip(true, secs);

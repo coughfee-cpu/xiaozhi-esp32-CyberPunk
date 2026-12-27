@@ -615,7 +615,7 @@ class AudioGuardWiringTest(unittest.TestCase):
                       "sfx.queued()", "habitat_skipped()", "FormatUiDiag(line, sizeof(line), d)"):
             self.assertIn(field, diag)
         self.assertIn("app.Schedule(", diag)  # printed on the main task
-        self.assertIn("char line[320]", diag)
+        self.assertIn("char line[352]", diag)  # PR #53: + afe_behind
         self.assertIn("g_frames_flushed.fetch_add(1", disp)
 
     def test_sd_clip_index_and_henshin(self):

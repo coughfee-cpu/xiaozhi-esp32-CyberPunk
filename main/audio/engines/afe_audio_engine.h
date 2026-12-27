@@ -16,6 +16,7 @@
 #include <freertos/task.h>
 
 #include "audio_engine.h"
+#include "afe_rate_meter.h"
 #include "wake_words/wake_word_audio_cache.h"
 
 class CustomWakeWord;
@@ -47,6 +48,7 @@ public:
     void EncodeWakeWordData() override;
     bool GetWakeWordOpus(std::vector<uint8_t>& opus) override;
     const std::string& GetLastDetectedWakeWord() const override { return last_detected_wake_word_; }
+    uint32_t AfeBehindSeconds() const override { return behind_seconds_.load(); }
 
 private:
     enum class WakeDetector {
@@ -83,6 +85,11 @@ private:
     // Incremented whenever an active AFE session is invalidated. ProcessingTask
     // uses it to reject a fetch result produced before a disable/re-enable cycle.
     std::atomic<uint32_t> control_generation_{0};
+    // PR #53: fetch rate vs real time (ProcessingTask only) + the last Feed()
+    // time (audio_input); the behind count is read by any task.
+    AfeRateMeter rate_meter_;
+    std::atomic<int64_t> last_feed_us_{0};
+    std::atomic<uint32_t> behind_seconds_{0};
     WakeDetector wake_detector_ = WakeDetector::kNone;
 
     std::unique_ptr<CustomWakeWord> custom_wake_word_;

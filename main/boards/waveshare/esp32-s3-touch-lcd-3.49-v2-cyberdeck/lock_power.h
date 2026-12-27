@@ -421,6 +421,17 @@ constexpr bool FifoDrainSafe(int sample_ms, int fifo_samples, int drain_ms, int 
     return sample_ms > 0 && (drain_ms + loop_ms) < sample_ms * fifo_samples;
 }
 
+// PR #53: the PR #51 battery locks drained every ~3.33 s, not 3.0 s: the loop
+// was `work + vTaskDelay(1000)`, so each 1 Hz pass took ~1.11 s and three passes
+// crept towards the FIFO's 4.1 s. It now runs on a fixed 1000 ms period
+// (xTaskDelayUntil from `last_wake`, ticks). A pass that ends a whole period or
+// more past its deadline (last_wake + period) re-bases the period at `now`
+// instead of running back-to-back catch-up passes, which would also keep the
+// chip out of light sleep. Unsigned tick math (wrap-safe).
+constexpr bool LockLoopLate(uint32_t last_wake, uint32_t now, uint32_t period) {
+    return static_cast<uint32_t>(now - last_wake) >= 2u * period;
+}
+
 // ------------------------------------------------------------ PR #50 sleep
 // Light sleep counter, fed by an esp_pm light-sleep EXIT callback
 // (CONFIG_PM_LIGHT_SLEEP_CALLBACKS). The callback runs in the IDLE task with
@@ -524,24 +535,61 @@ inline void FormatFifo(char* out, size_t len, const FifoStats& f, int64_t locked
 // The last lock, kept in RTC no-init RAM (survives esp_restart, not a power
 // cut) so an overnight run on battery reports itself on wake and in
 // self.cyberdeck.get_status.power.last_lock, with no USB log.
-constexpr uint32_t kLockSummaryMagic = 0x4C4B3530;  // "LK50"
+constexpr uint32_t kLockSummaryMagic = 0x4C4B3533;  // "LK53" (PR #53, 40 bytes; was "LK50", 28)
 constexpr int64_t kLockNoticeMinSecs = 10 * 60;     // shorter locks: no wake notice
 // PR #51: every wake logs "Wake banner: shown" or "Wake banner: skipped (<why>)".
 // nullptr = show it.
 constexpr const char* WakeBannerSkip(bool had_lock, int64_t locked_s) {
     return !had_lock ? "no lock mark" : locked_s < kLockNoticeMinSecs ? "lock under 10 min" : nullptr;
 }
+// PR #53: 40 bytes (was 28). RTC RAM only, never NVS / SD: the magic changed
+// ("LK53"), so a summary written by an older build is dropped once.
 struct LockSummary {
     uint32_t magic = 0;
     uint32_t locked_s = 0;
-    int32_t dmv = 0;               // raw mV change (wake - lock)
-    int16_t dpct = 0;              // curve % change
-    int16_t ma = -1;               // EstimateDrain ok, else -1
+    int32_t dmv = 0;               // raw mV change (wake - lock): one unsmoothed burst each
+    int16_t dpct = 0;              // curve % change, from the smoothed (EMA) mV
+    int16_t ma = -1;               // >= 0 estimate; < 0 = PackMa reason code (-1 unknown)
     int16_t sleep_permille = -1;   // -1 = no light-sleep counter
-    uint16_t drains = 0;           // PR #51: step FIFO drains (was reserved, same size)
+    uint16_t drains = 0;           // PR #51: step FIFO drains
     uint32_t steps = 0;            // steps counted while locked
+    int16_t ema_dmv = 0;           // PR #53: smoothed mV change, the one dpct comes from
+    uint8_t usb = 0;               // PR #53: kUsbAtLock | kUsbAtWake
+    uint8_t reserved = 0;
+    uint16_t fifo_full = 0;        // PR #53: drains that found the FIFO full
+    uint16_t fifo_late = 0;        // PR #53: drains later than the FIFO depth
+    uint16_t max_gap_ms = 0;       // PR #53: longest gap between two drains
+    uint16_t reserved2 = 0;
     uint32_t check = 0;
 };
+static_assert(sizeof(LockSummary) == 40, "RTC summary: 40 bytes, whole words");
+constexpr uint8_t kUsbAtLock = 1u << 0;
+constexpr uint8_t kUsbAtWake = 1u << 1;
+constexpr bool MarkOnUsb(const BatteryMark& m) { return m.charging || m.usb != UsbSource::kNone; }
+constexpr uint8_t UsbFlags(const BatteryMark& lock, const BatteryMark& wake) {
+    return static_cast<uint8_t>((MarkOnUsb(lock) ? kUsbAtLock : 0) | (MarkOnUsb(wake) ? kUsbAtWake : 0));
+}
+constexpr int16_t Clamp16(int64_t v) {
+    return static_cast<int16_t>(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+}
+constexpr uint16_t ClampU16(int64_t v) { return static_cast<uint16_t>(v > 0xFFFF ? 0xFFFF : v < 0 ? 0 : v); }
+// PR #53: "estimated_ma": -1 was read as "minus 1 mA". The summary keeps the
+// reason as a negative code; JSON shows null + estimated_ma_reason.
+constexpr int16_t PackMa(const DrainEstimate& e) {
+    return e.why == Drain::kOk ? Clamp16(e.ma < 0 ? 0 : e.ma) : static_cast<int16_t>(-1 - static_cast<int>(e.why));
+}
+constexpr const char* MaReason(int16_t ma) {
+    if (ma >= 0) return "ok";
+    switch (-1 - ma) {
+        case static_cast<int>(Drain::kTooShort): return "too_short";
+        case static_cast<int>(Drain::kCharging): return "usb";
+        case static_cast<int>(Drain::kRising): return "rising";
+        case static_cast<int>(Drain::kDisagree): return "disagree";
+        case static_cast<int>(Drain::kNoDrop): return "no_drop";
+        default: return "unknown";
+    }
+}
+constexpr const char* SleepReason(int16_t permille) { return permille >= 0 ? "ok" : "no_counter"; }
 inline uint32_t LockSummaryCheck(const LockSummary& s) {
     uint32_t h = 2166136261u;
     auto mix = [&h](uint32_t v) {
@@ -556,6 +604,10 @@ inline uint32_t LockSummaryCheck(const LockSummary& s) {
     mix(static_cast<uint16_t>(s.dpct) | (static_cast<uint32_t>(static_cast<uint16_t>(s.ma)) << 16));
     mix(static_cast<uint16_t>(s.sleep_permille) | (static_cast<uint32_t>(s.drains) << 16));
     mix(s.steps);
+    mix(static_cast<uint16_t>(s.ema_dmv) | (static_cast<uint32_t>(s.usb) << 16) |
+        (static_cast<uint32_t>(s.reserved) << 24));
+    mix(s.fifo_full | (static_cast<uint32_t>(s.fifo_late) << 16));
+    mix(s.max_gap_ms | (static_cast<uint32_t>(s.reserved2) << 16));
     return h;
 }
 inline void SealLockSummary(LockSummary& s) {

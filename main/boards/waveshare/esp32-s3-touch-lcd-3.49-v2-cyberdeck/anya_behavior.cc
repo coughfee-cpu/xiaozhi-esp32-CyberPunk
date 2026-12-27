@@ -84,6 +84,7 @@ void AnyaBehaviorManager::Task() {
     DeviceState last_state = Application::GetInstance().GetDeviceState();
     int64_t next_second_us = esp_timer_get_time() + kUsPerSec;
     while (true) {
+        const TickType_t pass_start = xTaskGetTickCount();  // PR #53: the locked period's anchor
         // Board code cannot subscribe to the application's state machine, so
         // watch the state here (50 ms latency is fine for audio arbitration).
         DeviceState state = Application::GetInstance().GetDeviceState();
@@ -109,7 +110,24 @@ void AnyaBehaviorManager::Task() {
             next_second_us = std::max(next_second_us + kUsPerSec, now - kUsPerSec);
             TickSecond();
         }
-        vTaskDelay(pdMS_TO_TICKS(slow ? LOCK_TICK_MS : 50));
+        if (slow) {
+            // PR #53: a fixed 1 s period, so drains land every 3.0 s whatever a
+            // pass costs (PR #51 battery locks drifted to ~3.33 s). A pass that
+            // ends a whole period late re-bases at now: never back-to-back
+            // catch-up passes (they would also block light sleep).
+            const TickType_t period = std::max<TickType_t>(1, pdMS_TO_TICKS(LOCK_TICK_MS));
+            const TickType_t now_ticks = xTaskGetTickCount();
+            if (!lock_wake_valid_) {
+                lock_last_wake_ = pass_start;  // the first locked pass anchors the 1 s grid
+                lock_wake_valid_ = true;
+            } else if (lockpwr::LockLoopLate(lock_last_wake_, now_ticks, period)) {
+                lock_last_wake_ = now_ticks;  // a whole period late: re-base, no catch-up burst
+            }
+            xTaskDelayUntil(&lock_last_wake_, period);
+        } else {
+            lock_wake_valid_ = false;
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
     }
 }
 
@@ -129,6 +147,7 @@ void AnyaBehaviorManager::SetLowPower(bool low_power) {
             fifo_stats_ = lockpwr::FifoStats();
         }
         last_fifo_drain_us_ = esp_timer_get_time();
+        lock_wake_valid_ = false;  // PR #53: the fixed 1 s period starts at this lock
         ESP_LOGI(TAG, "Screen locked: IMU %s",
                  fifo_steps_ ? "accel 31.25 Hz FIFO, steps drained every 3 s, 1 Hz loop"
                              : "accel only, 20 Hz software steps");

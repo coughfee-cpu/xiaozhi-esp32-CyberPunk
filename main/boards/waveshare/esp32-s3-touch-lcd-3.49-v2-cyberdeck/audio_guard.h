@@ -262,6 +262,21 @@ public:
         }
     }
 
+    // PR #53: drops every stale entry, wherever it sits (a coalesced entry
+    // can be fresher than the one after it). Post() and the diag call it, so
+    // `queued` can't look frozen while the sfx task is starved: stale sounds
+    // count as dropped at once instead of when the task next runs.
+    void ExpireAll(int64_t now_us) {
+        for (int i = 0; i < count_;) {
+            if (now_us - items_[i].at_us > kSfxTtlUs) {
+                RemoveAt(i);
+                expired_++;
+            } else {
+                i++;
+            }
+        }
+    }
+
     void Clear() { count_ = 0; }
     int size() const { return count_; }
     uint32_t dropped() const { return dropped_; }
@@ -385,20 +400,21 @@ struct UiDiag {
     uint32_t input_throttled = 0;
     uint32_t input_errors = 0;
     uint32_t habitat_skipped = 0;
+    uint32_t afe_behind = 0;  // PR #53: seconds the AFE fetched under 90 % of real time
 };
 
 inline int FormatUiDiag(char* buf, size_t n, const UiDiag& d) {
     return snprintf(buf, n,
                     "UI diag (%s): tab %s, %u.%u fps, tick gap %u ms, sram %u free / %u min, psram %u KB, "
                     "state %s, i2s in %s out %s, sfx %d queued %u played %u dropped, input throttled %u "
-                    "errors %u, habitat skipped %u",
+                    "errors %u, habitat skipped %u, afe_behind %u",
                     d.reason, d.tab, static_cast<unsigned>(d.fps_x10 / 10), static_cast<unsigned>(d.fps_x10 % 10),
                     static_cast<unsigned>(d.max_tick_gap_ms), static_cast<unsigned>(d.free_sram),
                     static_cast<unsigned>(d.min_sram), static_cast<unsigned>(d.free_psram / 1024), d.device_state,
                     d.i2s_in_open ? "open" : "closed", d.i2s_out_open ? "open" : "closed", d.sfx_queued,
                     static_cast<unsigned>(d.sfx_played), static_cast<unsigned>(d.sfx_dropped),
                     static_cast<unsigned>(d.input_throttled), static_cast<unsigned>(d.input_errors),
-                    static_cast<unsigned>(d.habitat_skipped));
+                    static_cast<unsigned>(d.habitat_skipped), static_cast<unsigned>(d.afe_behind));
 }
 
 // fps x 10 from a frame count over an interval.
