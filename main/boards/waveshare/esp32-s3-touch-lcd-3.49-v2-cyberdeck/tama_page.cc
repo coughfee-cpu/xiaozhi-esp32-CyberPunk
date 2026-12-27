@@ -784,7 +784,7 @@ void TamaPage::BuildEggChoice() {
 void TamaPage::BuildStatus() {
     char buf[96];
     Stage stg = StageOf(st_.local);
-    snprintf(buf, sizeof(buf), "%s [%s]", Species(st_.egg, st_.local).name, StageRoman(stg));
+    snprintf(buf, sizeof(buf), "%s [%s]", TamaGame::GetInstance().NameOf(st_.egg * kLocalSpecies + st_.local), StageRoman(stg));
     lv_label_set_text(panel_title_, buf);
     snprintf(buf, sizeof(buf), "GEN %u   AGE %lud %luh", static_cast<unsigned>(st_.gen),
              static_cast<unsigned long>(st_.age_min / 1440), static_cast<unsigned long>(st_.age_min / 60 % 24));
@@ -2781,7 +2781,7 @@ void TamaPage::SetupFight() {
                    seed, probe.cup_meter(1), probe.cup_meter(2));
         my_hp_view_ = tag_.team_hp;
         foe_hp_view_ = tag_.foe_hp;
-        snprintf(buf, sizeof(buf), "TAG vs %s + %s!", kSpecies[bfoe_].name, kSpecies[bfoe2_].name);
+        snprintf(buf, sizeof(buf), "TAG vs %s + %s!", TamaGame::GetInstance().NameOf(bfoe_), TamaGame::GetInstance().NameOf(bfoe2_));
     } else {
         const int foe_meter = bkind_ == BattleKind::kCup         ? probe.cup_meter(1)
                               : bkind_ == BattleKind::kAdventure ? probe.adventure_meter()
@@ -2789,7 +2789,7 @@ void TamaPage::SetupFight() {
         battle_.Start(probe.PetFighter(), probe.FoeFighter(bfoe_), seed, foe_meter);
         my_hp_view_ = battle_.me.hp;
         foe_hp_view_ = battle_.foe.hp;
-        snprintf(buf, sizeof(buf), "VS %s! Tap to lock the meter", kSpecies[bfoe_].name);
+        snprintf(buf, sizeof(buf), "VS %s! Tap to lock the meter", TamaGame::GetInstance().NameOf(bfoe_));
     }
     ShowLog(buf, true);
 }
@@ -3271,6 +3271,12 @@ void TamaPage::RenderBattle() {
         const uint16_t* shot = v.from == vs::kPet    ? TamaCache::GetInstance().shot(0, who)
                                : v.from == vs::kFoe1 ? TamaCache::GetInstance().shot(1, who)
                                                      : nullptr;
+        // A DOUBLE's 2nd projectile uses the folder's shot2.bin (B) when there is
+        // one (PR #52); SINGLE / CRITICAL and a missing B keep shot A.
+        const uint16_t* shot_b = shot == nullptr          ? nullptr
+                                 : v.from == vs::kPet    ? TamaCache::GetInstance().shot2(0, who)
+                                 : v.from == vs::kFoe1   ? TamaCache::GetInstance().shot2(1, who)
+                                                         : nullptr;
         for (int k = 0; k < v.shots; k++) {
             const int t = vt_ - k * vs::kStaggerTicks;
             if (t < 0 || t >= kShotTicks) {
@@ -3278,14 +3284,15 @@ void TamaPage::RenderBattle() {
             }
             const int x = x0 + (tx - x0) * t / kShotTicks;
             const int y = kPetY + 30 - (k ? 6 : 0) - static_cast<int>(10.0f * std::sin(3.14159f * t / kShotTicks));
-            if (shot != nullptr) {
+            const uint16_t* shot_art = vs::UsesShotB(v, k, shot_b != nullptr) ? shot_b : shot;
+            if (shot_art != nullptr) {
                 // SD projectile (16 x 16, drawn 2x, 3x on a CRITICAL): dark ink takes
                 // the attacker's accent; a CRITICAL flickers white / hot pink.
                 // Shot art points LEFT: mirrored only when it flies right
                 // (sprite_facing.h ProjectileFlip), so the pet's shot and the
                 // foe's both point at their target.
                 const uint16_t ink = v.crit ? ((vt_ & 1) ? 0xFFFF : C565(0xFF2E97)) : C565(sp.accent);
-                TintShot(shot_buf_, shot, ink, v.crit && (vt_ & 1));
+                TintShot(shot_buf_, shot_art, ink, v.crit && (vt_ & 1));
                 const int scale = v.crit ? 3 : 2;
                 const int half = tama::kShotSize * scale / 2;
                 art::Blit(frame_, kHabW, kHabH, shot_buf_, tama::kShotSize, tama::kShotSize, x - half, y - half, scale,
@@ -3435,9 +3442,9 @@ void TamaPage::BuildFight() {
     const battle::Fighter me = probe.PetFighter();
     const battle::Fighter f1 = probe.FoeFighter(bfoe_);
     if (bfoe2_ >= 0) {
-        snprintf(buf, sizeof(buf), "vs %s + %s", kSpecies[bfoe_].name, kSpecies[bfoe2_].name);
+        snprintf(buf, sizeof(buf), "vs %s + %s", TamaGame::GetInstance().NameOf(bfoe_), TamaGame::GetInstance().NameOf(bfoe2_));
     } else {
-        snprintf(buf, sizeof(buf), "vs %s [%s]", kSpecies[bfoe_].name, StageRoman(StageOf(bfoe_ % kLocalSpecies)));
+        snprintf(buf, sizeof(buf), "vs %s [%s]", TamaGame::GetInstance().NameOf(bfoe_), StageRoman(StageOf(bfoe_ % kLocalSpecies)));
     }
     AddText(buf, kText);
     const int adv = Advantage(me.attr, f1.attr);
@@ -3448,7 +3455,7 @@ void TamaPage::BuildFight() {
         const battle::Fighter al = probe.FoeFighter(bally_);
         const battle::Fighter f2 = probe.FoeFighter(bfoe2_);
         const int adv2 = Advantage(al.attr, f2.attr);
-        snprintf(buf, sizeof(buf), "Ally %s: %s %u vs %s %u%s", kSpecies[bally_].name, AttrName(al.attr),
+        snprintf(buf, sizeof(buf), "Ally %s: %s %u vs %s %u%s", TamaGame::GetInstance().NameOf(bally_), AttrName(al.attr),
                  static_cast<unsigned>(al.power), AttrName(f2.attr), static_cast<unsigned>(f2.power),
                  adv2 > 0 ? " ADV" : adv2 < 0 ? " disadv" : "");
         AddText(buf, adv2 > 0 ? kGreen : adv2 < 0 ? kAmber : kDim);
@@ -3498,7 +3505,7 @@ void TamaPage::BuildVsMenu() {
     if (!open) {
         snprintf(buf, sizeof(buf), "SPAR\tAT STAGE II");
     } else if (s.pending_foe >= 0) {
-        snprintf(buf, sizeof(buf), "SPAR\tWILD %s!", kSpecies[s.pending_foe].name);
+        snprintf(buf, sizeof(buf), "SPAR\tWILD %s!", TamaGame::GetInstance().NameOf(s.pending_foe));
     } else {
         snprintf(buf, sizeof(buf), "SPAR\trandom foe");
     }

@@ -261,6 +261,7 @@ void TamaCache::Load() {
         }
     }
     LoadEvoRules();
+    LoadNames();
     LoadBattleTables();
     tier2_ms_ = static_cast<int>((esp_timer_get_time() - t0) / 1000);
     ready_.store(true, std::memory_order_release);
@@ -346,6 +347,23 @@ char* TamaCache::ReadText(const char* name, size_t* len) {
         return nullptr;
     }
     return text;
+}
+
+// Optional cosmetic names (names.txt, see tama_names.h), read once with the
+// evo rules. Missing / oversized / unusable: the built-in names stay.
+void TamaCache::LoadNames() {
+    size_t len = 0;
+    char* text = ReadText("names.txt", &len);
+    if (text == nullptr) {
+        return;
+    }
+    if (len > tama::SpeciesNames::kMaxFileBytes) {
+        ESP_LOGW(TAG, "names.txt: %u bytes, ignored (max %u)", static_cast<unsigned>(len),
+                 static_cast<unsigned>(tama::SpeciesNames::kMaxFileBytes));
+    } else {
+        TamaGame::GetInstance().LoadNames(text, len);
+    }
+    heap_caps_free(text);
 }
 
 // Optional battle tables (see tama_tables.h): battle_stats.txt, adventure.txt,
@@ -463,6 +481,15 @@ const uint16_t* TamaCache::shot(int slot, int species_index) const {
                    : nullptr;
 }
 
+const uint16_t* TamaCache::shot2(int slot, int species_index) const {
+    if (species_index < 0 || species_index >= tama::kSpeciesTotal || slot < 0 || slot >= kSpriteSlots) {
+        return nullptr;
+    }
+    return sprite_have_[slot].load(std::memory_order_acquire) == species_index && sprite_shot2_ok_[slot]
+               ? sprite_shot2_[slot]
+               : nullptr;
+}
+
 void TamaCache::KickSpriteTask() {
     bool expected = false;
     if (!sprite_task_.compare_exchange_strong(expected, true)) {
@@ -542,6 +569,7 @@ void TamaCache::LoadSprites() {
             sprite_have_[slot].store(-2, std::memory_order_release);  // readers fall back while we write
             uint32_t mask = 0;
             bool shot_ok = false;
+            bool shot2_ok = false;
             bool left = false;
             const bool on_card = want >= 0 && want < kPets &&
                                  (!indexed_.load(std::memory_order_acquire) || Present(set_dirs_, want));
@@ -569,19 +597,28 @@ void TamaCache::LoadSprites() {
                     shot_ok = sprite_shot_[slot] != nullptr &&
                               LoadBin(path, sprite_shot_[slot], nullptr, tama::kShotSize, tama::kShotSize);
                 }
+                // Optional second projectile (PR #52): a DOUBLE's 2nd shot. Loose
+                // file only (pack.bin / TPK1 unchanged); missing = shot A twice.
+                if (sprite_shot2_[slot] == nullptr) {
+                    sprite_shot2_[slot] = Alloc(static_cast<size_t>(tama::kShotSize) * tama::kShotSize);
+                }
+                snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/shot2.bin", id);
+                shot2_ok = sprite_shot2_[slot] != nullptr &&
+                           LoadBin(path, sprite_shot2_[slot], nullptr, tama::kShotSize, tama::kShotSize);
                 if (mask != 0) {
                     // Which way the frames face (sprite_facing.h): folder, root, else left.
                     snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/facing.txt", id);
                     left = tama::FacesLeft(ReadFacing(path), ReadFacing(TAMA_SPRITE_ROOT "/facing.txt"));
                 }
-                if (mask != 0 || shot_ok) {
-                    ESP_LOGI(TAG, "Sprites %s: %d frames%s%s%s", id, __builtin_popcount(static_cast<unsigned>(mask)),
+                if (mask != 0 || shot_ok || shot2_ok) {
+                    ESP_LOGI(TAG, "Sprites %s: %d frames%s%s%s%s", id, __builtin_popcount(static_cast<unsigned>(mask)),
                              mask != 0 ? (left ? ", facing left" : ", facing right") : "", shot_ok ? " + shot" : "",
-                             packed ? " (pack.bin)" : "");
+                             shot2_ok ? " + shot2" : "", packed ? " (pack.bin)" : "");
                 }
             }
             sprite_mask_[slot] = mask;
             sprite_shot_ok_[slot] = shot_ok;
+            sprite_shot2_ok_[slot] = shot2_ok;
             sprite_left_[slot] = left;
             sprite_have_[slot].store(want, std::memory_order_release);
             want = sprite_want_[slot].load();
