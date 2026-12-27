@@ -85,7 +85,7 @@ void CustomWakeWord::ParseWakenetModelConfig() {
 
 
 // A configured phrase may list several aliases separated by commas, for example
-// "hi xiao wen,xiao wen,hi a ni ya,a ni ya". MultiNet takes one phrase per
+// "hai xiao wen,xiao wen,hai a ni ya,a ni ya". MultiNet takes one phrase per
 // command, so register each alias as its own command sharing text and action.
 void CustomWakeWord::ExpandCommandAliases() {
     std::deque<Command> expanded;

@@ -87,6 +87,10 @@ public:
     virtual std::string GetSystemInfoJson();
     static const char* ResetReasonName(esp_reset_reason_t reason);
     virtual void SetPowerSaveLevel(PowerSaveLevel level) = 0;
+    // True while the board has parked the wake word (e.g. screen locked): a
+    // detection already in the audio pipeline when parking started is dropped
+    // in idle instead of opening a session.
+    virtual bool ShouldIgnoreWakeWord() { return false; }
     virtual std::string GetBoardJson() = 0;
     virtual std::string GetDeviceStatusJson() = 0;
 };

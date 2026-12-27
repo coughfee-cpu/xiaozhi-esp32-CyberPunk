@@ -1427,10 +1427,24 @@ void CyberdeckDisplay::ShowNotification(const char* notification, int duration_m
 }
 
 void CyberdeckDisplay::SetStatus(const char* status) {
+    // PR #51: an idle status update (the clock / standby text) must not cut an
+    // active notification. The first clock refresh after a wake (the minute
+    // changed while locked) hid the wake banner within ~100 ms. The new text
+    // waits under the banner; the notification timer shows it when the banner
+    // ends. Any other state (connecting, listening, speaking, ...) still
+    // replaces the banner at once, as before.
+    const bool banner = notification_timer_ != nullptr && esp_timer_is_active(notification_timer_) &&
+                        Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
     LcdDisplay::SetStatus(status);
     DisplayLockGuard lock(this);
     if (status_label_ != nullptr && notification_label_ != nullptr) {
-        lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+        if (banner) {
+            lv_obj_add_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_move_foreground(notification_label_);
+        } else {
+            lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
+        }
         lv_obj_invalidate(lv_obj_get_parent(status_label_));
     }
 }

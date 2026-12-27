@@ -141,7 +141,8 @@ private:
     // PR #50: light sleep counter (esp_pm exit callback) and the wake summary.
     static lockpwr::SleepMark SleepNow();
     void FormatLockLines(char* sleep_line, size_t sleep_len, char* fifo_line, size_t fifo_len,
-                         int64_t locked_ms, lockpwr::SleepMark now_mark, int64_t* steps_out);
+                         int64_t locked_ms, lockpwr::SleepMark now_mark, int64_t* steps_out,
+                         uint32_t* drains_out = nullptr);
     __attribute__((noinline)) void BuildWakeSummary(std::string& text, const lockpwr::BatteryMark& mark,
                                                     const lockpwr::DrainEstimate& est, int64_t secs, int64_t now);
     bool sleep_counter_ = false;      // the exit callback is registered

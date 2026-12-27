@@ -1346,6 +1346,54 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Unchanged: `LCD_SLEEP_ON_LOCK` 0 (the panel sleep A/B test is separate), PR #49 cores /
       priorities / wake word parking / MQTT gate / diagnostics, PR #47 I2S release.
 
+40. **Light sleep blocker, wake banner, offline MQTT, wake phrases (PR #51)**, from the PR #50 / #49
+    COM3 log (`light sleep 0.0 % (0 entries)` on every lock; `sleep_cpu_configure ... Failed to
+    enable CPU power down`; banner and `power.last_lock` missing; esp-mqtt retrying every 15 s
+    with Wi-Fi off; `MN_COMMAND: invalid command` for `hi xiao wen` / `hi a ni ya`; `xiao wen`
+    detected 70 ms after `Wake word parked (locked)` opened a session). Saves unchanged
+    (tama.sav v8, rpg.sav v2). Host-tested by `test_cyberdeck_light_sleep.py`.
+    - **`music_out` idle wait:** the MP3 writer (core 1, prio 7) polled every 20 ms while
+      stopped (`ulTaskNotifyTake(.., Ticks(20))`), so FreeRTOS never saw the 30 ms idle tickless
+      light sleep needs (`CONFIG_FREERTOS_IDLE_TIME_BEFORE_SLEEP` 3 ticks). Stopped / paused it
+      now blocks with `portMAX_DELAY`; `Handle()` ends with `WakeWriter()` (every command) and
+      `OpenTrack()` wakes it (next / repeat from `OnTrackEnd`); the 20 ms poll
+      (`kHoldPollMs`) stays only while playing + held for voice. Never add a periodic wake
+      shorter than 30 ms to a task that runs while locked.
+    - **Sleep counter:** `SleepAccum::attempts` counts every exit-callback call (IDF calls it
+      with 0 for a skipped / too-short sleep); dumps print `attempts N, slept M`. The callback
+      body is unchanged (`g_sleep.Add(slept_us)`, DRAM counters only).
+    - **sdkconfig (board `config.json`, checked by CI):** `CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y`
+      (a NO_LIGHT_SLEEP lock `usb_serial_jtag` while a PC host sends USB frames: the tick hook
+      releases it within ~3 ms of unplugging, no reboot; a wall charger sends no frames, so it
+      sleeps), `CONFIG_PM_POWER_DOWN_CPU_IN_LIGHT_SLEEP=n` (its retention buffer failed to
+      allocate from ~50 KB SRAM; IDF ignored the error). **Light sleep is measured on battery
+      only**; on COM3 the chip stays awake and logs.
+    - **Battery USB:** `usb = usb_serial_jtag_is_connected() || voltage guess`; the charge offset
+      applies from the first reading on USB (a reboot on USB showed 98 %); lines say `usb yes
+      (host)` / `usb yes (voltage)` / `no` (`lockpwr::UsbSourceOf` / `UsbTextOf`), status
+      `power.usb`.
+    - **Wake banner:** `CyberdeckDisplay::SetStatus` keeps an active notification while idle
+      (the first clock `SetStatus("HH:MM")` after a wake hid it within ~100 ms); other states
+      still replace it. Every wake logs `Wake banner: shown (...)` or `skipped (lock under 10
+      min | no lock mark)` (`lockpwr::WakeBannerSkip`). `get_status` logs
+      `get_status: power.last_lock {...}` and its MCP description names `power.last_lock`;
+      `last_lock.step_buffer_drains` uses the old `LockSummary::reserved` word (same 28 bytes).
+    - **MQTT offline:** esp-mqtt's own auto-reconnect kept trying while the client existed. When
+      the disconnect callback or the reconnect timer sees no network, `ScheduleDropOffline()`
+      runs `DropClientOffline()` on the main task (idle only; else re-checked by the timer):
+      `mqtt_.reset()`, `retry_paused_`, one log. `SendText` is null-safe; TALK offline still
+      fails fast in `StartMqttClient(true)` (one error, no DNS); `OnNetworkUp()` creates a new
+      client with fresh callbacks.
+    - **Wake word:** phrases are pinyin syllables only: `hai xiao wen,xiao wen,hai a ni ya,a ni
+      ya` (§1). `Board::ShouldIgnoreWakeWord()` (default false; cyberdeck: `mic_parked() &&
+      park_reasons() != 0`, set when the park is decided) makes
+      `Application::HandleWakeWordDetectedEvent` drop a detection in idle (`Wake word ignored:
+      parked by the board`). Voice sessions, TALK and the park / restore policy are unchanged.
+    - **FEED chirp:** `FeedChirps(action, ok)` in `tama_page.cc`: a successful EAT / SNACK / USE
+      plays `Sfx::kSparkle` through the unchanged gate (rule 23); refusals keep the shake.
+    - Unchanged: EXIO7 amp gate, EXIO6, step FIFO (31.25 Hz / 3 s), `LCD_SLEEP_ON_LOCK` 0, PR #49
+      cores / priorities (`music_out` stays on core 1), device AEC, PR #50 diagnostics.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1553,6 +1601,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   drain counters, and a last-lock summary (RTC RAM, `get_status.power.last_lock`, wake notice
   for locks >= 10 min) (§0.2 rule 39). On-device check pending.
 
+- **Light sleep, banner, offline MQTT, wake phrases (PR #51), from the PR #50 COM3 log:**
+  the MP3 writer's 20 ms idle poll removed (the light-sleep blocker), `attempts / slept`
+  counters, `USJ_NO_AUTO_LS_ON_CONNECTION` + no CPU power-down, real USB-host battery flag,
+  wake banner kept over the clock + shown / skipped logs, `power.last_lock` logged and named
+  in `get_status`, the offline MQTT client stopped, `hai` wake phrases, late parked
+  detections dropped, FEED chirp (§0.2 rule 40). On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -1633,7 +1688,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     parked; silent DMA, no PM cost while awake); with LOCK VOICE WAKE on, the first sound after locking briefly
     closes / reopens the mic (a few ms of missed wake word audio)
   - battery % / mV deltas are skewed by USB-C (charging raises the voltage; no VBUS pin, so
-    `usb` is the voltage-rise heuristic): the mA estimate is suppressed then
+    `usb` is a PC host's USB frames (PR #51) or else the voltage-rise heuristic, which can miss
+    a wall charger at a steady voltage): the mA estimate is suppressed then
   - after 5 minutes locked (deep standby) only PWR wakes: the double tap is off until then
   - while SD art loads, a pet / foe / room can show blank for up to the Tier 1 cap (1.5 s) on a
     slow card instead of the built-in art
@@ -1643,8 +1699,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     "Hi 小雯" / "Anya" don't work until the screen is woken
   - the AXS15231B panel stays powered while locked (rule 17), which sets a floor on the
     locked current; the locked double tap needs touches of at least ~80 ms
-  - light sleep needs battery power: with USB-C connected the USB-Serial-JTAG console keeps
-    the chip awake (IDF default)
+  - light sleep needs battery power: with a PC on USB-C the `usb_serial_jtag` lock keeps the
+    chip awake on purpose (PR #51, so COM3 keeps logging); a wall charger has no host, so the
+    chip may sleep there
+  - PR #51 is host-tested only: the light-sleep share after removing the MP3 writer's 20 ms
+    poll, the banner staying visible, the USB host flag, the offline MQTT stop and the `hai`
+    phrases need a device run; if light sleep still reads 0 on battery, the lock dump's top
+    tasks name the next waker
 
 ## 1. Hardware, SDK & Zero-PC Build Constraints
 - **Target Board:** Waveshare `ESP32-S3-Touch-LCD-3.49B V2` (`Rev1.1` PCB revision — electrically identical to `ESP32-S3-Touch-LCD-3.49 V2`).
@@ -1659,7 +1720,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 - **Display & Touch:** 3.49" IPS **`640 × 172`** landscape (`AXS15231B`, 16-bit RGB565; minimum `44 × 44 px` touch hitboxes).
 - **Backlight PWM (`LCD_BL`):** Assign a dedicated ESP-IDF `ledc` timer/channel for V2's `LCD_BL` pin separate from the `ES8311` I2S MCLK timer (`GPIO7`) so `10–100%` brightness dimming and 30-second auto-timeout sleep work cleanly.
 - **Dual Wake-Word Configuration (`Hi 小雯` & `Anya`):**
-  - Enable `CONFIG_USE_CUSTOM_WAKE_WORD=y` in `sdkconfig` using ESP-SR's Mandarin phonetic `MultiNet` model and set the custom wake-word string to recognize **both** names: `"hi xiao wen,xiao wen,hi a ni ya,a ni ya"` so saying either **"Hi 小雯"** or **"Anya" / "Hi Anya"** wakes the assistant.
+  - Enable `CONFIG_USE_CUSTOM_WAKE_WORD=y` in `sdkconfig` using ESP-SR's Mandarin phonetic `MultiNet` model and set the custom wake-word string to recognize **both** names: `"hai xiao wen,xiao wen,hai a ni ya,a ni ya"` so saying either **"Hi 小雯"** or **"Anya" / "Hi Anya"** wakes the assistant. MultiNet accepts pinyin syllables only, so "Hi" is spelled `hai` (嗨): the old `hi ...` phrases were rejected (`MN_COMMAND: invalid command`, PR #51).
 - **Base Firmware & SDK:** `78/xiaozhi-esp32` using **ESP-IDF `release/v6.1` (minimum `v6.0.1`)**. Wrap all LVGL UI updates in `lvgl_port_lock()` / `lvgl_port_unlock()`.
 - **Zero-PC Cloud Build Workflow (`.github/workflows/build.yml`):**
   - Compile `esp32s3` targeting `waveshare-esp32-s3-touch-lcd-3.49` **V2** under Espressif's ESP-IDF `release/v6.1` Docker container and upload `merged-binary.bin` as a GitHub Actions artifact on every push for mobile WebSerial / USB-OTG flashing.
@@ -1821,7 +1882,7 @@ stun cancels it, a DASH counters it.
 ---
 
 ## 8. Phased Implementation Order for Claude Code
-1. **Phase 1:** Set up `.github/workflows/build.yml` (ESP-IDF `release/v6.1` cloud build), lock `waveshare-esp32-s3-touch-lcd-3.49` **V2** pinout, configure dual ESP-SR custom wake words (`"hi xiao wen,xiao wen,hi a ni ya,a ni ya"`), implement `GPIO4` Li-Po battery percentage + charging indicator in the top bar, build the **5-Tab LVGL shell (`640 × 172`)**, the **`[ SET ]` System Settings tab** (30s screen timeout, V2 backlight PWM brightness, `ES8311` volume, Wi-Fi/BT toggles, and Work/DND toggle), Pixel Anya sprite + lip-sync, and `AnyaBehaviorManager` (boredom timer + IMU pick-up + DND suppression + randomized `"Master"`/`"Coughfee"` offline `.wav` playback + `"HENSHIN!"` animation).
+1. **Phase 1:** Set up `.github/workflows/build.yml` (ESP-IDF `release/v6.1` cloud build), lock `waveshare-esp32-s3-touch-lcd-3.49` **V2** pinout, configure dual ESP-SR custom wake words (`"hai xiao wen,xiao wen,hai a ni ya,a ni ya"`), implement `GPIO4` Li-Po battery percentage + charging indicator in the top bar, build the **5-Tab LVGL shell (`640 × 172`)**, the **`[ SET ]` System Settings tab** (30s screen timeout, V2 backlight PWM brightness, `ES8311` volume, Wi-Fi/BT toggles, and Work/DND toggle), Pixel Anya sprite + lip-sync, and `AnyaBehaviorManager` (boredom timer + IMU pick-up + DND suppression + randomized `"Master"`/`"Coughfee"` offline `.wav` playback + `"HENSHIN!"` animation).
 2. **Phase 2:** Add microSD `/save/cyberdeck.sav` persistence, `QMI8658` pedometer task, and the Cyberpunk MP3 Player tab with `ES8311` voice-chat pause/resume.
 3. **Phase 3:** Implement the native Tamagotchi Meets-style care/evolution tab linked to shared save state.
 4. **Phase 4 (4A done: lane slice; 4B: the rest, §6):** Implement the side-scrolling Cyberpunk RPG (5-zone world map, Metro fast travel, enemy bestiary with telegraphs, 5 jobs × 3 tiers, RTC aging, Safehouse builder, 6 life skills, weather, random events, and 5-tier loot/inventory).

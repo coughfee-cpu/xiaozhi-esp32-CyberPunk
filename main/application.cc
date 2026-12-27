@@ -961,7 +961,11 @@ void Application::HandleWakeWordDetectedEvent() {
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
 
-    if (state == kDeviceStateIdle) {
+    if (state == kDeviceStateIdle && Board::GetInstance().ShouldIgnoreWakeWord()) {
+        // The board parked the wake word (screen locked, offline, a real-time
+        // game); this detection was already queued when parking started.
+        ESP_LOGI(TAG, "Wake word ignored: parked by the board (late detection)");
+    } else if (state == kDeviceStateIdle) {
         BeginWakeWordInvoke(wake_word);
     } else if (state == kDeviceStateNotifying) {
         StopNotification();

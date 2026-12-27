@@ -144,6 +144,8 @@ private:
     void Send(Cmd cmd, int32_t arg = 0);
     void PlayerTask();
     void Handle(const Command& c);
+    void WakeWriter();                       // notify the writer of a state change
+    static constexpr uint32_t kHoldPollMs = 20;  // writer poll while held for voice
     void Scan();
     bool OpenTrack(int index);
     void OpenStream();

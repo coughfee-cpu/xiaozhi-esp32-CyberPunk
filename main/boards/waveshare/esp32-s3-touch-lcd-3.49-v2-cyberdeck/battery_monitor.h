@@ -22,13 +22,16 @@
 //   charging, so it neither drops in jumps nor leaps up on USB-C
 // - charging is inferred: the board has no VBUS or charger status line, so a
 //   sustained voltage rise (or a reading above a full cell) means "on USB-C".
+//   PR #51: a PC host is detected for real from the USB Serial/JTAG frames
+//   (usb_serial_jtag_is_connected); the voltage guess stays for wall chargers.
 class BatteryMonitor {
 public:
     struct Reading {
         int percent = -1;  // -1 until the first sample
         int millivolts = 0;      // EMA-filtered (what the % follows)
         int raw_millivolts = 0;  // last burst, unsmoothed (PR #47 lock / wake telemetry)
-        bool charging = false;
+        bool charging = false;   // on USB: host frames or the voltage guess
+        bool usb_host = false;   // PR #51: a PC host's USB frames seen
     };
 
     BatteryMonitor();
@@ -57,6 +60,8 @@ private:
     std::atomic<int> millivolts_{0};
     std::atomic<int> raw_millivolts_{0};
     std::atomic<bool> charging_{false};
+    std::atomic<bool> usb_host_{false};
+    bool voltage_charging_ = false;  // the voltage-rise latch alone (no host frames)
 
     int ReadRawMillivolts();
     int ReadBurstMillivolts();  // trimmed mean of a burst, pin millivolts

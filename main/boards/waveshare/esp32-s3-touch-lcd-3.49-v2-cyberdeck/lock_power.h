@@ -335,10 +335,25 @@ inline int FormatWakeSnapshot(char* out, size_t size, const WakeSnapshot& w) {
 // unsmoothed burst, `pct` = the shown (slew-limited) %, `curve_pct` = the Li-Po
 // curve at `mv` (what the shown % walks toward at 1 % per 5 s poll, never
 // down while on USB).
+// PR #51: where "on USB" comes from. The board has no VBUS pin: kHost = the
+// USB Serial/JTAG sees a PC host's 1 ms frames (usb_serial_jtag_is_connected);
+// kVoltage = the old voltage-rise guess (a wall charger sends no frames).
+enum class UsbSource : uint8_t { kNone, kHost, kVoltage };
+constexpr UsbSource UsbSourceOf(bool host, bool voltage_guess) {
+    return host ? UsbSource::kHost : voltage_guess ? UsbSource::kVoltage : UsbSource::kNone;
+}
+constexpr const char* UsbText(UsbSource s) {
+    return s == UsbSource::kHost ? "yes (host)" : s == UsbSource::kVoltage ? "yes (voltage)" : "no";
+}
 struct BatteryMark {
     int mv = 0, raw_mv = 0, pct = -1, curve_pct = -1;
-    bool charging = false;
+    bool charging = false;  // usb != kNone
+    UsbSource usb = UsbSource::kNone;
 };
+// A mark built without a source (charging set alone) reads as the voltage guess.
+constexpr const char* UsbTextOf(const BatteryMark& m) {
+    return m.usb != UsbSource::kNone ? UsbText(m.usb) : m.charging ? UsbText(UsbSource::kVoltage) : "no";
+}
 enum class Drain : uint8_t { kOk, kTooShort, kCharging, kRising, kDisagree, kNoDrop };
 struct DrainEstimate {
     Drain why = Drain::kNoDrop;
@@ -384,7 +399,8 @@ inline int FormatBatteryWake(char* out, size_t size, const BatteryMark& lock, co
     return snprintf(out, size,
                     "Battery wake: %d mV (raw %d) %d %% [curve %d %%] usb %s | lock %d mV (raw %d) %d %% at %lld s | "
                     "%+d mV (raw %+d), %+d %% shown, %+d %% curve in %lld s",
-                    wake.mv, wake.raw_mv, wake.pct, wake.curve_pct, wake.charging || lock.charging ? "yes" : "no",
+                    wake.mv, wake.raw_mv, wake.pct, wake.curve_pct,
+                    UsbTextOf(wake.charging || wake.usb != UsbSource::kNone ? wake : lock),
                     lock.mv, lock.raw_mv, lock.pct, static_cast<long long>(lock_start_s), wake.mv - lock.mv,
                     wake.raw_mv - lock.raw_mv, wake.pct - lock.pct, wake.curve_pct - lock.curve_pct,
                     static_cast<long long>(secs));
@@ -411,11 +427,17 @@ constexpr bool FifoDrainSafe(int sample_ms, int fifo_samples, int drain_ms, int 
 // the scheduler stopped: it only adds to these words (no allocation, no lock,
 // no logging). Readers take deltas; uint32 ms wrap after 49 days, and unsigned
 // subtraction stays right across one wrap.
+// PR #51: `attempts` counts every exit call. IDF calls the exit callback with 0
+// when it skipped the sleep (planned sleep under the 30 ms idle threshold, or
+// rejected), so "attempts 0" = FreeRTOS never idled 30 ms (a frequent waker),
+// "attempts > 0, slept 0" = always too short or rejected.
 struct SleepAccum {
+    volatile uint32_t attempts = 0;
     volatile uint32_t entries = 0;
     volatile uint32_t ms = 0;
     volatile uint32_t rem_us = 0;
     __attribute__((always_inline)) inline void Add(int64_t slept_us) {
+        attempts = attempts + 1;
         if (slept_us <= 0) return;
         // 32-bit math only (hardware divide; no libgcc call from an IRAM
         // callback). One light sleep never lasts 71 minutes; clamp anyway.
@@ -432,6 +454,7 @@ struct SleepAccum {
     }
 };
 struct SleepMark {
+    uint32_t attempts = 0;
     uint32_t entries = 0;
     uint32_t ms = 0;
 };
@@ -441,7 +464,7 @@ inline int SleepPermille(uint32_t sleep_ms, int64_t wall_ms) {
     int64_t p = static_cast<int64_t>(sleep_ms) * 1000 / wall_ms;
     return p > 1000 ? 1000 : static_cast<int>(p);
 }
-// "light sleep 97.4 % (12034 entries, 2h44m59s of 2h45m10s)"
+// "light sleep 97.4 % (attempts 12100, slept 12034, 2h44m59s of 2h45m10s)"
 inline int FormatDuration(char* out, size_t len, int64_t secs) {
     if (secs < 0) secs = 0;
     const long long h = secs / 3600, m = (secs / 60) % 60, s = secs % 60;
@@ -452,12 +475,13 @@ inline int FormatDuration(char* out, size_t len, int64_t secs) {
 inline void FormatSleep(char* out, size_t len, const SleepMark& from, const SleepMark& to, int64_t wall_ms) {
     const uint32_t ms = to.ms - from.ms;
     const uint32_t n = to.entries - from.entries;
+    const uint32_t tries = to.attempts - from.attempts;
     const int pm = SleepPermille(ms, wall_ms);
     char slept[24], wall[24];
     FormatDuration(slept, sizeof(slept), ms / 1000);
     FormatDuration(wall, sizeof(wall), wall_ms / 1000);
-    snprintf(out, len, "light sleep %d.%d %% (%u entries, %s of %s)", pm / 10, pm % 10, static_cast<unsigned>(n),
-             slept, wall);
+    snprintf(out, len, "light sleep %d.%d %% (attempts %u, slept %u, %s of %s)", pm / 10, pm % 10,
+             static_cast<unsigned>(tries), static_cast<unsigned>(n), slept, wall);
 }
 
 // ------------------------------------------------------- PR #50 FIFO stats
@@ -502,6 +526,11 @@ inline void FormatFifo(char* out, size_t len, const FifoStats& f, int64_t locked
 // self.cyberdeck.get_status.power.last_lock, with no USB log.
 constexpr uint32_t kLockSummaryMagic = 0x4C4B3530;  // "LK50"
 constexpr int64_t kLockNoticeMinSecs = 10 * 60;     // shorter locks: no wake notice
+// PR #51: every wake logs "Wake banner: shown" or "Wake banner: skipped (<why>)".
+// nullptr = show it.
+constexpr const char* WakeBannerSkip(bool had_lock, int64_t locked_s) {
+    return !had_lock ? "no lock mark" : locked_s < kLockNoticeMinSecs ? "lock under 10 min" : nullptr;
+}
 struct LockSummary {
     uint32_t magic = 0;
     uint32_t locked_s = 0;
@@ -509,7 +538,7 @@ struct LockSummary {
     int16_t dpct = 0;              // curve % change
     int16_t ma = -1;               // EstimateDrain ok, else -1
     int16_t sleep_permille = -1;   // -1 = no light-sleep counter
-    uint16_t reserved = 0;
+    uint16_t drains = 0;           // PR #51: step FIFO drains (was reserved, same size)
     uint32_t steps = 0;            // steps counted while locked
     uint32_t check = 0;
 };
@@ -525,7 +554,7 @@ inline uint32_t LockSummaryCheck(const LockSummary& s) {
     mix(s.locked_s);
     mix(static_cast<uint32_t>(s.dmv));
     mix(static_cast<uint16_t>(s.dpct) | (static_cast<uint32_t>(static_cast<uint16_t>(s.ma)) << 16));
-    mix(static_cast<uint16_t>(s.sleep_permille) | (static_cast<uint32_t>(s.reserved) << 16));
+    mix(static_cast<uint16_t>(s.sleep_permille) | (static_cast<uint32_t>(s.drains) << 16));
     mix(s.steps);
     return h;
 }
