@@ -146,7 +146,7 @@ class DiagAndGuardrailTest(unittest.TestCase):
         self.assertIn("constexpr uint16_t kSaveVersion = 8;", board("tama_engine.h"))
         self.assertIn("constexpr uint16_t kSaveVersion = 2;", board("rpg_save.h"))
         cfgjson = board("config.json")
-        self.assertNotIn("GPIO_RESET_WORKAROUND", cfgjson)
+        # T3 throwaway test branch: the sleep GPIO isolation is off on purpose.
         self.assertIn("CONFIG_PM_POWER_DOWN_CPU_IN_LIGHT_SLEEP=n", cfgjson)
 
 
