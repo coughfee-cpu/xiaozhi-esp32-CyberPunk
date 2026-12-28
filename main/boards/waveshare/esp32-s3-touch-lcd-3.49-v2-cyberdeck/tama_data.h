@@ -630,6 +630,7 @@ constexpr int kAlertLow = 1;  // alert when hunger or happiness <= 1 ...
 constexpr int kAlertPoop = 2; // ... or poop >= 2
 constexpr uint32_t kStepsPerCredit = 50;
 constexpr uint32_t kCleanRoomPrice = 20;
+constexpr uint32_t kMedicinePrice = kCleanRoomPrice;  // PR #59: MEDICINE replaced DEEP CLEAN, same price
 constexpr uint32_t kStartCredits = 100;
 
 }  // namespace tama

@@ -393,6 +393,7 @@ cJSON* CyberdeckPower::StatusJson() {
     char why[32];
     cJSON_AddStringToObject(o, "park_reasons", framepolicy::ParkText(park_reasons_.load(), why, sizeof(why)));
     cJSON_AddBoolToObject(o, "game_realtime", game_realtime_.load());
+    cJSON_AddBoolToObject(o, "tapping", tapping_.load());
     cJSON_AddBoolToObject(o, "deep_standby", !screen_awake_ && touch_stop_.load());
     if (have_lock_mark_) {
         cJSON_AddNumberToObject(o, "lock_battery_mv", lock_mark_.mv);
@@ -513,6 +514,7 @@ void CyberdeckPower::Update() {
         in.net_up = net_up;
         in.game_realtime = game_realtime_.load();
         in.game_voice = cfg.game_voice_wake;
+        in.tapping = tapping_.load();
         const uint8_t reasons = framepolicy::ParkReasons(in);
         const bool idle = state == kDeviceStateIdle;
         const uint8_t old_reasons = park_reasons_.exchange(reasons);
@@ -641,6 +643,12 @@ bool CyberdeckPower::NetworkUp() {
 void CyberdeckPower::SetGameRealtime(bool on) {
     if (game_realtime_.exchange(on) != on) {
         Update();  // park / restore the wake word now, not at the next 500 ms check
+    }
+}
+
+void CyberdeckPower::SetTapping(bool on) {
+    if (tapping_.exchange(on) != on) {
+        Update();  // park at once (the tap's own sound needs core 0); restore after the quiet window
     }
 }
 

@@ -100,6 +100,7 @@ enum Action : uint8_t {
     kActOutingClaim,   // EXPLORE: claim the find (PR #41)
     kActOutingCancel,  // EXPLORE: bring the pet home early
     kActLoveSel,       // RELATIONS: select a character (PR #42), arg: npc
+    kActFarewell,      // PR #59: after "return to egg": goodbye -> egg picker
 };
 
 // PR #51: the FEED actions that chirp (kSparkle) when the engine accepts them.
@@ -730,6 +731,7 @@ uint32_t TamaPage::PanelSignature() const {
     for (uint8_t v : st_.meal_inv2) mix(v);
     for (uint8_t v : st_.snack_inv2) mix(v);
     for (uint8_t v : st_.supp_inv) mix(v);
+    mix(st_.passed | (static_cast<uint32_t>(st_.sick_episodes) << 8) | (static_cast<uint32_t>(st_.injuries) << 16));
     return h;
 }
 
@@ -749,6 +751,8 @@ void TamaPage::RebuildPanel() {
     lv_obj_clean(panel_list_);
     if (fight_shown()) {
         BuildBattle();  // the fight owns the panel until it ends
+    } else if (st_.choosing_egg && st_.passed != 0) {
+        BuildFarewell();  // PR #59: on every screen until the goodbye
     } else if (st_.choosing_egg && screen_ != Screen::kItem) {
         // PR #42: after MATE the egg picker replaces RELATIONS at once.
         BuildEggChoice();
@@ -775,6 +779,62 @@ void TamaPage::RebuildPanel() {
 }
 
 // ============================================================== screens
+
+// PR #59: a small gravestone (rounded slab, cross, grass tufts), drawn into
+// the habitat frame like the rest of the room.
+void TamaPage::DrawGrave() {
+    if (frame_ == nullptr) {
+        return;
+    }
+    constexpr int kW = 40, kH = 50;
+    const int x0 = kHabW / 2 - kW / 2;
+    const int y0 = art::kFloorY - kH;
+    const uint16_t stone = art::Rgb(0x8A90A4), edge = art::Rgb(0x4A4F60), mark = art::Rgb(0x2A2E3A),
+                   grass = art::Rgb(0x3FA85A);
+    for (int y = 0; y < kH; y++) {
+        for (int x = 0; x < kW; x++) {
+            const int dx = x < 10 ? 10 - x : (x >= kW - 10 ? x - (kW - 11) : 0);
+            const int dy = y < 10 ? 10 - y : 0;
+            if (dx * dx + dy * dy > 100) continue;  // the rounded top
+            const bool border = x == 0 || x == kW - 1 || y == kH - 1 || dx * dx + dy * dy > 81;
+            const int px = x0 + x, py = y0 + y;
+            if (px < 0 || px >= kHabW || py < 0 || py >= kHabH) continue;
+            frame_[py * kHabW + px] = border ? edge : stone;
+        }
+    }
+    for (int y = 12; y < 34; y++) {
+        for (int x = kW / 2 - 2; x < kW / 2 + 2; x++) frame_[(y0 + y) * kHabW + x0 + x] = mark;
+    }
+    for (int x = kW / 2 - 9; x < kW / 2 + 9; x++) {
+        for (int y = 18; y < 22; y++) frame_[(y0 + y) * kHabW + x0 + x] = mark;
+    }
+    for (int i = -6; i < kW + 6; i += 5) {
+        for (int h = 0; h < 4; h++) {
+            const int px = x0 + i + (h & 1), py = art::kFloorY - 1 - h;
+            if (px >= 0 && px < kHabW && py >= 0 && py < kHabH) frame_[py * kHabW + px] = grass;
+        }
+    }
+}
+
+// PR #59: "return to egg" (tama_life.h). The old pet's fields stay in the
+// save until the new egg is picked, so the summary reads them directly.
+void TamaPage::BuildFarewell() {
+    char buf[96];
+    lv_label_set_text(panel_title_, "FAREWELL");
+    const Stage stg = StageOf(st_.local);
+    snprintf(buf, sizeof(buf), "%s [%s] passed away", TamaGame::GetInstance().NameOf(st_.egg * kLocalSpecies + st_.local),
+             StageRoman(stg));
+    AddText(buf, kText);
+    const unsigned days = static_cast<unsigned>(st_.age_min / 1440);
+    const unsigned hours = static_cast<unsigned>((st_.age_min / 60) % 24);
+    snprintf(buf, sizeof(buf), "GEN %u, age %ud %uh, %u care mistakes", static_cast<unsigned>(st_.gen), days, hours,
+             static_cast<unsigned>(st_.total_cm));
+    AddText(buf, kText);
+    snprintf(buf, sizeof(buf), "Cause: %s", life::CauseText(static_cast<life::Cause>(st_.passed)));
+    AddText(buf, kAmber);
+    AddButton("SAY GOODBYE\tNEW EGG", kCyan, kActFarewell, 0);
+    AddText("Credits, trophies, items, rooms and furniture stay.", kDim);
+}
 
 void TamaPage::BuildEggChoice() {
     char buf[80];
@@ -900,8 +960,9 @@ void TamaPage::BuildToilet() {
     snprintf(buf, sizeof(buf), "Poop: %u%s", static_cast<unsigned>(st_.poop), st_.sick ? "   (sick!)" : "");
     AddText(buf, st_.poop >= kAlertPoop || st_.sick ? kAmber : kText);
     AddButton("CLEAN POOP\tFREE", kGreen, kActCleanPoop, 0, st_.poop > 0);
-    snprintf(buf, sizeof(buf), "DEEP CLEAN\t%s%u", Money(), static_cast<unsigned>(kCleanRoomPrice));
-    AddButton(buf, kCyan, kActCleanRoom, 0, (st_.poop > 0 || st_.sick) && st_.credits >= kCleanRoomPrice);
+    // PR #59: MEDICINE replaced DEEP CLEAN. Always tappable: healthy = "Not sick!" (free).
+    snprintf(buf, sizeof(buf), "MEDICINE\t%s%u", Money(), static_cast<unsigned>(kMedicinePrice));
+    AddButton(buf, kCyan, kActCleanRoom, 0, !st_.sick || st_.credits >= kMedicinePrice);
     AddText("3+ poops for 30 min makes your pet sick.", kDim);
     AddLightsButton();
 }
@@ -929,12 +990,12 @@ void TamaPage::BuildAlert() {
             any = true;
         }
         if (st_.sick) {
-            AddButton("SICK - clean room (cure)", kAmber, kActCleanRoom, 0, st_.credits >= kCleanRoomPrice);
+            AddButton("SICK - give MEDICINE", kAmber, kActCleanRoom, 0, st_.credits >= kMedicinePrice);
             any = true;
         }
     }
     if (StageOf(st_.local) != Stage::kEgg && resting && st_.sick) {
-        AddButton("SICK - clean room (cure)", kAmber, kActCleanRoom, 0, st_.credits >= kCleanRoomPrice);
+        AddButton("SICK - give MEDICINE", kAmber, kActCleanRoom, 0, st_.credits >= kMedicinePrice);
         any = true;
     }
     if (!any) {
@@ -1122,7 +1183,7 @@ void TamaPage::BuildExplore() {
     }
     const bool blocked = st_.sick || st_.sleep != 0 || st_.hunger == 0;
     if (st_.sick) {
-        AddText("Sick / injured: no trips. DEEP CLEAN or a Herbal Balm first.", kRed);
+        AddText("Sick / injured: no trips. MEDICINE or a Herbal Balm first.", kRed);
     } else if (st_.sleep != 0) {
         AddText("Asleep: trips start once it is awake.", kDim);
     } else if (st_.hunger == 0) {
@@ -1713,7 +1774,8 @@ void TamaPage::OnRowClicked(lv_event_t* e) {
             case kActFeed: return eng.Feed(arg);
             case kActSnack: return eng.Snack(arg);
             case kActCleanPoop: return eng.CleanPoop();
-            case kActCleanRoom: return eng.CleanRoom();
+            case kActCleanRoom: return eng.Medicine();  // PR #59: MEDICINE
+            case kActFarewell: return eng.Farewell();
             case kActPlay: return eng.Play();
             case kActExplore: return eng.Explore(arg);
             case kActOutingClaim: return eng.ClaimOuting();
@@ -2064,6 +2126,10 @@ void TamaPage::Render() {
         const int px = flush_.active() ? flush_.PileX(base, kHabW, 2 * art::kPoopSize) : base;
         art::Blit(frame_, kHabW, kHabH, poop_[(ticks_ / 4 + i) & 1], art::kPoopSize, art::kPoopSize, px,
                   art::kFloorY - 2 * art::kPoopSize + 3, 2, false);
+    }
+    if (st_.choosing_egg && st_.passed != 0) {
+        DrawGrave();  // PR #59: until the goodbye
+        return;
     }
     if (st_.choosing_egg) {
         // All 7 eggs in a row, wobbling in turn.

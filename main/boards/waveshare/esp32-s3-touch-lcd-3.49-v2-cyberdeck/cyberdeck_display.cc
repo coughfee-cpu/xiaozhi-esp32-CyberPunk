@@ -1199,6 +1199,12 @@ void CyberdeckDisplay::UpdateGameRealtime() {
     const bool on = !asleep_ && framepolicy::GameRealtime(active_tab_ == kTabTama, tama_page_.fight_on_screen(),
                                                           active_tab_ == kTabRpg, rpg_page_.in_combat());
     CyberdeckPower::GetInstance().SetGameRealtime(on);
+    // PR #59: taps on a game tab (or one of its sounds) rest the wake word so
+    // the sound plays and the frames send without core 0 at 100 %.
+    const bool game_tab = !asleep_ && (active_tab_ == kTabTama || active_tab_ == kTabRpg);
+    CyberdeckPower::GetInstance().SetTapping(framepolicy::TapInteraction(
+        game_tab, game_tab ? lv_display_get_inactive_time(display_) : UINT32_MAX,
+        SfxPlayer::GetInstance().active(esp_timer_get_time())));
 }
 
 // A finger is on the screen, or something is scrolling (drag or throw).
@@ -1436,7 +1442,8 @@ void CyberdeckDisplay::AutoScrollSubtitle() {
 void CyberdeckDisplay::ShowNotification(const char* notification, int duration_ms) {
     // The base class swaps the top-bar status and notification labels; make sure
     // neither is left drawn under the other in the shared status slot.
-    LcdDisplay::ShowNotification(notification, duration_ms);
+    LcdDisplay::ShowNotification(notification,
+                                 cyberdeck::NotificationMs(notification, Lang::Strings::CONNECTED_TO, duration_ms));
     DisplayLockGuard lock(this);
     if (status_label_ != nullptr && notification_label_ != nullptr) {
         lv_obj_add_flag(status_label_, LV_OBJ_FLAG_HIDDEN);
@@ -1745,6 +1752,7 @@ void CyberdeckDisplay::OnUiTick() {
     int64_t now = esp_timer_get_time();
     ui_ticks_++;
     CheckWakeBacklight();
+    UpdateGameRealtime();  // PR #59: a tap parks the wake word within one UI tick
     UpdateTamaPeriod();  // PR #54: a touch ends the 2 FPS idle habitat at once
     // PR #48: how late the 100 ms UI tick runs (LVGL starved by the CPU).
     // PR #49: only between two awake ticks, plus a spike line (>= 150 ms,

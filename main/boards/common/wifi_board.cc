@@ -124,6 +124,7 @@ void WifiBoard::OnNetworkEvent(NetworkEvent event, const std::string& data) {
             Blufi::GetInstance().deinit();
 #endif
             in_config_mode_ = false;
+            quiet_config_reentry_ = false;
             ESP_LOGI(TAG, "Connected to WiFi: %s", data.c_str());
             break;
         case NetworkEvent::Scanning:
@@ -175,6 +176,12 @@ void WifiBoard::StartWifiConfigMode() {
     auto& wifi_manager = WifiManager::GetInstance();
 
     wifi_manager.StartConfigAp();
+
+    if (quiet_config_reentry_) {
+        quiet_config_reentry_ = false;  // a background retry failed: back to pairing, no new alert
+        ESP_LOGI(TAG, "Saved network not reachable: back to pairing mode");
+        return;
+    }
 
     // Show config prompt after a short delay
     Application::GetInstance().Schedule([&wifi_manager]() {

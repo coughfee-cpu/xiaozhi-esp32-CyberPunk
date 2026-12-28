@@ -288,14 +288,15 @@ POLISH_TEST = textwrap.dedent(
         f.Stop();
         assert(!f.active());
 
-        // Engine: WC sets flush = piles and clears the poop at once; DEEP CLEAN cures.
+        // Engine: WC sets flush = piles and clears the poop at once; MEDICINE
+        // (PR #59, was DEEP CLEAN) only cures: no flush, the poop stays.
         Engine e = With(Pet(), [](PetState& s) { s.poop = 3; });
         Result r = e.CleanPoop();
         assert(r.ok && r.flush == 3 && e.state().poop == 0);
         assert(!e.CleanPoop().ok);
         e = With(e, [](PetState& s) { s.poop = 2; s.sick = 1; });
         r = e.CleanRoom();
-        assert(r.ok && r.flush == 2 && e.state().poop == 0 && !e.state().sick);
+        assert(r.ok && r.flush == 0 && e.state().poop == 2 && !e.state().sick);
         e = With(e, [](PetState& s) { s.sick = 1; });
         r = e.CleanRoom();
         assert(r.ok && r.flush == 0 && !e.state().sick);

@@ -74,7 +74,22 @@ enum ParkReason : uint8_t {
     kParkLocked = 1u << 0,   // locked, LOCK VOICE WAKE off (rule 17)
     kParkOffline = 1u << 1,  // Wi-Fi off in [ SET ] or no IP: nothing can answer
     kParkGame = 1u << 2,     // a real-time TAMA fight / RPG combat (GAME VOICE WAKE off)
+    kParkTap = 1u << 3,      // PR #59: TAMA / RPG taps or one of their sounds (GAME VOICE WAKE off)
 };
+
+// PR #59: with Wi-Fi + the wake word, audio_input (AEC, p8) + audio_afe
+// (MultiNet, p5) kept core 0 at 100 %: the p4 sfx / opus_codec / audio_output
+// tasks got no CPU, so TAMA / RPG sounds never played outside fights (which
+// park the wake word), and lcd_flush / shared-cache pressure made taps lag.
+// Pinning and priorities stay; the wake word rests while the player is
+// tapping a game tab or one of its sounds plays, and comes back kTapParkMs
+// after the last touch / sound.
+constexpr uint32_t kTapParkMs = 3000;
+constexpr uint32_t kSfxActiveMs = 1500;  // a posted sound counts this long (longest OGG ~1 s)
+
+constexpr bool TapInteraction(bool game_tab, uint32_t inactive_ms, bool sfx_active) {
+    return game_tab && (inactive_ms < kTapParkMs || sfx_active);
+}
 
 struct WakeInputs {
     bool screen_awake = true;
@@ -83,6 +98,7 @@ struct WakeInputs {
     bool net_up = true;        // station has an IP
     bool game_realtime = false;
     bool game_voice = false;   // GAME VOICE WAKE (cyberdeck_cfg "game_voice")
+    bool tapping = false;      // PR #59: TapInteraction()
 };
 
 constexpr uint8_t ParkReasons(const WakeInputs& in) {
@@ -90,6 +106,7 @@ constexpr uint8_t ParkReasons(const WakeInputs& in) {
     if (!in.screen_awake && !in.lock_voice) r |= kParkLocked;
     if (!in.wifi_on || !in.net_up) r |= kParkOffline;
     if (in.screen_awake && in.game_realtime && !in.game_voice) r |= kParkGame;
+    if (in.screen_awake && in.tapping && !in.game_voice) r |= kParkTap;
     return r;
 }
 
@@ -106,8 +123,11 @@ constexpr ParkAction DecidePark(uint8_t reasons, bool parked, bool idle, bool mu
 
 inline const char* ParkText(uint8_t reasons, char* buf, size_t n) {
     if (n == 0) return buf;
-    snprintf(buf, n, "%s%s%s%s", reasons == 0 ? "none" : "", (reasons & kParkLocked) ? "locked " : "",
-             (reasons & kParkOffline) ? "offline " : "", (reasons & kParkGame) ? "game" : "");
+    const int len = snprintf(buf, n, "%s%s%s%s%s", reasons == 0 ? "none" : "",
+                             (reasons & kParkLocked) ? "locked " : "", (reasons & kParkOffline) ? "offline " : "",
+                             (reasons & kParkGame) ? "game " : "", (reasons & kParkTap) ? "tap" : "");
+    size_t i = len < 0 ? 0 : (static_cast<size_t>(len) < n ? static_cast<size_t>(len) : n - 1);
+    for (; i > 0 && buf[i - 1] == ' '; --i) buf[i - 1] = '\0';  // "game " -> "game"
     return buf;
 }
 

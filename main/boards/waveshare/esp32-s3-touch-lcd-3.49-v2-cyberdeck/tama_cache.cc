@@ -355,6 +355,8 @@ void TamaCache::LoadNames() {
     size_t len = 0;
     char* text = ReadText("names.txt", &len);
     if (text == nullptr) {
+        // PR #59: say so once, so a missing / misplaced file is easy to spot.
+        ESP_LOGI(TAG, "names.txt: none at " TAMA_SPRITE_ROOT "/names.txt, using the built-in names");
         return;
     }
     if (len > tama::SpeciesNames::kMaxFileBytes) {

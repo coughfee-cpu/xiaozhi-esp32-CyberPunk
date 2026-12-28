@@ -67,6 +67,7 @@ bool SfxPlayer::Post(Sound sound) {
         const int64_t now = esp_timer_get_time();
         queue_.ExpireAll(now);  // PR #53: a starved task never leaves stale sounds "queued"
         queue_.Push(static_cast<uint8_t>(sound), now);
+        active_until_us_.store(now + static_cast<int64_t>(framepolicy::kSfxActiveMs) * 1000);
     }
     xTaskNotifyGive(task_);
     return true;
@@ -139,6 +140,7 @@ void SfxPlayer::Task() {
         } else {
             app.PlaySound(SoundOf(item.sound));
             played_.fetch_add(1);
+            active_until_us_.store(esp_timer_get_time() + static_cast<int64_t>(framepolicy::kSfxActiveMs) * 1000);
             const int64_t delay_us = esp_timer_get_time() - item.at_us;
             const uint32_t delay_ms = delay_us > 0 ? static_cast<uint32_t>(delay_us / 1000) : 0;
             uint32_t worst = worst_delay_ms_.load();

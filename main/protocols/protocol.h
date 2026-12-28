@@ -63,6 +63,11 @@ public:
     // The network came up (Wi-Fi connected event). MqttProtocol resumes a
     // reconnect it paused while offline (PR #49); others ignore it.
     virtual void OnNetworkUp() {}
+    // The network went down (Wi-Fi off / disconnected event, main task).
+    // MqttProtocol drops its client at once (PR #59): a client kept from before
+    // a Wi-Fi OFF -> ON looked connected on a dead socket, so OnNetworkUp()
+    // skipped it and voice waited for its timeout / the 60 s retry.
+    virtual void OnNetworkDown() {}
     virtual bool OpenAudioChannel() = 0;
     virtual void CloseAudioChannel(bool send_goodbye = true) = 0;
     virtual bool IsAudioChannelOpened() const = 0;

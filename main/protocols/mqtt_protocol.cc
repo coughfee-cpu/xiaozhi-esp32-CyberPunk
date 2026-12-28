@@ -131,13 +131,39 @@ void MqttProtocol::DropClientOffline() {
     mqtt_.reset();
 }
 
-void MqttProtocol::OnNetworkUp() {
-    // Only a retry this gate paused: the normal start path (first connect)
-    // and a client that is already up are left alone.
-    if (!retry_paused_.exchange(false)) {
+void MqttProtocol::OnNetworkDown() {
+    // PR #59: called on the main task for every Wi-Fi disconnect (also SET
+    // Wi-Fi OFF, which stops the station). The STA may still report its IP
+    // here, so this doesn't ask NetworkReady(): a client kept across the
+    // outage looks connected on a dead socket and made OnNetworkUp() skip the
+    // reconnect, so voice waited for a timeout. Idle: drop it now; mid-session
+    // the reconnect timer drops it once the session is over.
+    retry_paused_.store(true);
+    esp_timer_stop(reconnect_timer_);
+    if (mqtt_ == nullptr) {
         return;
     }
     if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+        esp_timer_start_once(reconnect_timer_, MQTT_RECONNECT_INTERVAL_MS * 1000);
+        return;
+    }
+    ESP_LOGI(TAG, "Network down: MQTT client stopped until Wi-Fi connects");
+    mqtt_.reset();
+}
+
+void MqttProtocol::OnNetworkUp() {
+    // A retry this gate paused, or (PR #59) no live client: reconnect now
+    // instead of waiting for the 60 s retry timer. The first connect happens
+    // in activating (not idle) and keeps its normal start path.
+    const bool paused = retry_paused_.exchange(false);
+    const bool live = !(mqtt_ == nullptr || !mqtt_->IsConnected());
+    if (!paused && live) {
+        return;
+    }
+    if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+        if (!paused) {
+            return;  // starting / activating: the activation task starts the client
+        }
         esp_timer_start_once(reconnect_timer_, 1000000);  // retry soon, gated again
         return;
     }

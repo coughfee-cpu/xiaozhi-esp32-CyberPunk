@@ -25,6 +25,7 @@ struct NamesReport {
     int names = 0;           // accepted entries
     int bad_lines = 0;       // rejected (no '=', bad id, empty / long / control chars)
     int first_bad_line = 0;  // 1-based, 0 = none
+    bool had_bom = false;    // PR #59: a UTF-8 BOM was skipped
 };
 
 class SpeciesNames {
@@ -43,6 +44,14 @@ public:
         }
         if (len > kMaxFileBytes) {
             len = kMaxFileBytes;  // the loader refuses bigger files; never read past this
+        }
+        // PR #59: Windows editors save UTF-8 with a BOM; skip it so the first
+        // line still parses.
+        if (len >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+            static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF) {
+            text += 3;
+            len -= 3;
+            rep.had_bom = true;
         }
         int line_no = 0;
         size_t pos = 0;

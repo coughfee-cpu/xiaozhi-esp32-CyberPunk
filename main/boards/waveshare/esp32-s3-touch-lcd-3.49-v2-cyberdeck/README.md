@@ -295,6 +295,16 @@ ES7210 reference channel. The Cyberdeck differences are:
   `expired / full / blocked` plus the worst delay, and `UI frame` lists the top 5 core 0 tasks.
   "Play music" always means the microSD player; without a music API the online tool falls back to
   the card too. Radio DJ Host Mode is gone (remove the `[DJ_*]` line from your role prompt).
+- **Tap sounds + Wi-Fi + pet care (PR #59):** on the TAMA / RPG tab the wake word rests while you
+  tap (3 s after the last touch, 1.5 s after a sound), so every TAMA action's sound plays and the
+  icons react quickly with Wi-Fi on (GAME VOICE WAKE keeps it listening). Turning Wi-Fi off and on
+  rebuilds the server connection at once, `Connected to ...` shows for 4 s, and pairing mode
+  quietly retries your saved network every 3 minutes while no phone is connected to the hotspot.
+  DEEP CLEAN is now MEDICINE (20 credits, only when sick: `Not sick!` costs nothing). A pet with
+  20 neglect points (care mistakes, plus repeated sickness, injuries and lost battles) or 12 awake
+  hours of untreated sickness passes away: a farewell card and a gravestone, then a new egg; your
+  credits, trophies, items, rooms and furniture stay. Pets from before this update start counting
+  from 0.
 
 ### Boot and voice sessions
 

@@ -96,6 +96,10 @@ public:
     // A change re-evaluates the wake word at once.
     void SetGameRealtime(bool on);
     bool game_realtime() const { return game_realtime_.load(); }
+    // PR #59: TAMA / RPG taps or their sounds (framepolicy::TapInteraction):
+    // the wake word rests so the p4 sfx / decoder / speaker tasks get core 0.
+    void SetTapping(bool on);
+    bool tapping() const { return tapping_.load(); }
     // Station has an IP (Wi-Fi board). Any task.
     static bool NetworkUp();
     // Awake UI diag (main task only): busy share of both cores and the top
@@ -130,6 +134,7 @@ private:
     std::atomic<bool> mic_parked_{false};
     std::atomic<uint8_t> park_reasons_{0};
     std::atomic<bool> game_realtime_{false};
+    std::atomic<bool> tapping_{false};
     std::atomic<bool> locked_listening_{false};
     std::atomic<bool> touch_locked_{false};
     std::atomic<bool> net_streaming_{false};

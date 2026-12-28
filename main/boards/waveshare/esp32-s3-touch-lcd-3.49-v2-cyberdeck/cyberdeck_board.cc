@@ -26,6 +26,8 @@
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <wifi_manager.h>
+#include <ssid_manager.h>
+#include <esp_wifi.h>
 
 #include <utility>
 
@@ -59,6 +61,7 @@
 #include "tama_cache.h"
 #include "tama_game.h"
 #include "wifi_board.h"
+#include "screen_policy.h"
 
 #include <lvgl.h>
 
@@ -596,6 +599,7 @@ private:
 
     void ApplyWifi(bool on) {
         if (on) {
+            StartPairingRetry();
             if (!network_started_) {
                 network_started_ = true;
                 WifiBoard::StartNetwork();
@@ -610,13 +614,17 @@ private:
             if (connect_timer_ != nullptr) {
                 esp_timer_stop(connect_timer_);
             }
+            if (pairing_retry_timer_ != nullptr) {
+                esp_timer_stop(pairing_retry_timer_);  // PR #59 C2: no retries with Wi-Fi OFF
+            }
+            quiet_config_reentry_ = false;
             auto& wifi = WifiManager::GetInstance();
             const bool pairing = in_config_mode_ || wifi.IsConfigMode();
             if (wifi.IsConfigMode()) {
                 wifi.StopConfigAp();
             }
             in_config_mode_ = false;
-            wifi.StopStation();  // stops esp_wifi
+            wifi.StopStation();  // stops esp_wifi (its Disconnected event drops the MQTT client, PR #59)
             ESP_LOGI(TAG, "Wi-Fi radio off%s: offline MultiNet + SD voice mode",
                      pairing ? " (pairing paused)" : "");
             if (display_ != nullptr) {
@@ -1067,8 +1075,8 @@ private:
             "Wagyu-Skewer, else the best stocked one or the free Cyber-Ration), feed_snack (a "
             "snack that raises happiness; `item` e.g. Neon-Boba, Plasma-Donut, Volt-Candy, "
             "Holo-Mochi, Yuzu-Fizz; unstocked food is bought with credits), pet (a head pat, +1 "
-            "happiness at most every 18 s), clean_poop, clean_room (deep clean that cures "
-            "sickness, 20 credits), play, daycare_on / daycare_off (Anya auto-cares offline and "
+            "happiness at most every 18 s), clean_poop, medicine (cures sickness or a battle "
+            "injury, 20 credits, only when sick; clean_room is the same), play, daycare_on / daycare_off (Anya auto-cares offline and "
             "turns the lights off at bedtime), explore (an outing, Stage II+, awake and healthy, "
             "1 hunger heart: `item` = Neon Alley, Akiba Grid, Chrome Docks, Sky-Spire or Undercity "
             "Sewer, else random; the pet is back after 20 min or 300 steps; explore again then "
@@ -1078,22 +1086,25 @@ private:
             "must be chosen with self.tama.select_egg), lights_off / lights_on (at bedtime turn "
             "the lights off, or it costs a care mistake after 30 min; a sleeping pet can't eat or "
             "play), wake (wakes a sleeping pet; counts as a sleep disturbance, and at night it "
-            "falls asleep again after 30 min). Returns what happened.",
+            "falls asleep again after 30 min), farewell (after a neglected pet passed away: "
+            "says goodbye, then pick a new egg with self.tama.select_egg; credits, trophies and "
+            "items stay). Returns what happened.",
             PropertyList({Property("action", kPropertyTypeString), Property("item", kPropertyTypeString, "")}),
             [](const PropertyList& properties) -> ReturnValue {
                 std::string action = Lower(properties["action"].value<std::string>());
                 const std::string item = properties["item"].value<std::string>();
                 static const char* const kActions[] = {
-                    "feed_food", "feed_snack", "feed", "pet",     "clean_poop", "clean_room", "play",
-                    "daycare_on", "daycare_off", "explore", "explore_cancel", "mate", "lights_off", "lights_on", "wake"};
+                    "feed_food", "feed_snack", "feed", "pet",     "clean_poop", "clean_room", "medicine", "play",
+                    "farewell", "daycare_on", "daycare_off", "explore", "explore_cancel", "mate", "lights_off", "lights_on", "wake"};
                 bool known = false;
                 for (const char* a : kActions) {
                     known = known || action == a;
                 }
                 if (!known) {
                     return std::string(
-                        "error: action must be feed_food, feed_snack, pet, clean_poop, clean_room, play, "
-                        "daycare_on, daycare_off, explore, explore_cancel, mate, lights_off, lights_on or wake");
+                        "error: action must be feed_food, feed_snack, pet, clean_poop, medicine (or clean_room), "
+                        "play, daycare_on, daycare_off, explore, explore_cancel, mate, lights_off, lights_on, wake "
+                        "or farewell");
                 }
                 tama::Result r = TamaGame::GetInstance().Care(action, item);
                 return std::string(r.ok ? "ok: " : "not done: ") + r.msg;
@@ -1163,7 +1174,7 @@ private:
             "self.tama.battle_wild",
             "Make the [ TAMA ] pet (Stage II+) fight a wild foe: the one a training session found, "
             "else a new one of about its stage. Every battle costs 1 DP (of 10; sleep refills it, a "
-            "snack adds 1), burns 4 g and injures the pet 15% of the time (DEEP CLEAN cures it). Power "
+            "snack adds 1), burns 4 g and injures the pet 15% of the time (MEDICINE cures it). Power "
             "(base + 4 per strength heart, +32 with the attribute advantage) sets the hit odds. "
             "Battles count toward the win ratio that decides evolutions from Stage IV up and earn XP "
             "and credits. Returns win / loss and the new win ratio.",
@@ -1518,6 +1529,7 @@ private:
     }
 
     esp_timer_handle_t prio_timer_ = nullptr;
+    esp_timer_handle_t pairing_retry_timer_ = nullptr;  // PR #59 C2
     bool late_init_done_ = false;
     PowerSaveLevel wifi_ps_level_ = PowerSaveLevel::BALANCED;  // last applied (for the log)
 
@@ -1566,6 +1578,7 @@ public:
 
     void StartNetwork() override {
         LateInitialize();
+        StartPairingRetry();  // PR #59 C2: idle ticks unless pairing with a saved network
         if (battery_ != nullptr) {
             battery_->Start();
         }
@@ -1575,6 +1588,54 @@ public:
         }
         network_started_ = true;
         WifiBoard::StartNetwork();
+    }
+
+    // PR #59 (C2): retry the saved network from pairing mode every
+    // kPairingRetryS, only with no phone on the pairing hotspot. Stopping the
+    // hotspot raises ConfigModeExit, and WifiBoard runs its normal connect
+    // (60 s timeout): success = Connected -> activating -> idle; a timeout
+    // re-enters pairing quietly (quiet_config_reentry_).
+    void StartPairingRetry() {
+        if (pairing_retry_timer_ != nullptr) {
+            if (!esp_timer_is_active(pairing_retry_timer_)) {
+                esp_timer_start_periodic(pairing_retry_timer_, cyberdeck::kPairingRetryS * 1000000LL);
+            }
+            return;
+        }
+        esp_timer_create_args_t args = {};
+        args.callback = [](void* arg) {
+            auto* self = static_cast<CyberdeckBoard*>(arg);
+            Application::GetInstance().Schedule([self]() { self->PairingRetryTick(); });
+        };
+        args.arg = this;
+        args.dispatch_method = ESP_TIMER_TASK;
+        args.name = "pair_retry";
+        args.skip_unhandled_events = true;
+        if (esp_timer_create(&args, &pairing_retry_timer_) == ESP_OK) {
+            esp_timer_start_periodic(pairing_retry_timer_, cyberdeck::kPairingRetryS * 1000000LL);
+        }
+    }
+
+    // Main task.
+    void PairingRetryTick() {
+        auto& wifi = WifiManager::GetInstance();
+        const bool pairing = in_config_mode_ && wifi.IsConfigMode();
+        if (!pairing) {
+            return;
+        }
+        wifi_sta_list_t list = {};
+        const int clients = esp_wifi_ap_get_sta_list(&list) == ESP_OK ? list.num : 0;
+        const bool saved = !SsidManager::GetInstance().GetSsidList().empty();
+        if (!cyberdeck::PairingRetryDue(pairing, CyberdeckSettings::GetInstance().Get().wifi_enabled, saved,
+                                        clients)) {
+            if (clients > 0) {
+                ESP_LOGI(TAG, "Pairing: %d phone(s) on the hotspot, saved-network retry skipped", clients);
+            }
+            return;
+        }
+        ESP_LOGI(TAG, "Pairing: retrying the saved network (no phone on the hotspot)");
+        quiet_config_reentry_ = true;
+        wifi.StopConfigAp();  // ConfigModeExit -> WifiBoard::TryWifiConnect()
     }
 
     // The application asks for LOW_POWER (MAX_MODEM) whenever it is idle. While

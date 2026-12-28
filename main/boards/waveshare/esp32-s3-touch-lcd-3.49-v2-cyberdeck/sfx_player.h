@@ -49,6 +49,9 @@ public:
     uint32_t full();
     uint32_t blocked() const { return blocked_.load(); }
     uint32_t TakeWorstDelayMs() { return worst_delay_ms_.exchange(0); }
+    // PR #59: a sound was posted or played within framepolicy::kSfxActiveMs
+    // (parks the wake word while it plays: CyberdeckPower::SetTapping).
+    bool active(int64_t now_us) const { return now_us < active_until_us_.load(); }
 
 private:
     SfxPlayer() = default;
@@ -60,6 +63,7 @@ private:
     std::atomic<uint32_t> played_{0};
     std::atomic<uint32_t> blocked_{0};
     std::atomic<uint32_t> worst_delay_ms_{0};
+    std::atomic<int64_t> active_until_us_{0};
 };
 
 #endif  // CYBERDECK_SFX_PLAYER_H
