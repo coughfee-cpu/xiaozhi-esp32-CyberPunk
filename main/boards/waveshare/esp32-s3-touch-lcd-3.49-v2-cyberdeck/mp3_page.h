@@ -64,6 +64,8 @@ private:
     lv_image_dsc_t viz_dsc_ = {};
     Visualizer viz_;
     Visualizer::Mode viz_mode_ = Visualizer::Mode::kDrive;
+    static constexpr uint32_t kIdleVizMs = 1000;  // idle visualizer step (PR #60)
+    uint32_t idle_viz_ms_ = kIdleVizMs;           // ms since the last idle step
 
     uint32_t seen_info_ = 0;
     uint32_t seen_cover_ = 0;

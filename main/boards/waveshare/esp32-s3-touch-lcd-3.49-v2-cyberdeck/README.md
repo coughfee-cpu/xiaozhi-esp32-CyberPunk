@@ -305,6 +305,14 @@ ES7210 reference channel. The Cyberdeck differences are:
   hours of untreated sickness passes away: a farewell card and a gravestone, then a new egg; your
   credits, trophies, items, rooms and furniture stay. Pets from before this update start counting
   from 0.
+- **Shots, music, radio (PR #60):** in SPAR, ADVENTURE and COLOSSEUM every fighter, the 2v2 ally
+  and second foe included, fires its folder's `shot.bin` (or `shot1.bin`) and, for a DOUBLE's
+  second shot, `shot2.bin`. Without a Music API set, "play online music" goes to the voice
+  server's own music service again (the deck no longer swaps in the microSD card); a Music API
+  set by voice or `music_api.txt` is used after the next restart. Asking for an SD song while
+  the MP3 tab is open now starts it as soon as Anya stops talking (no more `HOLD: VOICE`).
+  AAC+ stations (988 FM, Hitz, Fly FM, ICRT) play at normal speed and pitch, and an HTTPS
+  station that won't connect (Huaiji) retries once over HTTP.
 
 ### Boot and voice sessions
 

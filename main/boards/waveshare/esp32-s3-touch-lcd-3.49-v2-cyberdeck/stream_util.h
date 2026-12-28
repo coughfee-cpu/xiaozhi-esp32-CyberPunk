@@ -146,6 +146,35 @@ std::string MusicSearchUrl(const std::string& base, MusicApi type, const std::st
 std::string MusicSongUrl(const std::string& base, MusicApi type, const std::string& source,
                          const std::string& id);
 
+// PR #60: "http://..." for an "https://..." radio URL (the same public audio
+// path), tried once when the TLS connection itself fails (a far-away CDN such
+// as Huaiji's timing out or offering a chain the bundle lacks); "" otherwise.
+std::string PlainHttpFallback(const std::string& url);
+
+// ---- AAC output shape (PR #60) ----------------------------------------
+// HE-AAC (SBR, "aacp") radio doubles the output rate over the ADTS header's
+// core rate, and HE-AAC v2 (PS) turns a mono header into stereo PCM. When the
+// decoder's reported rate / channels don't match the PCM it wrote, the player
+// ran at half speed an octave low ("ghastly") and the slow drain stuttered.
+// Every ADTS frame lasts 1024 * blocks / core_rate seconds whatever the SBR /
+// PS state, so the PCM's real shape follows from its sample count.
+struct AdtsHeader {
+    int core_rate = 0;    // from sampling_frequency_index
+    int channels = 0;     // channel_configuration (0 = in-band PCE)
+    int frame_len = 0;    // bytes, header included
+    int blocks = 1;       // raw data blocks in the frame
+};
+bool ParseAdts(const uint8_t* p, size_t n, AdtsHeader& out);
+// The first ADTS frame that fits in the `consumed` bytes the decoder ate.
+bool FindAdts(const uint8_t* p, size_t consumed, AdtsHeader& out);
+struct PcmShape {
+    int rate = 0;
+    int channels = 1;
+    bool corrected = false;  // differs from what the decoder reported
+};
+// `samples` = int16 values the decoder wrote for this frame (all channels).
+PcmShape AacOutputShape(int info_rate, int info_channels, size_t samples, const AdtsHeader& h);
+
 }  // namespace stream_util
 
 #endif  // CYBERDECK_STREAM_UTIL_H

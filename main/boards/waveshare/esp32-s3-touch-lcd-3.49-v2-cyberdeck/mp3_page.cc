@@ -362,7 +362,16 @@ void Mp3Page::Tick(uint32_t dt_ms) {
         uint8_t level = live ? player.level() : 0;
         if (!live) {
             memset(bands, 0, sizeof(bands));
+            // PR #60: nothing audible: the idle visualizer steps once a second
+            // instead of 15 full-screen redraws a second (FULL render), so the
+            // core 0 flush leaves room for a reply's audio to drain.
+            idle_viz_ms_ += dt_ms;
+            if (idle_viz_ms_ < kIdleVizMs) {
+                return;
+            }
+            dt_ms = idle_viz_ms_;
         }
+        idle_viz_ms_ = 0;
         viz_.Render(viz_buf_, viz_mode_, level, bands, dt_ms);
         lv_obj_invalidate(viz_img_);
     }

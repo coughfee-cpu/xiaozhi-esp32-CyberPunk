@@ -62,7 +62,13 @@ public:
         kIdle0 = 0, kIdle1, kEat0, kEat1, kSleep0, kSleep1, kRefuse, kHappy, kAngry,
         kHurt0, kHurt1, kAttack, kSad, kCutin, kSick0, kSick1, kAngry0, kAngry1, kSpriteFrames
     };
-    static constexpr int kSpriteSlots = 2;
+    // Slots 0 (pet) and 1 (foe 1) hold frame sets + shots; PR #60 adds the
+    // shot-only slots 2 (2v2 ally) and 3 (2v2 foe 2): shot / shot1 / shot2.bin
+    // only (+1 KB PSRAM each), never frames, pack.bin or facing.
+    static constexpr int kSpriteSlots = 4;
+    static constexpr int kFrameSlots = 2;
+    static constexpr int kSlotAlly = 2;
+    static constexpr int kSlotFoe2 = 3;
     static const char* SpriteFrameName(int frame);
     // "egg3_14": egg line 1..7 and slot 00..19 (see the board README table).
     static void SpeciesId(int species_index, char* out, size_t size);
@@ -75,7 +81,7 @@ public:
     // Bit per frame present for that slot's species (0 until it is loaded).
     uint32_t sprite_frames(int slot, int species_index) const;
     // 16 x 16 battle projectile of `species_index` firing from `slot`: the
-    // species folder's shot.bin when that slot holds it, else
+    // species folder's shot.bin (or shot1.bin, PR #60) when that slot holds it, else
     // /sdcard/tama_sprites/fx/shot_<ShotFor>.bin, else nullptr (built-in shot).
     const uint16_t* shot(int slot, int species_index) const;
     // Optional second projectile (PR #52): the species folder's shot2.bin when
@@ -119,11 +125,11 @@ private:
 
     std::atomic<bool> preloaded_{false};      // SD card mounted + preload done
     std::atomic<bool> sprite_task_{false};    // the sprite task is running
-    std::atomic<int> sprite_want_[kSpriteSlots] = {-1, -1};
-    std::atomic<int> sprite_have_[kSpriteSlots] = {-1, -1};  // -2 while loading
+    std::atomic<int> sprite_want_[kSpriteSlots] = {-1, -1, -1, -1};
+    std::atomic<int> sprite_have_[kSpriteSlots] = {-1, -1, -1, -1};  // -2 while loading
     uint16_t* sprites_[kSpriteSlots] = {};                    // kSpriteFrames x 32 x 32 each
     uint32_t sprite_mask_[kSpriteSlots] = {};                 // frames present
-    uint16_t* sprite_shot_[kSpriteSlots] = {};                // <species>/shot.bin, 16 x 16
+    uint16_t* sprite_shot_[kSpriteSlots] = {};                // <species>/shot.bin or shot1.bin, 16 x 16
     bool sprite_shot_ok_[kSpriteSlots] = {};
     uint16_t* sprite_shot2_[kSpriteSlots] = {};               // <species>/shot2.bin, 16 x 16 (PR #52)
     bool sprite_shot2_ok_[kSpriteSlots] = {};

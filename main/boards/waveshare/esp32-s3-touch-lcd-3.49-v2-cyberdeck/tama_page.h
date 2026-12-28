@@ -154,6 +154,7 @@ private:
     void UpdateOverlays();
     void FinishBattle(bool forfeit);
     void LoadFoe(int foe, uint16_t* const dst[2], int& loaded);
+    void WarmTagShots();  // PR #60: 2v2 ally / foe 2 shots into cache slots 2 / 3
     // The fight owns the habitat only while the VS screen is shown (PR #37).
     // Leaving VS mid-fight pauses it (meter, volleys and the 4 s timeout
     // freeze) and the habitat shows the room again; a result / banner still

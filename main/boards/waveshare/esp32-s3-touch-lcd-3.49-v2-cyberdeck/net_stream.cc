@@ -22,6 +22,7 @@ constexpr size_t kChunk = 4096;
 constexpr int kMaxHops = 6;          // redirects + playlist indirections
 constexpr int kMaxReconnects = 6;
 constexpr size_t kMaxPlaylistBytes = 16 * 1024;
+constexpr int kAudioOpenTimeoutMs = 10000;  // PR #60: was 6 s (far-away radio CDNs)
 
 inline TickType_t Ticks(uint32_t ms) {
     TickType_t t = pdMS_TO_TICKS(ms);
@@ -223,10 +224,22 @@ namespace {
 // Opens `url`, following redirects and playlists, until an audio body.
 bool OpenAudio(NetStream::Shared& s, Conn& conn, std::string& url, int64_t range_from,
                stream_util::Format& fmt, std::string& error) {
+    bool tried_plain = false;
     for (int hop = 0; hop < kMaxHops && !s.stop; hop++) {
-        if (!conn.Open(url, 6000, "audio/mpeg, audio/aac, audio/*;q=0.8, */*;q=0.5", true, range_from,
-                       &error)) {
-            return false;
+        if (!conn.Open(url, kAudioOpenTimeoutMs, "audio/mpeg, audio/aac, audio/*;q=0.8, */*;q=0.5", true,
+                       range_from, &error)) {
+            // PR #60: a live radio whose HTTPS connection fails (TLS / timeout,
+            // e.g. Huaiji's CDN) gets one try over plain HTTP, same path.
+            std::string plain = s.live && !tried_plain ? stream_util::PlainHttpFallback(url) : std::string();
+            if (plain.empty() || s.stop) {
+                return false;
+            }
+            ESP_LOGW(TAG, "%s; retrying over plain HTTP", error.c_str());
+            tried_plain = true;
+            url = plain;
+            error.clear();
+            hop--;
+            continue;
         }
         if (conn.IsRedirect()) {
             url = stream_util::ResolveUrl(url, conn.headers.location);

@@ -131,6 +131,7 @@ private:
     esp_timer_handle_t pwr_timer_ = nullptr;
     int64_t pwr_arm_high_since_ = -1;
     std::atomic<bool> shutting_down_{false};  // power-off started: PWR ignored
+    bool play_music_registered_ = false;      // self.audio.play_music is in the tool list (PR #60)
     bool network_started_ = false;
     esp_timer_handle_t amp_test_timer_ = nullptr;  // PR #50 speaker_amp_test
 
@@ -989,8 +990,10 @@ private:
 
         mcp.AddTool(
             "self.music.play",
-            "Play music on the deck: the default tool for \"play music / 播放音乐 / 放歌\" and any "
-            "song request. Plays from the microSD card and shows the MP3 tab. Give either `query` (part "
+            "Play songs from the deck's own microSD card (the local /music/ library) and show the "
+            "MP3 tab: for \"play music / 播放音乐 / 放歌\" and song requests, unless the user asks "
+            "for ONLINE music / a song from the internet (then do not call this: use the online "
+            "music service instead). Give either `query` (part "
             "of a song title or artist, case-insensitive) or `index` (1-based number from "
             "self.music.list_tracks). With neither, resumes or starts the first track. "
             "The voice session ends right after your short spoken confirmation so the music "
@@ -1259,24 +1262,25 @@ private:
                 return outcome_json(out, "podcast");
             });
 
-        mcp.AddTool(
-            "self.audio.play_music",
-            "Only when the user explicitly asks to stream a song ONLINE (\"stream it online\", "
-            "\"search the internet for ...\"): search and stream through the user's music API "
-            "(NetEase Cloud Music / QQ Music / Kugou / Kuwo / Baidu, set with "
-            "self.audio.set_music_api). For a plain \"play music / 播放音乐\" use self.music.play. "
-            "query: song and/or artist, e.g. \"晴天 周杰伦\". Without a configured API it plays "
-            "the microSD library instead (a matching track, else resume / the first track) and "
-            "returns source: microsd. NEXT plays the next search result.",
-            PropertyList({Property("query", kPropertyTypeString)}),
-            [this, outcome_json](const PropertyList& properties) -> ReturnValue {
-                const std::string query = properties["query"].value<std::string>();
-                if (!OnlineAudio::GetInstance().music_api_configured()) {
-                    return PlaySdMusic(query, 0, true);  // PR #58: no Music API -> the microSD library
-                }
-                auto out = OnlineAudio::GetInstance().PlayMusic(query, 7000);
-                return outcome_json(out, "music");
-            });
+        // PR #60: registered only when a Music API is configured (NVS, at boot).
+        // Without one the device has no online library, so the tool stays out
+        // of the list and online song requests go to the voice server's own
+        // music service, as before PR #24 (PR #58's microSD fallback hid it).
+        play_music_registered_ = OnlineAudio::GetInstance().music_api_configured();
+        if (play_music_registered_) {
+            mcp.AddTool(
+                "self.audio.play_music",
+                "Only when the user explicitly asks for ONLINE music (\"play it online\", "
+                "\"search the internet for ...\"): search and stream through the user's music API "
+                "(NetEase Cloud Music / QQ Music / Kugou / Kuwo / Baidu, set with "
+                "self.audio.set_music_api). Songs on the microSD card use self.music.play. "
+                "query: song and/or artist, e.g. \"晴天 周杰伦\". NEXT plays the next search result.",
+                PropertyList({Property("query", kPropertyTypeString)}),
+                [outcome_json](const PropertyList& properties) -> ReturnValue {
+                    auto out = OnlineAudio::GetInstance().PlayMusic(properties["query"].value<std::string>(), 7000);
+                    return outcome_json(out, "music");
+                });
+        }
 
         mcp.AddTool(
             "self.audio.set_music_api",
@@ -1288,10 +1292,15 @@ private:
             "gave you.",
             PropertyList({Property("url", kPropertyTypeString, ""), Property("type", kPropertyTypeString, "auto"),
                           Property("source", kPropertyTypeString, "netease")}),
-            [](const PropertyList& properties) -> ReturnValue {
-                return OnlineAudio::GetInstance().SetMusicApi(properties["url"].value<std::string>(),
-                                                              properties["type"].value<std::string>(),
-                                                              properties["source"].value<std::string>());
+            [this](const PropertyList& properties) -> ReturnValue {
+                std::string r = OnlineAudio::GetInstance().SetMusicApi(properties["url"].value<std::string>(),
+                                                                       properties["type"].value<std::string>(),
+                                                                       properties["source"].value<std::string>());
+                if (r.rfind("ok:", 0) == 0 &&
+                    play_music_registered_ != OnlineAudio::GetInstance().music_api_configured()) {
+                    r += " (self.audio.play_music appears / goes away after the next restart)";
+                }
+                return r;
             });
 
     }

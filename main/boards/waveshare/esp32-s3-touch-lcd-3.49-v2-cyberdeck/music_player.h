@@ -146,6 +146,8 @@ private:
     void Handle(const Command& c);
     void WakeWriter();                       // notify the writer of a state change
     static constexpr uint32_t kHoldPollMs = 20;  // writer poll while held for voice
+    static constexpr int64_t kDrainHoldCapUs = 6000000;  // idle drain hold cap (PR #60)
+    int64_t drain_since_us_ = 0;  // writer task only: idle drain hold start, -1 = cap logged
     void Scan();
     bool OpenTrack(int index);
     void OpenStream();
@@ -232,6 +234,7 @@ private:
     std::vector<int16_t> mono_;
     std::vector<int16_t> resampled_;
     uint32_t src_rate_ = 0;
+    bool aac_shape_logged_ = false;  // PR #60: one AAC shape-fix warning per track
     uint32_t base_ms_ = 0;        // elapsed at the last seek
     uint64_t frames_played_ = 0;  // source frames since the last seek
     int decode_errors_ = 0;

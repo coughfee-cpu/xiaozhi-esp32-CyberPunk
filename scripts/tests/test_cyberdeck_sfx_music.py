@@ -225,12 +225,14 @@ class SfxMusicTest(unittest.TestCase):
         self.assertIn("portMAX_DELAY", worker)
         self.assertNotIn("[DJ_", (ROOT / "CLAUDE.md").read_text(encoding="utf-8").split("## 4.")[1])
 
-    def test_play_music_falls_back_to_sd(self):
+    def test_play_music_routing(self):
+        # PR #60 replaced PR #58's microSD fallback: without a Music API the
+        # tool is not registered at all (online requests go to the voice
+        # server's own music service); test_cyberdeck_pr60.py covers it.
         src = board("cyberdeck_board.cc")
         audio = src[src.index('"self.audio.play_music"'):]
         audio = audio[:audio.index("mcp.AddTool(")]
-        self.assertIn("music_api_configured()", audio)
-        self.assertLess(audio.index("PlaySdMusic(query, 0, true)"), audio.index("PlayMusic(query, 7000)"))
+        self.assertNotIn("PlaySdMusic", audio)
         self.assertIn("ONLINE", audio)
         play = src[src.index('"self.music.play"'):]
         play = play[:play.index("mcp.AddTool(")]
