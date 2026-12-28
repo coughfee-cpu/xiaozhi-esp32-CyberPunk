@@ -380,7 +380,8 @@ tama::NamesReport TamaGame::LoadNames(const char* text, size_t len) {
     }
     names_.store(names, std::memory_order_release);
     engine_.SetNames(names);
-    ESP_LOGI(TAG, "names.txt: %d custom name(s) loaded (display only)", rep.names);
+    ESP_LOGI(TAG, "names.txt: %d custom name(s) loaded (display only%s)", rep.names,
+             rep.had_bom ? ", UTF-8 BOM skipped" : "");
     return rep;
 }
 
@@ -505,8 +506,11 @@ tama::Result TamaGame::Care(const std::string& action) {
     if (action == "clean_poop") {
         return Do([](Engine& e) { return e.CleanPoop(); });
     }
-    if (action == "clean_room") {
-        return Do([](Engine& e) { return e.CleanRoom(); });
+    if (action == "medicine" || action == "clean_room") {  // PR #59: clean_room = the old name
+        return Do([](Engine& e) { return e.Medicine(); });
+    }
+    if (action == "farewell") {  // PR #59: after "return to egg", then select_egg
+        return Do([](Engine& e) { return e.Farewell(); });
     }
     if (action == "play") {
         return Do([](Engine& e) { return e.Play(); });
@@ -835,7 +839,7 @@ static __attribute__((noinline)) void AddEarnJson(cJSON* root, const tama::Engin
     }
     cJSON_AddStringToObject(earn, "how",
                             "TRAIN 2+ hits, SPAR (win bonus / loss consolation), ADVENTURE waves + boss + first "
-                            "clear, COLOSSEUM rounds + champion purse, WC flush / DEEP CLEAN cure, every 500 "
+                            "clear, COLOSSEUM rounds + champion purse, WC flush / MEDICINE cure, every 500 "
                             "steps, evolving, EXPLORE coin finds");
 }
 
@@ -970,7 +974,9 @@ cJSON* TamaGame::StatusJson() const {
     cJSON* root = cJSON_CreateObject();
     if (s.choosing_egg) {
         cJSON_AddStringToObject(root, "species", "none");
-        cJSON_AddStringToObject(root, "stage", "waiting for an egg choice (egg_1..egg_7)");
+        cJSON_AddStringToObject(root, "stage", e.passed_cause() != tama::life::Cause::kNone
+                                                   ? "passed away: care action farewell, then pick an egg"
+                                                   : "waiting for an egg choice (egg_1..egg_7)");
     } else {
         cJSON_AddStringToObject(root, "species", e.display_name());
         cJSON_AddStringToObject(root, "stage", StageName(e.stage()));
@@ -989,6 +995,16 @@ cJSON* TamaGame::StatusJson() const {
     AddOutingJson(root, e);
     cJSON_AddNumberToObject(root, "age_hours", s.age_min / 60);
     cJSON_AddNumberToObject(root, "care_mistakes", s.total_cm);
+    // PR #59 "return to egg" (tama_life.h): the score and the sickness clock.
+    cJSON* life = cJSON_AddObjectToObject(root, "life");
+    cJSON_AddNumberToObject(life, "neglect_score", e.neglect_score());
+    cJSON_AddNumberToObject(life, "pass_score", tama::life::kPassScore);
+    cJSON_AddNumberToObject(life, "counted_care_mistakes", e.counted_cm());
+    cJSON_AddNumberToObject(life, "sick_episodes", s.sick_episodes);
+    cJSON_AddNumberToObject(life, "injuries", s.injuries);
+    cJSON_AddNumberToObject(life, "sick_untreated_min", s.sick_awake_min);
+    cJSON_AddNumberToObject(life, "sick_limit_min", tama::life::kSickPassMinutes);
+    cJSON_AddStringToObject(life, "passed", tama::life::CauseText(e.passed_cause()));
     bool alert = e.alert();
     cJSON_AddBoolToObject(root, "alert", alert);
     if (alert) {

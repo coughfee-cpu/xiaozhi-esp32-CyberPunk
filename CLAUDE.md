@@ -1574,6 +1574,63 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Unchanged: `music_out` / `MusicPlayer` (rule 10, byte for byte), the 150 ms minor-sound
       gap, `kSfxQueueLen` 4, core pinning (rule 38), EXIO6 / EXIO7, PR #56 sleep pins.
 
+47. **Tap park, Wi-Fi OFF -> ON, MEDICINE, return to egg (PR #59)**, from the PR #58 board use
+    (TAMA actions silent except TRAIN / SPAR / ADVENTURE / COLOSSEUM, laggy TAMA icon taps with
+    Wi-Fi, voice slow after Wi-Fi OFF -> ON). Saves unchanged (tama.sav **v8**, same size; rpg.sav
+    v2; NVS keys untouched). Host-tested by `test_cyberdeck_pr59.py`.
+    - **Root cause (silent SFX + tap lag):** with Wi-Fi + MultiNet, core 0 is ~100 %
+      (`audio_input` p8 with AEC in feed, `audio_afe` p5 always runnable while behind,
+      `lcd_flush` p6), so the p4 `sfx` / `opus_codec` / `audio_output` tasks starve and sounds
+      expire (400 ms / 1.2 s). Fights were fine because they park the wake word (`kParkGame`):
+      no AFE feed. **Fix: `framepolicy::kParkTap`** (`TapInteraction`): on the TAMA / RPG tab
+      while a touch was < `kTapParkMs` 3 s ago, or a TAMA / RPG sound was posted / played
+      < `kSfxActiveMs` 1.5 s ago (`SfxPlayer::active`), MultiNet is parked through the existing
+      idle-only park (rule 38; `CyberdeckPower::SetTapping`, fed by `UpdateGameRealtime()` from
+      the 100 ms UI tick). Restores after the quiet window. GAME VOICE WAKE (`game_voice`) keeps
+      it listening; TALK works; locked = the lock reason. Pinning / priorities unchanged (no
+      `tskNO_AFFINITY` task, `audio_afe` stays on core 0, rule 42). `UI frame` shows `wake word
+      tap`, status `power.tapping`.
+    - **Wi-Fi OFF -> ON:** SET Wi-Fi OFF stops the station; its Disconnected event now calls
+      `Protocol::OnNetworkDown()` (`Application::HandleNetworkDisconnectedEvent`). MQTT drops the
+      client in idle without asking `NetworkReady()` (the STA may still report its IP; mid-session
+      the reconnect timer drops it after). Before, the client survived on a dead socket and
+      `OnNetworkUp()` returned early (`retry_paused_` false), so voice waited for a timeout or the
+      60 s retry. `OnNetworkUp()` reconnects when paused **or** no live client. Offline TALK still
+      fails fast (PR #49), the PR #51 offline pause is unchanged.
+    - **C1:** `CyberdeckDisplay::ShowNotification` caps a `Lang::Strings::CONNECTED_TO`
+      notification at `cyberdeck::kConnectedNoticeMs` 4 s (`NotificationMs`, prefix match only;
+      the app asked 30 s, and rule 40 kept it over the clock). The 5 s wake banner and every other
+      alert keep their duration.
+    - **C2 (配网模式 retry):** a `pair_retry` esp_timer (`kPairingRetryS` 180 s,
+      `skip_unhandled_events`) schedules `PairingRetryTick()` on the main task: only when
+      `in_config_mode_` + `IsConfigMode()`, Wi-Fi ON in [ SET ], a saved network and **no phone on
+      the hotspot** (`esp_wifi_ap_get_sta_list`; `PairingRetryDue`). It sets
+      `WifiBoard::quiet_config_reentry_` and `StopConfigAp()` -> `TryWifiConnect()`; a failed try
+      re-enters pairing without the alert / sound; success = HandleNetworkConnectedEvent ->
+      activating -> idle. `ApplyWifi(false)` stops the timer.
+    - **MEDICINE** (was DEEP CLEAN, `Engine::Medicine()`, `CleanRoom()` = alias): only cures
+      (sick / injured), `kMedicinePrice` 20 CR + the capped `kCurePay`, no poop flush, no HAP
+      bonus; healthy = `Not sick!` at no cost (the button stays tappable). CLEAN POOP unchanged.
+      MCP `care action=medicine` (`clean_room` still accepted). All "DEEP CLEAN" hints say MEDICINE.
+    - **names.txt:** a UTF-8 BOM is skipped (`NamesReport::had_bom`), a missing file logs `names.txt:
+      none at ... using the built-in names` once. Still display-only; `Nocturnal()` keeps the
+      built-in name (rule 41).
+    - **Return to egg** (`tama_life.h`, pure): awake minutes only (resting / asleep never count),
+      never away exploring. `PassCause`: untreated sickness for `kSickPassMinutes` 720 awake
+      minutes (`sick_awake_min`, reset by any cure) = sickness; else `NeglectScore` = counted care
+      mistakes + min(sick episodes / 2, 6) + min(injuries / 2 + defeats / 10, 6) >= `kPassScore`
+      20 = neglect (`kExtraCap`: battling or sickness alone never kills; >= 8 care mistakes).
+      `PassAway`: `passed` = cause, `choosing_egg`, run / outing / foe cleared, an event (saved at
+      once). The page shows **FAREWELL** (name, stage, GEN, age, care mistakes, cause, SAY GOODBYE)
+      on every screen + a gravestone in the habitat; `Farewell()` -> the egg picker (MCP `care
+      action=farewell`; `select_egg` also works). `ChooseEgg` clears the pet counters; credits,
+      trophies, Field Guide, inventory, rooms, furniture and NPC hearts stay. `get_status.life`.
+    - **Save fields (v8, no bump):** `cm_base` (old v3 `reserved`), `sick_awake_min` (old
+      `reserved7`), `sick_episodes` (old `reserved8`), `injuries` / `passed` / `life_flags` (old
+      `reserved10[3]`); every writer zeroed them, so old saves read 0. `Load`: no `kLifeArmed` =
+      a pre-PR #59 pet, `cm_base` = its current `total_cm` (an update never kills a pet); a
+      `passed` without `choosing_egg` is cleared.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1820,6 +1877,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   removed; "play music" goes to the microSD player and `self.audio.play_music` falls back to
   the card without a Music API (§0.2 rules 19, 23, 46). On-device check pending.
 
+- **Tap park, Wi-Fi OFF -> ON, MEDICINE, return to egg (PR #59):** TAMA / RPG taps and sounds rest
+  the wake word for a few seconds so their sounds and taps get core 0, the MQTT client is rebuilt
+  right after Wi-Fi comes back, `Connected to ...` lasts 4 s, pairing mode retries the saved
+  network when no phone is on the hotspot, MEDICINE replaces DEEP CLEAN, names.txt skips a BOM,
+  and a neglected / long-sick pet returns to an egg after a farewell (§0.2 rule 47). On-device
+  check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -1841,7 +1905,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 - **Voice barge-in:** half-duplex muting means you can't interrupt Anya by talking over her.
   Use TALK, or wait for the 350 ms after she stops.
 - **TAMA:**
-  - pets don't die; neglect only adds care mistakes (worse adults) and sickness
+  - since PR #59 a neglected or long-sick pet returns to an egg (rule 47); the thresholds (20
+    points, 12 awake hours) are tuned on paper / host tests only
+  - the wake word rests for ~3 s after each TAMA / RPG tap or sound (PR #59 `kParkTap`); say it
+    after a pause, or turn on GAME VOICE WAKE
   - festival dates are tables for 2026-2030 (Lunar New Year has a rough fallback after
     that; Hari Raya / Deepavali need a table update) and use the local date only
   - furniture has one fixed spot (left of centre); the pet walks in front of it, and only one

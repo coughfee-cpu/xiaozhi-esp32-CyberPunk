@@ -213,7 +213,7 @@ EARN_TEST = textwrap.dedent(
             if (i == 0) assert(Delta(e, c) == earn::FlushPay(4));
         }
         assert(paid == earn::kDailyCap[earn::kCare] && e.earned_today(earn::kCare) == paid);
-        // DEEP CLEAN cure pays on a new day (price 20 still charged).
+        // MEDICINE (PR #59, was DEEP CLEAN) cure pays on a new day (price 20 still charged).
         Engine d = Pet();
         PetState s = d.state();
         s.sick = 1;

@@ -8,6 +8,7 @@
 #include "tama_battle.h"
 #include "tama_data.h"
 #include "tama_evo_rules.h"
+#include "tama_life.h"
 #include "tama_outing.h"
 #include "tama_earn.h"
 #include "tama_names.h"
@@ -137,7 +138,7 @@ struct PetStateV3 : PetStateV2 {
     uint16_t awake_min;       // minutes awake since the last sleep / nap
     uint16_t nap_left;        // minutes of nap left
     uint16_t lights_late_min; // minutes asleep at night with the lights on
-    uint16_t reserved;
+    uint16_t cm_base;         // PR #59: total_cm when "return to egg" started counting (was reserved, 0)
 };
 
 // v4: Stage I-VI evolution inputs, training, battles, field guide, colosseum.
@@ -181,7 +182,7 @@ struct PetStateV5 : PetStateV4 {
     uint8_t adv_area;       // adventure in progress: area 1..7, 0 none
     uint8_t adv_wave;       // waves cleared in that area
     uint16_t trophy_bits;   // bit id-1: trophy `id` (1..16) won; 4 = Mega Masters
-    uint16_t reserved7;
+    uint16_t sick_awake_min;  // PR #59: awake minutes sick without a cure (was reserved7, always 0)
 };
 
 // v6 (PR #37): grouped shop. Same rule: Load copies an older blob, then
@@ -189,7 +190,7 @@ struct PetStateV5 : PetStateV4 {
 // (PR #42; the PR #37 accessory slots), bg_equipped a festival room (..kRooms-1).
 struct PetStateV6 : PetStateV5 {
     uint8_t bg_auto;                   // 1: AUTO (festival room in season, else bg_equipped)
-    uint8_t reserved8;
+    uint8_t sick_episodes;             // PR #59: times this pet fell sick (was reserved8, always 0)
     uint16_t acc_owned;                // bit per furniture piece (PR #42; was accessories)
     uint8_t meal_inv2[kExtraMeals];    // meals kFoods..kMeals-1
     uint8_t snack_inv2[kExtraSnacks];  // snacks kSnacks..kAllSnacks-1
@@ -206,7 +207,13 @@ struct PetStateV7 : PetStateV6 {
     uint16_t earn_today[earn::kV7Sources];   // credits earned today, per v7 source
     uint32_t earn_total;                     // lifetime credits earned (all sources)
     uint8_t step_ms_paid;                    // 500-step milestones paid for steps_day
-    uint8_t reserved10[3];
+    // PR #59 (were reserved10[3], always 0): battle injuries of this pet, the
+    // farewell waiting for confirmation (life::Cause, 0 none), life flags
+    // (kLifeArmed: cm_base is set; a pet from before PR #59 gets its current
+    // care mistakes as the base on load, so an update never kills it).
+    uint8_t injuries;
+    uint8_t passed;
+    uint8_t life_flags;
 };
 
 // v8 (PR #41): EXPLORE outings + the earn::kExplore counter. Same rule: Load
@@ -309,7 +316,20 @@ public:
     Result Feed(int food);
     Result Snack(int snack);
     Result CleanPoop();
-    Result CleanRoom();
+    // PR #59: MEDICINE (was DEEP CLEAN): cures sickness / an injury for
+    // kMedicinePrice, only when sick; healthy = "Not sick!" at no cost.
+    // CleanRoom() is the old name (MCP clean_room alias).
+    Result Medicine();
+    Result CleanRoom() { return Medicine(); }
+    // PR #59: the farewell after the pet passed away (life.h): opens the
+    // egg picker. passed_cause() != kNone until then.
+    Result Farewell();
+    life::Cause passed_cause() const { return static_cast<life::Cause>(s_.passed); }
+    int counted_cm() const { return s_.total_cm > s_.cm_base ? s_.total_cm - s_.cm_base : 0; }
+    int neglect_score() const {
+        return life::NeglectScore(counted_cm(), s_.sick_episodes, s_.injuries,
+                                  static_cast<int>(s_.battles_total - s_.wins_total));
+    }
     Result Play();
     // EXPLORE outings (PR #41, tama_outing.h): Explore starts a trip
     // (-1: random place), ClaimOuting rolls the find once the pet is back,
@@ -484,6 +504,7 @@ private:
     static void MigrateFurniture(PetState& s);
     uint16_t* EarnSlot(int source);  // today's counter for a source (v7 array or v8 field)
     void OutingArrive();             // away -> back (time or steps reached)
+    void PassAway(life::Cause cause);  // PR #59: farewell + egg picker
     Result OutingItem(const char* place);
     uint8_t* MealSlot(int meal);    // nullptr: free / unknown
     uint8_t* SnackSlot(int snack);

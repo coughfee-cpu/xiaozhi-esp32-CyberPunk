@@ -35,6 +35,7 @@ public:
     bool IsAudioChannelOpened() const override;
     void ProcessPending() override;
     void OnNetworkUp() override;
+    void OnNetworkDown() override;
 
 private:
     // PR #49: a Wi-Fi board without an IP never resolves the broker (the

@@ -10,6 +10,9 @@ class WifiBoard : public Board {
 protected:
     esp_timer_handle_t connect_timer_ = nullptr;
     bool in_config_mode_ = false;
+    // Set by a board's background retry (PR #59): the next config-mode entry
+    // after that try's timeout skips the WIFICONFIG alert / sound.
+    bool quiet_config_reentry_ = false;
     NetworkEventCallback network_event_callback_ = nullptr;
 
     virtual std::string GetBoardJson() override;

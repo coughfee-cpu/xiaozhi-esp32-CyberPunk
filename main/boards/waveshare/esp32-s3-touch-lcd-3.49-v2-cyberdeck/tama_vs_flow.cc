@@ -280,7 +280,7 @@ const char* GateMessage(Entry e, Stage stage, uint8_t hunger, bool sick, uint8_t
         return "Too hungry to battle: feed it first";
     }
     if (sick) {
-        return "Injured: DEEP CLEAN on WC first";
+        return "Injured: MEDICINE on WC first";
     }
     if (e != Entry::kTrain && dp == 0) {
         return "No DP left: let it rest (sleep) or give a snack";

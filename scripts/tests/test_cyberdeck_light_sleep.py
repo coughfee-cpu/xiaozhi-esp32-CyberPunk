@@ -231,7 +231,8 @@ class MqttOfflineTest(unittest.TestCase):
         ctor = body(self.cc, "MqttProtocol::MqttProtocol()")
         self.assertIn("protocol->ScheduleDropOffline();", ctor)
         # The client is never destroyed from the esp-mqtt / timer task itself.
-        self.assertEqual(self.cc.count("mqtt_.reset();"), 3)  # destructor, restart, DropClientOffline
+        # destructor, restart, DropClientOffline, OnNetworkDown (PR #59)
+        self.assertEqual(self.cc.count("mqtt_.reset();"), 4)
 
     def test_null_safe_and_restart(self):
         self.assertIn("if (publish_topic_.empty() || mqtt_ == nullptr)", body(self.cc, "bool MqttProtocol::SendText"))

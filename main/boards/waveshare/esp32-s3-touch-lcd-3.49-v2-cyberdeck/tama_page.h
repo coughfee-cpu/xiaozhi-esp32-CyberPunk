@@ -103,6 +103,8 @@ private:
     void BuildLove();
     void BuildCare();
     void BuildEggChoice();
+    void BuildFarewell();  // PR #59 "return to egg"
+    void DrawGrave();
     void BuildBattle();
     void BuildVsMenu();
     void BuildAdventure();

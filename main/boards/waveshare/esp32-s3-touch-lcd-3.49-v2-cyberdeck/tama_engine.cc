@@ -59,6 +59,7 @@ void Engine::Reset() {
     InitV8(s_);
     s_.bg_auto = 1;  // a new save follows the festivals
     s_.weight = MinWeight(Stage::kEgg);
+    s_.life_flags = life::kLifeArmed;  // PR #59: a fresh save counts from 0
 }
 
 void Engine::InitV4(PetState& s) {
@@ -86,14 +87,14 @@ void Engine::InitV5(PetState& s) {
     for (int i = 0; i < kCups; i++) {
         if (s.trophies[i] > 0) s.trophy_bits = static_cast<uint16_t>(s.trophy_bits | (1u << i));
     }
-    s.reserved7 = 0;
+    s.sick_awake_min = 0;  // PR #59 (the old reserved7)
 }
 
 void Engine::InitV6(PetState& s) {
     // A save still in the default room follows the festivals; a room the
     // player picked stays (manual overrides AUTO).
     s.bg_auto = s.bg_equipped == 0 ? 1 : 0;
-    s.reserved8 = 0;
+    s.sick_episodes = 0;  // PR #59 (the old reserved8)
     s.acc_owned = 0;
     memset(s.meal_inv2, 0, sizeof(s.meal_inv2));
     memset(s.snack_inv2, 0, sizeof(s.snack_inv2));
@@ -108,7 +109,7 @@ void Engine::InitV7(PetState& s) {
     // Steps already walked today were paid at 1 per 50 before v7: don't pay
     // their milestones again after an update.
     s.step_ms_paid = static_cast<uint8_t>(earn::StepMilestones(s.steps_seen));
-    memset(s.reserved10, 0, sizeof(s.reserved10));
+    s.injuries = s.passed = s.life_flags = 0;  // PR #59 (the old reserved10[3])
 }
 
 // PR #42: head wearables / accessories became house furniture with no save
@@ -240,7 +241,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         }
         PetStateV3& v3 = in;
         v3.lights_off = v3.sleep = v3.napped = v3.lights_cm_night = 0;
-        v3.awake_min = v3.nap_left = v3.lights_late_min = v3.reserved = 0;
+        v3.awake_min = v3.nap_left = v3.lights_late_min = v3.cm_base = 0;
         InitV4(in);
         InitV5(in);
         InitV6(in);
@@ -252,7 +253,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
         }
         PetStateV3& v3 = in;
         v3.lights_off = v3.sleep = v3.napped = v3.lights_cm_night = 0;
-        v3.awake_min = v3.nap_left = v3.lights_late_min = v3.reserved = 0;
+        v3.awake_min = v3.nap_left = v3.lights_late_min = v3.cm_base = 0;
         InitV4(in);
         InitV5(in);
         InitV6(in);
@@ -298,6 +299,16 @@ bool Engine::Load(const void* blob, uint32_t size) {
     if (in.pending_foe >= kSpeciesTotal || in.pending_foe < -1) {
         in.pending_foe = -1;
     }
+    // PR #59: a farewell only makes sense while the egg picker is up. A pet
+    // from before PR #59 starts counting from its current care mistakes.
+    if (in.passed > static_cast<uint8_t>(life::Cause::kSickness) || !in.choosing_egg) {
+        in.passed = 0;
+    }
+    if ((in.life_flags & life::kLifeArmed) == 0) {
+        in.cm_base = in.choosing_egg ? 0 : in.total_cm;
+        in.life_flags = static_cast<uint8_t>(in.life_flags | life::kLifeArmed);
+    }
+    in.cm_base = std::min(in.cm_base, in.total_cm);
     if (in.outing > static_cast<uint8_t>(outing::State::kBack) || in.outing_dest >= kDestinations ||
         in.choosing_egg) {
         in.outing = static_cast<uint8_t>(outing::State::kNone);
@@ -531,6 +542,9 @@ void Engine::TickMinute(int minute_of_day) {
     if (s_.evo_wait > 0) {
         s_.evo_wait--;
     }
+    if (!s_.sick) {
+        s_.sick_awake_min = 0;  // cured (MEDICINE, Balm, day care): the 12 h clock starts over
+    }
     Stage st = stage();
     uint32_t stage_len = StageMinutes(st);
     if (stage_len == 0) {
@@ -585,6 +599,7 @@ void Engine::TickMinute(int minute_of_day) {
     if (s_.poop >= 3) {
         if (!s_.sick && ++s_.dirty_min >= kSickAfterMin) {
             s_.sick = 1;
+            s_.sick_episodes = Add(s_.sick_episodes, 1, 255);  // PR #59: repeated sickness counts
             s_.dirty_min = 0;
             s_.stage_cm++;
             s_.total_cm++;
@@ -608,6 +623,20 @@ void Engine::TickMinute(int minute_of_day) {
         }
     } else {
         s_.neglect_min = 0;
+    }
+
+    // PR #59: awake minutes only (resting returned above); never away exploring.
+    if (s_.sick && s_.sick_awake_min < UINT16_MAX) {
+        s_.sick_awake_min++;
+    }
+    if (s_.outing != static_cast<uint8_t>(outing::State::kAway)) {
+        const life::Cause cause = life::PassCause(counted_cm(), s_.sick_episodes, s_.injuries,
+                                                  static_cast<int>(s_.battles_total - s_.wins_total),
+                                                  s_.sick_awake_min);
+        if (cause != life::Cause::kNone) {
+            PassAway(cause);
+            return;
+        }
     }
 
     // Evolve only while awake; a Stage I baby evolves after its first nap.
@@ -982,6 +1011,9 @@ Result Engine::ChooseEgg(int egg) {
     s_.battles_total = s_.wins_total = 0;
     s_.dp = kMaxDp;  // trophies and cleared areas stay, like the Field Guide
     s_.adv_area = s_.adv_wave = 0;
+    s_.sick_awake_min = 0;  // PR #59: a new life starts with clean counters
+    s_.sick_episodes = s_.injuries = s_.passed = 0;
+    s_.cm_base = 0;
     return Ok(true, "%s is incubating (GEN %u)", display_name(), static_cast<unsigned>(s_.gen));
 }
 
@@ -1065,28 +1097,56 @@ Result Engine::CleanPoop() {
     return ok;
 }
 
-Result Engine::CleanRoom() {
+// PR #59: MEDICINE (was DEEP CLEAN, which also flushed and gave HAP +1).
+// Cures only; CLEAN POOP stays the free flush.
+Result Engine::Medicine() {
     Result r;
     if (!NeedsPet(r)) {
         return r;
     }
-    if (s_.poop == 0 && !s_.sick) {
-        return Fail("The room is already spotless");
+    if (!s_.sick) {
+        return Fail("Not sick!");  // no charge
     }
-    if (s_.credits < kCleanRoomPrice) {
-        return Fail("Deep clean costs %u CR", static_cast<unsigned>(kCleanRoomPrice));
+    if (s_.credits < kMedicinePrice) {
+        return Fail("MEDICINE costs %u CR", static_cast<unsigned>(kMedicinePrice));
     }
-    s_.credits -= kCleanRoomPrice;
-    bool was_sick = s_.sick;
-    const int piles = s_.poop;
-    s_.poop = 0;
-    s_.dirty_min = 0;
+    s_.credits -= kMedicinePrice;
     s_.sick = 0;
-    s_.happy = Add(s_.happy, 1, kMaxStat);
-    Result ok = Ok(true, was_sick ? "Deep clean + nano-meds: cured!" : "Room sanitized! HAP +1");
-    ok.flush = static_cast<int8_t>(piles);
-    AppendCoins(ok, Earn(earn::kCare, earn::FlushPay(piles) + (was_sick ? earn::kCurePay : 0)));
+    s_.sick_awake_min = 0;
+    Result ok = Ok(true, "MEDICINE: %s is cured!", display_name());
+    AppendCoins(ok, Earn(earn::kCare, earn::kCurePay));  // capped per day, like the WC
     return ok;
+}
+
+// PR #59: the pet passed away (life.h). The egg picker opens (choosing_egg),
+// but the farewell shows first; egg / local / age / care mistakes stay in the
+// save for it until ChooseEgg starts the new life. Account progress (credits,
+// trophies, Field Guide, inventory, rooms, furniture, NPC hearts) stays.
+void Engine::PassAway(life::Cause cause) {
+    s_.passed = static_cast<uint8_t>(cause);
+    s_.choosing_egg = 1;
+    s_.sleep = 0;
+    s_.lights_off = 0;
+    s_.sick = 0;
+    s_.poop = 0;
+    s_.pending_foe = -1;
+    s_.cup_active = s_.cup_round = 0;
+    s_.adv_area = s_.adv_wave = 0;
+    s_.outing = static_cast<uint8_t>(outing::State::kNone);
+    s_.outing_dest = 0;
+    s_.outing_steps = 0;
+    s_.outing_min = 0;
+    s_.explore_cd = 0;
+    event_ = Ok(false, "%s passed away (%s)", display_name(), life::CauseText(cause));
+    has_event_ = true;
+}
+
+Result Engine::Farewell() {
+    if (s_.passed == 0) {
+        return Fail("Nothing to say goodbye to");
+    }
+    s_.passed = 0;
+    return Ok(true, "Goodbye, %s. Pick a new egg", display_name());
 }
 
 Result Engine::Play() {
@@ -1132,7 +1192,7 @@ Result Engine::Explore(int destination) {
         return r;
     }
     if (s_.sick) {
-        return Fail("Too sick to go out: DEEP CLEAN or a Herbal Balm first");
+        return Fail("Too sick to go out: MEDICINE or a Herbal Balm first");
     }
     if (s_.hunger == 0) {
         return Fail("Too hungry to explore: feed it first");
@@ -1476,7 +1536,7 @@ Result Engine::Mate(int npc) {
         return Fail("Needs an adult and 5/5 hearts");
     }
     if (s_.sick) {
-        return Fail("%s is unwell: cure it first (DEEP CLEAN / Balm)", display_name());
+        return Fail("%s is unwell: cure it first (MEDICINE / Balm)", display_name());
     }
     if (outing() == outing::State::kAway) {
         return Fail("%s is out exploring: back home first", display_name());
@@ -1866,6 +1926,7 @@ void Engine::BattleCosts(Result& r) {
     s_.weight = static_cast<uint8_t>(std::max<int>(MinWeight(stage()), s_.weight - kBattleWeightLoss));
     if (Rand(100) < kInjuryPercent) {
         s_.sick = 1;
+        s_.injuries = Add(s_.injuries, 1, 255);  // PR #59: counts toward "return to egg"
         const bool run = s_.cup_active != 0 || s_.adv_area != 0;
         s_.cup_active = s_.cup_round = 0;
         s_.adv_area = s_.adv_wave = 0;

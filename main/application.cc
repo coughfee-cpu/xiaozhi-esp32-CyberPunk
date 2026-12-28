@@ -358,6 +358,11 @@ void Application::HandleNetworkDisconnectedEvent() {
         ESP_LOGI(TAG, "Closing audio channel due to network disconnection");
         protocol_->CloseAudioChannel();
     }
+    // PR #59: drop a client kept from before the outage (a Wi-Fi OFF looked
+    // like a live connection until its keepalive), so the reconnect is fresh.
+    if (protocol_ != nullptr) {
+        protocol_->OnNetworkDown();
+    }
 
     // Update the status bar immediately to show the network state
     auto display = Board::GetInstance().GetDisplay();

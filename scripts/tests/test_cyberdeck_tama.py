@@ -358,8 +358,17 @@ ENGINE_TEST = textwrap.dedent(
         assert(e.state().credits == cr + (kActiveSteps + 500) / kStepsPerCredit +
                                         std::min<uint32_t>(100, (kActiveSteps + 500) / 500 * 10));
         assert(e.met(kNpcSolarKitsune));
-        while (e.stage() != Stage::kAdult) e.TickMinute();
-        assert(e.state().total_cm > kGoodCareMaxCm && e.alert());
+        // PR #59: neglect until a "bad care" adult is certain, then care again
+        // (20 care mistakes now send the pet back to an egg).
+        while (e.stage() != Stage::kAdult) {
+            e.TickMinute();
+            if (e.state().total_cm > kGoodCareMaxCm + 1) {
+                if (e.state().hunger < 3) e.Feed(0);
+                if (e.state().happy < 3) e.Play();
+                if (e.state().poop) e.CleanPoop();
+            }
+        }
+        assert(e.state().total_cm > kGoodCareMaxCm && e.passed_cause() == life::Cause::kNone);
 
         // Explore until 5 hearts, then mate -> GEN 2 egg choice with an accent.
         int npc = -1;
@@ -456,7 +465,13 @@ ENGINE_TEST = textwrap.dedent(
             assert(owls == 3);
             Engine t = teen();
             t.SetLights(true);
-            while (t.state().stage_min + 1 < kTeenMinutes) t.TickMinute(mod(12, 0));
+            while (t.state().stage_min + 1 < kTeenMinutes) {
+            t.TickMinute(mod(12, 0));
+            // PR #59: a pet left alone for a whole stage now returns to an egg.
+            if (t.state().hunger < 3) t.Feed(0);
+            if (t.state().happy < 3) t.Play();
+            if (t.state().poop) t.CleanPoop();
+        }
             for (int m = mod(22, 0); m < 1440; m++) t.TickMinute(m);  // due at night
             assert(t.stage() == Stage::kTeen && t.asleep());
             for (int m = 0; m <= mod(7, 30); m++) t.TickMinute(m);
@@ -1071,11 +1086,11 @@ BATTLE_TEST = textwrap.dedent(
             injured += e.state().sick ? 1 : 0;
         }
         assert(injured > 110 && injured < 190);
-        // Injured pets can't battle until DEEP CLEAN.
+        // Injured pets can't battle until MEDICINE (PR #59, was DEEP CLEAN).
         Restore(e);
         PetState sk = e.state();
         sk.sick = 1;
-        assert(e.Load(&sk, sizeof(sk)) && !e.CanBattle(chk) && std::strstr(chk.msg, "DEEP CLEAN") != nullptr);
+        assert(e.Load(&sk, sizeof(sk)) && !e.CanBattle(chk) && std::strstr(chk.msg, "MEDICINE") != nullptr);
         assert(e.CleanRoom().ok && e.state().sick == 0 && e.CanBattle(chk));
 
         // Strength bonus gone at weight 99 / 0 hunger.
@@ -1938,7 +1953,7 @@ VS_FLOW_TEST = textwrap.dedent(
         m = vs::GateMessage(Entry::kAdventure, Stage::kBaby2, kMaxStat, false, 0);
         assert(m && std::strstr(m, "DP") && std::strstr(m, "rest"));
         assert(vs::GateMessage(Entry::kTrain, Stage::kBaby2, 0, false, 0) == nullptr);  // TRAIN: no DP, any hunger
-        assert(std::strstr(vs::GateMessage(Entry::kSpar, Stage::kAdult, kMaxStat, true, kMaxDp), "DEEP CLEAN"));
+        assert(std::strstr(vs::GateMessage(Entry::kSpar, Stage::kAdult, kMaxStat, true, kMaxDp), "MEDICINE"));
         assert(std::strstr(vs::GateMessage(Entry::kSpar, Stage::kAdult, 0, false, kMaxDp), "hungry"));
         // Area badges: Area 1 open, the rest locked until the one before is cleared.
         assert(vs::AreaBadgeOf(0, 1) == vs::AreaBadge::kOpen && vs::AreaBadgeOf(0, 2) == vs::AreaBadge::kLocked);
