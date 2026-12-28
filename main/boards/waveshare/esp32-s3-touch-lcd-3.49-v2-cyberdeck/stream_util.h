@@ -173,7 +173,49 @@ struct PcmShape {
     bool corrected = false;  // differs from what the decoder reported
 };
 // `samples` = int16 values the decoder wrote for this frame (all channels).
+// info_rate / info_channels 0 = the decoder reported nothing (PR #61: the
+// esp_aac_dec build on the board fills neither): the ADTS channel count is
+// tried first then, and only a rate of core or 2 x core (SBR) is accepted.
 PcmShape AacOutputShape(int info_rate, int info_channels, size_t samples, const AdtsHeader& h);
+
+// ---- AAC shape lock (PR #61) -------------------------------------------
+// One shape per stream. PR #60 re-derived it every frame from whatever the
+// decoder reported, so a decoder that fills its info on some frames and not
+// on others flipped the rate / channel count frame by frame (resampler
+// rebuilt, PCM read with the wrong interleave: the "ghastly" stutter).
+// - A consistent decoder report wins (and is kept for the frames it reports
+//   nothing on); else the frame timing (AacOutputShape).
+// - A stereo ADTS header with 2 x 1024 values per frame is stereo at the core
+//   rate (SBR not applied), never mono at 2 x core: decoders output the
+//   header's channel count. PR #60 read it as mono at 44.1 kHz.
+// - Locks after kLockFrames identical frames; a locked shape changes only after
+//   kChangeFrames identical different ones (a real mid-stream format change).
+class AacShapeLock {
+public:
+    static constexpr int kLockFrames = 8;
+    static constexpr int kChangeFrames = 24;
+
+    // samples = the frame's int16 values (all channels).
+    PcmShape Feed(int info_rate, int info_channels, size_t samples, const AdtsHeader& h);
+    void Reset() { *this = AacShapeLock(); }
+
+    bool locked() const { return locked_; }
+    int changes() const { return changes_; }      // locked shape replaced mid-stream
+    bool ambiguous() const { return ambiguous_; }  // stereo header, 2048 values, decoder silent
+
+private:
+    PcmShape Candidate(int info_rate, int info_channels, size_t samples, const AdtsHeader& h);
+
+    PcmShape current_;
+    PcmShape pending_;
+    PcmShape reported_;
+    bool have_reported_ = false;
+    int pending_count_ = 0;
+    bool have_ = false;
+    bool locked_ = false;
+    bool ambiguous_ = false;
+    int changes_ = 0;
+};
 
 }  // namespace stream_util
 

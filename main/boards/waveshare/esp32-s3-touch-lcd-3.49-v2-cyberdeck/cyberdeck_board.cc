@@ -1239,7 +1239,7 @@ private:
             "self.audio.play_radio",
             "Play live internet radio on the deck (MP3 tab). query: a station name (e.g. Darksynth "
             "Radio, KEXP, BFM, J-Pop Powerplay, Capital FM), a genre (synthwave, cyberpunk, jazz, "
-            "lofi, jpop, news...) or a country (Malaysia, Japan, China, Taiwan, UK, USA, or any "
+            "lofi, jpop, news...) or a country (Malaysia, Japan, Singapore, Taiwan, UK, USA, or any "
             "other: searched on Radio Browser). Or index: 1-based number of a built-in station "
             "(see the RADIO list). Needs Wi-Fi. Say one short sentence; the radio starts when you "
             "finish. NEXT / PREV then switch stations.",

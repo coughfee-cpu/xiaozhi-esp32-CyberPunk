@@ -15,6 +15,7 @@
 #include "id3_reader.h"
 #include "net_stream.h"
 #include "pcm_ring.h"
+#include "stream_util.h"
 
 class AudioCodec;
 
@@ -234,7 +235,9 @@ private:
     std::vector<int16_t> mono_;
     std::vector<int16_t> resampled_;
     uint32_t src_rate_ = 0;
-    bool aac_shape_logged_ = false;  // PR #60: one AAC shape-fix warning per track
+    bool aac_shape_logged_ = false;  // PR #61: one AAC shape line per stream, once locked
+    stream_util::AacShapeLock aac_shape_;  // PR #61: one PCM shape per stream
+    int stream_underruns_ = 0;             // PR #61: re-buffers since the stream opened
     uint32_t base_ms_ = 0;        // elapsed at the last seek
     uint64_t frames_played_ = 0;  // source frames since the last seek
     int decode_errors_ = 0;

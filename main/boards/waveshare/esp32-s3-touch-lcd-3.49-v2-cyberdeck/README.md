@@ -313,6 +313,11 @@ ES7210 reference channel. The Cyberdeck differences are:
   the MP3 tab is open now starts it as soon as Anya stops talking (no more `HOLD: VOICE`).
   AAC+ stations (988 FM, Hitz, Fly FM, ICRT) play at normal speed and pitch, and an HTTPS
   station that won't connect (Huaiji) retries once over HTTP.
+- **AAC+ radio, UFM (PR #61):** 988 FM, Hitz, Fly FM and ICRT decode as stereo at the AAC
+  core rate (PR #60 mistook it for mono at 44.1 kHz, which sounded ghastly), with one locked
+  shape per stream. The serial log prints one `AAC: PCM ...` line per station and an underrun
+  count on every `Stream buffered` line. Huaiji (never connected) is replaced by UFM 100.3, a
+  Singapore Chinese-pop station on plain MP3 96 kbit/s.
 
 ### Boot and voice sessions
 
@@ -870,7 +875,7 @@ are not supported. Wi-Fi must be on.
   stations, all at or below 128 kbit/s (Cyberpunk / synthwave: Darksynth Radio,
   SomaFM Vaporwaves, DEF CON Radio, Space Station Soma, Synphaera, Groove Salad;
   Malaysia: Hitz, 988 FM, Fly FM, BFM 89.9; Japan: J-Pop Powerplay, Shonan Beach
-  FM, Vocaloid Radio; China / Taiwan: Huaiji Music, ICRT; UK: Capital FM, Heart
+  FM, Vocaloid Radio; Singapore / Taiwan: UFM 100.3, ICRT; UK: Capital FM, Heart
   UK, Absolute; USA: KEXP, WNYC, Radio Paradise). Stations without a fixed URL,
   and anything else ("radio from Brazil", "jazz"), are looked up on the public
   [Radio Browser](https://www.radio-browser.info/) API by name, country or tag
