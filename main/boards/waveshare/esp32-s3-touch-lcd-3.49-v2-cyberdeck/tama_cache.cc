@@ -308,8 +308,8 @@ assets::LoadState TamaCache::background_state(int index) const {
 }
 
 assets::LoadState TamaCache::sprite_state(int slot, int species) const {
-    if (slot < 0 || slot >= kSpriteSlots || species < 0 || species >= kPets) {
-        return assets::LoadState::kMissing;
+    if (slot < 0 || slot >= kFrameSlots || species < 0 || species >= kPets) {
+        return assets::LoadState::kMissing;  // shot-only slots have no frames
     }
     if (indexed_.load(std::memory_order_acquire) && (!sd_ || !Present(set_dirs_, species))) {
         return assets::LoadState::kMissing;  // no folder for it: no reason to wait
@@ -538,7 +538,9 @@ bool TamaCache::LoadPack(int slot, const char* id, uint32_t& mask, bool& shot_ok
               (info.mask & 1u) != 0;  // idle_0 is required, like the loose files
     uint32_t got = 0;
     for (int fr = 0; ok && fr < kSpriteFrames; fr++) {
-        if ((info.mask >> fr) & 1u) {
+        if (((info.mask >> fr) & 1u) && sprites_[slot] == nullptr) {
+            ok = fseek(f, static_cast<long>(kSpr * 2), SEEK_CUR) == 0;  // shot-only slot (PR #60)
+        } else if ((info.mask >> fr) & 1u) {
             ok = fread(sprites_[slot] + kSpr * fr, 2, kSpr, f) == kSpr;
             got |= ok ? 1u << fr : 0u;
         }
@@ -575,13 +577,14 @@ void TamaCache::LoadSprites() {
             bool left = false;
             const bool on_card = want >= 0 && want < kPets &&
                                  (!indexed_.load(std::memory_order_acquire) || Present(set_dirs_, want));
+            const bool frames = slot < kFrameSlots;  // slots 2 / 3: shots only (PR #60)
             bool packed = false;
             if (on_card) {
-                if (sprites_[slot] == nullptr) {
+                if (frames && sprites_[slot] == nullptr) {
                     sprites_[slot] = Alloc(kSpr * kSpriteFrames);
                 }
                 SpeciesId(want, id, sizeof(id));
-                packed = sprites_[slot] != nullptr && LoadPack(slot, id, mask, shot_ok);
+                packed = (!frames || sprites_[slot] != nullptr) && LoadPack(slot, id, mask, shot_ok);
                 for (int f = 0; !packed && f < kSpriteFrames && sprites_[slot] != nullptr; f++) {
                     snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/%s.bin", id, SpriteFrameName(f));
                     if (LoadBin(path, sprites_[slot] + kSpr * f, nullptr, tama::art::kSprite, tama::art::kSprite)) {
@@ -594,10 +597,14 @@ void TamaCache::LoadSprites() {
                 if (sprite_shot_[slot] == nullptr) {
                     sprite_shot_[slot] = Alloc(static_cast<size_t>(tama::kShotSize) * tama::kShotSize);
                 }
-                if (!shot_ok) {  // not in pack.bin (or no pack): the loose shot.bin
-                    snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/shot.bin", id);
-                    shot_ok = sprite_shot_[slot] != nullptr &&
-                              LoadBin(path, sprite_shot_[slot], nullptr, tama::kShotSize, tama::kShotSize);
+                // Not in pack.bin (or no pack): the loose shot.bin, else shot1.bin
+                // (PR #60: the same shot A under the name that pairs with shot2.bin).
+                for (const char* name : {"shot.bin", "shot1.bin"}) {
+                    if (shot_ok || sprite_shot_[slot] == nullptr) {
+                        break;
+                    }
+                    snprintf(path, sizeof(path), TAMA_SPRITE_ROOT "/%s/%s", id, name);
+                    shot_ok = LoadBin(path, sprite_shot_[slot], nullptr, tama::kShotSize, tama::kShotSize);
                 }
                 // Optional second projectile (PR #52): a DOUBLE's 2nd shot. Loose
                 // file only (pack.bin / TPK1 unchanged); missing = shot A twice.

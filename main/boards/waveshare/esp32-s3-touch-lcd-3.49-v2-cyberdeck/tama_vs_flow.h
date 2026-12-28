@@ -83,6 +83,12 @@ constexpr bool UsesShotB(const PlayVolley& v, int k, bool have_b) {
     return have_b && k == 1 && v.zone == battle::Zone::kDouble;
 }
 
+// Which TamaCache sprite slot holds an attacker's shots (PR #60): the pet 0,
+// foe 1 1 (frame sets + shots), the 2v2 ally 2 and foe 2 3 (shots only).
+constexpr int ShotSlotOf(int from) {
+    return from == kPet ? 0 : from == kFoe1 ? 1 : from == kAlly ? 2 : 3;
+}
+
 constexpr int kMaxVolleys = 4;
 constexpr int kStaggerTicks = 5;  // DOUBLE: the second shot leaves this much later
 

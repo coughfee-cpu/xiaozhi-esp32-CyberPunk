@@ -1631,6 +1631,41 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       a pre-PR #59 pet, `cm_base` = its current `total_cm` (an update never kills a pet); a
       `passed` without `choosing_egg` is cleared.
 
+48. **TAMA shots for every attacker, online music routing, SD music hold, HE-AAC radio, Huaiji
+    (PR #60)**, from the PR #59 board use. Saves unchanged (tama.sav v8, rpg.sav v2, NVS keys
+    untouched, no SD files added). Host-tested by `test_cyberdeck_pr60.py`.
+    - **Shots:** `TamaCache` has 4 sprite slots: 0 pet / 1 foe 1 (frame sets + shots, as before)
+      and the shot-only `kSlotAlly` 2 / `kSlotFoe2` 3 (no frame buffer, `pack.bin` frames
+      skipped with `fseek`, `sprite_state` = missing). Shot A = the pack shot, else loose
+      `shot.bin`, else **`shot1.bin`** (same art, the name that pairs with `shot2.bin`); B =
+      `shot2.bin`. `RenderBattle` takes `vs::ShotSlotOf(v.from)` for every volley (SPAR / wild,
+      ADVENTURE, COLOSSEUM 1v1 / 2v2); `WarmTagShots()` requests slots 2 / 3 with the 2v2
+      line-up. Fallback unchanged: fx/shot_<ShotFor>, then the procedural orb. Facing
+      (`ProjectileFlip`), tint, timing and `UsesShotB` unchanged.
+    - **Online music:** there was never an on-device online library: before PR #24 "play online
+      music" reached the voice server's own music service. `self.audio.play_music` is now
+      registered **only when a Music API is configured at boot** (`play_music_registered_`;
+      `set_music_api` says it takes effect after a restart; a new `/sdcard/music_api.txt` too).
+      PR #58's blanket microSD fallback is gone. `self.music.play` = the microSD `/music/`
+      library, its description excludes ONLINE requests. DJ mode stays removed.
+    - **HOLD: VOICE:** on "tts stop" the app goes idle while the reply's last audio still drains
+      (`IsPlaybackIdle()`); the restored MultiNet + the MP3 tab's 15 fps visualizer redraws
+      saturated core 0, the p4 opus / audio_output tasks never drained, and the player held until
+      the static ANYA tab freed the CPU. Now the writer's `SuppressWakeWord` also covers
+      "held while idle", the idle visualizer steps once a second (`Mp3Page::kIdleVizMs`), and an
+      idle drain hold is capped at `kDrainHoldCapUs` 6 s (one warning). Voice sessions still hold
+      uncapped; the writer's wait contract (rule 10 / PR #51) is unchanged.
+    - **HE-AAC radio** (988 FM, Hitz, Fly FM, ICRT are AAC+ on Radio Browser): the decoder's
+      reported rate / channels could be the ADTS core rate / mono while it wrote SBR / PS PCM, so
+      streams played at half speed an octave low and the slow drain stuttered.
+      `stream_util::FindAdts` + `AacOutputShape` (pure) derive the real shape from the frame
+      timing (1024 x blocks samples per channel per core-rate frame); a correction is logged
+      once per stream (`AAC: decoder reports ... frame timing says ...`). Codec stays 24 kHz mono.
+    - **Huaiji FM:** its URL (`lhttp.qingting.fm`, Radio Browser check OK) is kept; a live
+      stream whose HTTPS connect fails retries once over plain HTTP
+      (`stream_util::PlainHttpFallback`), and the audio connect timeout is 10 s
+      (`kAudioOpenTimeoutMs`, was 6 s). No new stations, list size unchanged (21).
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1884,6 +1919,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   and a neglected / long-sick pet returns to an egg after a farewell (§0.2 rule 47). On-device
   check pending.
 
+- **Shots, music routing, hold, radio (PR #60):** 2v2 allies / second foes fire their own
+  shot1 / shot2 art too and `shot1.bin` counts as shot A, online song requests go back to the voice
+  server when no Music API is set, SD music starts after Anya's reply on the MP3 tab, HE-AAC radio
+  plays at normal speed, and HTTPS radio retries once over HTTP (§0.2 rule 48). On-device check
+  pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -1902,6 +1943,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - Wi-Fi stays at full power while a stream plays (battery cost; it drops back on pause / stop)
   - SD CARD leaves the SD playlist stopped: tap PLAY to start a song
   - no DJ mode since PR #58 (delete the old `[DJ_*]` line from the xiaozhi.me role prompt)
+  - without a Music API, online song requests depend on the voice server's own music service
+    (PR #60); a Music API set by voice or `/sdcard/music_api.txt` shows `self.audio.play_music`
+    only after the next restart
+  - the HE-AAC rate fix and the Huaiji HTTP retry are host-tested only (PR #60)
 - **Voice barge-in:** half-duplex muting means you can't interrupt Anya by talking over her.
   Use TALK, or wait for the 350 ms after she stops.
 - **TAMA:**

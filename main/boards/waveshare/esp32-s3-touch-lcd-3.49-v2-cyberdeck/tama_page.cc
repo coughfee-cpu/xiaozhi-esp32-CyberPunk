@@ -2763,6 +2763,14 @@ void TamaPage::WarmFoe() {
     }
 }
 
+// PR #60: the 2v2 ally / foe 2 fire their own shot / shot1 / shot2.bin too
+// (TamaCache shot-only slots 2 / 3; no-op while the slot already has it).
+void TamaPage::WarmTagShots() {
+    auto& cache = TamaCache::GetInstance();
+    cache.RequestSprites(TamaCache::kSlotAlly, bally_);
+    cache.RequestSprites(TamaCache::kSlotFoe2, bfoe2_);
+}
+
 void TamaPage::LoadFoe(int foe, uint16_t* const dst[2], int& loaded) {
     if (foe < 0 || foe == loaded || dst[0] == nullptr) {
         return;
@@ -2847,6 +2855,7 @@ void TamaPage::PreparePrompt() {
     TamaCache::GetInstance().RequestSprites(1, bfoe_);
     LoadFoe(bfoe2_, foe2_, bfoe2_loaded_);
     LoadFoe(bally_, ally_, bally_loaded_);
+    WarmTagShots();
     ShowLog(buf, true);
     panel_dirty_ = true;
 }
@@ -2882,6 +2891,7 @@ void TamaPage::SetupFight() {
         bally_ = probe.tag_ally();
         LoadFoe(bfoe2_, foe2_, bfoe2_loaded_);
         LoadFoe(bally_, ally_, bally_loaded_);
+        WarmTagShots();
         tag_.Start(probe.PetFighter(), probe.FoeFighter(bally_), probe.FoeFighter(bfoe_), probe.FoeFighter(bfoe2_),
                    seed, probe.cup_meter(1), probe.cup_meter(2));
         my_hp_view_ = tag_.team_hp;
@@ -3280,6 +3290,7 @@ void TamaPage::RenderBattle() {
     LoadFoe(bfoe_, foe_, bfoe_loaded_);
     LoadFoe(bfoe2_, foe2_, bfoe2_loaded_);
     LoadFoe(bally_, ally_, bally_loaded_);
+    WarmTagShots();
     memcpy(frame_, room_, static_cast<size_t>(kHabW) * kHabH * 2);
     if (flow_.phase == vs::Phase::kBanner) {
         RenderBanner();
@@ -3371,17 +3382,15 @@ void TamaPage::RenderBattle() {
                         : v.from == vs::kAlly ? bally_
                                               : bfoe2_;
         const SpeciesInfo& sp = kSpecies[std::clamp(who, 0, kSpeciesTotal - 1)];
-        // SD shots exist for the pet (slot 0) and foe 1 (slot 1); the 2v2
-        // extras use the procedural orb in their accent.
-        const uint16_t* shot = v.from == vs::kPet    ? TamaCache::GetInstance().shot(0, who)
-                               : v.from == vs::kFoe1 ? TamaCache::GetInstance().shot(1, who)
-                                                     : nullptr;
-        // A DOUBLE's 2nd projectile uses the folder's shot2.bin (B) when there is
-        // one (PR #52); SINGLE / CRITICAL and a missing B keep shot A.
-        const uint16_t* shot_b = shot == nullptr          ? nullptr
-                                 : v.from == vs::kPet    ? TamaCache::GetInstance().shot2(0, who)
-                                 : v.from == vs::kFoe1   ? TamaCache::GetInstance().shot2(1, who)
-                                                         : nullptr;
+        // Every attacker uses its folder's shot A (shot.bin / shot1.bin / the
+        // pack shot) and B (shot2.bin) from its own cache slot (PR #60: the 2v2
+        // ally and foe 2 too, slots 2 / 3), else the fx/shot_<ShotFor> icon,
+        // else the procedural orb. SPAR / wild, ADVENTURE and COLOSSEUM alike.
+        const int slot = vs::ShotSlotOf(v.from);
+        const uint16_t* shot = TamaCache::GetInstance().shot(slot, who);
+        // A DOUBLE's 2nd projectile uses shot2.bin (B) when there is one
+        // (PR #52); SINGLE / CRITICAL and a missing B keep shot A.
+        const uint16_t* shot_b = shot == nullptr ? nullptr : TamaCache::GetInstance().shot2(slot, who);
         for (int k = 0; k < v.shots; k++) {
             const int t = vt_ - k * vs::kStaggerTicks;
             if (t < 0 || t >= kShotTicks) {

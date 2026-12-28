@@ -818,4 +818,90 @@ std::string MusicSongUrl(const std::string& base, MusicApi type, const std::stri
     }
 }
 
+std::string PlainHttpFallback(const std::string& url) {
+    if (url.size() <= 8 || Lower(url.substr(0, 8)) != "https://") {
+        return "";
+    }
+    return "http://" + url.substr(8);
+}
+
+// ============================================================== AAC shape
+
+bool ParseAdts(const uint8_t* p, size_t n, AdtsHeader& out) {
+    static const int kRates[13] = {96000, 88200, 64000, 48000, 44100, 32000, 24000,
+                                   22050, 16000, 12000, 11025, 8000,  7350};
+    if (p == nullptr || n < 7 || p[0] != 0xFF || (p[1] & 0xF6) != 0xF0) {
+        return false;  // sync 0xFFF, layer 00
+    }
+    const int sf = (p[2] >> 2) & 0x0F;
+    if (sf >= 13) {
+        return false;
+    }
+    const int len = ((p[3] & 0x03) << 11) | (p[4] << 3) | (p[5] >> 5);
+    const int header = (p[1] & 0x01) ? 7 : 9;  // protection_absent ? 7 : 9 (CRC)
+    if (len < header) {
+        return false;
+    }
+    out.core_rate = kRates[sf];
+    out.channels = ((p[2] & 0x01) << 2) | (p[3] >> 6);
+    out.frame_len = len;
+    out.blocks = (p[6] & 0x03) + 1;
+    return true;
+}
+
+bool FindAdts(const uint8_t* p, size_t consumed, AdtsHeader& out) {
+    for (size_t i = 0; p != nullptr && i + 7 <= consumed; i++) {
+        AdtsHeader h;
+        if (ParseAdts(p + i, consumed - i, h) && static_cast<size_t>(h.frame_len) <= consumed - i) {
+            out = h;
+            return true;
+        }
+    }
+    return false;
+}
+
+namespace {
+bool StandardRate(int r) {
+    for (int s : {8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000}) {
+        if (r == s) return true;
+    }
+    return false;
+}
+}  // namespace
+
+PcmShape AacOutputShape(int info_rate, int info_channels, size_t samples, const AdtsHeader& h) {
+    PcmShape keep;
+    keep.rate = info_rate;
+    keep.channels = info_channels < 1 ? 1 : info_channels;
+    const long per_frame = 1024L * (h.blocks < 1 ? 1 : h.blocks);
+    if (h.core_rate <= 0 || samples == 0 || samples % keep.channels != 0) {
+        return keep;
+    }
+    // The rate this PCM plays at in real time with `ch` channels.
+    auto rate_for = [&](int ch) -> long {
+        return static_cast<long>(samples / ch) * h.core_rate / per_frame;
+    };
+    if (rate_for(keep.channels) == info_rate) {
+        return keep;  // consistent: the usual case
+    }
+    // Prefer the reported channel count at a standard rate (the SBR rate fix),
+    // then the other count (PS stereo reported as mono, or the reverse).
+    const int other = keep.channels == 1 ? 2 : 1;
+    for (int ch : {keep.channels, other}) {
+        if (samples % ch == 0 && StandardRate(static_cast<int>(rate_for(ch)))) {
+            PcmShape s;
+            s.rate = static_cast<int>(rate_for(ch));
+            s.channels = ch;
+            s.corrected = true;
+            return s;
+        }
+    }
+    // Nothing standard: still keep the speed right with the reported channels.
+    PcmShape s;
+    s.rate = static_cast<int>(rate_for(keep.channels));
+    s.channels = keep.channels;
+    s.corrected = s.rate > 0;
+    return s.rate > 0 ? s : keep;
+}
+
 }  // namespace stream_util

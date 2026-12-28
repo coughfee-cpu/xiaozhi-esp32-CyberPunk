@@ -266,8 +266,8 @@ class Shot2Test(unittest.TestCase):
         # pack.bin (TPK1) is unchanged: shot2 is a loose file only.
         self.assertNotIn("shot2", cache[cache.index("bool TamaCache::LoadPack"):cache.index("void TamaCache::LoadSprites")])
         self.assertNotIn("shot2", read("asset_state.h"))
-        # The per-slot shot.bin override is still loaded.
-        self.assertIn('"/%s/shot.bin"', cache)
+        # The per-slot shot.bin override is still loaded (PR #60: shot1.bin too).
+        self.assertIn('{"shot.bin", "shot1.bin"}', cache)
         page = read("tama_page.cc")
         self.assertIn("vs::UsesShotB(v, k, shot_b != nullptr) ? shot_b : shot;", page)
         self.assertIn("TintShot(shot_buf_, shot_art, ink", page)

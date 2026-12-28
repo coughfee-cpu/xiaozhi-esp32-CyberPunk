@@ -24,6 +24,7 @@
 #include "cyberdeck_power.h"
 #include "cyberdeck_settings.h"
 #include "sd_voice.h"
+#include "stream_util.h"
 
 #define TAG "MusicPlayer"
 
@@ -469,7 +470,11 @@ void MusicPlayer::WriterTask() {
     while (true) {
         const bool playing = state_ == State::kPlaying;
         const bool hold = playing && ShouldHold();
-        SuppressWakeWord(playing && !hold);
+        // PR #60: also while held in idle (a reply's last audio still draining
+        // before the music starts). With MultiNet running, core 0 starved the
+        // p4 opus / audio_output tasks on the MP3 tab, the drain never ended and
+        // the player sat on HOLD: VOICE until a static tab freed the CPU.
+        SuppressWakeWord(playing && (!hold || Application::GetInstance().GetDeviceState() == kDeviceStateIdle));
         if ((playing && !hold) != was_audible) {
             // Take / drop the full-clock, no-light-sleep audio lock right away
             // (the screen-lock policy would otherwise notice within 500 ms).
@@ -618,11 +623,33 @@ bool MusicPlayer::ShouldHold() {
         case kDeviceStateUpgrading:
         case kDeviceStateActivating:
         case kDeviceStateAudioTesting:
+            drain_since_us_ = 0;
             return true;
         default:
             break;
     }
-    return SdVoice::GetInstance().IsPlaying() || !app.GetAudioService().IsPlaybackIdle();
+    if (SdVoice::GetInstance().IsPlaying()) {
+        return true;
+    }
+    if (app.GetAudioService().IsPlaybackIdle()) {
+        drain_since_us_ = 0;
+        return false;
+    }
+    // Idle, a reply's audio still playing out. PR #60 safety net: never sit on
+    // HOLD: VOICE for more than kDrainHoldCapUs once the session is over.
+    const int64_t now = esp_timer_get_time();
+    if (drain_since_us_ == 0) {
+        drain_since_us_ = now;
+    }
+    if (now - drain_since_us_ > kDrainHoldCapUs) {
+        if (drain_since_us_ > 0) {
+            ESP_LOGW(TAG, "Voice playback still draining after %d ms: starting the music",
+                     static_cast<int>(kDrainHoldCapUs / 1000));
+            drain_since_us_ = -1;  // logged; cleared when playback is idle
+        }
+        return false;
+    }
+    return true;
 }
 
 void MusicPlayer::Handle(const Command& c) {
@@ -833,6 +860,7 @@ void MusicPlayer::OpenStream() {
     }
     meta_ = TrackMeta();
     src_rate_ = 0;
+    aac_shape_logged_ = false;
     base_ms_ = 0;
     frames_played_ = 0;
     decode_errors_ = 0;
@@ -1072,6 +1100,7 @@ bool MusicPlayer::PumpAudio(AudioCodec* codec) {
         return false;
     }
 
+    const uint8_t* frame_start = in_buf_ + in_pos_;  // valid until the next refill
     esp_audio_dec_in_raw_t raw = {};
     raw.buffer = in_buf_ + in_pos_;
     raw.len = in_len_ - in_pos_;
@@ -1104,14 +1133,31 @@ bool MusicPlayer::PumpAudio(AudioCodec* codec) {
                 duration_ms_ = static_cast<uint32_t>(len * 8000 / info.bitrate);
             }
         }
-        const int ch = std::max<int>(info.channel, 1);
-        if (info.sample_rate > 0 && info.sample_rate != src_rate_) {
+        int ch = std::max<int>(info.channel, 1);
+        int rate = static_cast<int>(info.sample_rate);
+        if (use_aac_) {
+            // PR #60: HE-AAC radio (988 FM, Hitz, Fly FM, ICRT) - take the PCM's
+            // real rate / channels from the ADTS frame timing (stream_util.h).
+            stream_util::AdtsHeader adts;
+            if (stream_util::FindAdts(frame_start, raw.consumed, adts)) {
+                const auto shape =
+                    stream_util::AacOutputShape(rate, ch, frame.decoded_size / sizeof(int16_t), adts);
+                if (shape.corrected && !aac_shape_logged_) {
+                    aac_shape_logged_ = true;
+                    ESP_LOGW(TAG, "AAC: decoder reports %d Hz x%d, frame timing says %d Hz x%d (core %d Hz)", rate,
+                             ch, shape.rate, shape.channels, adts.core_rate);
+                }
+                rate = shape.rate;
+                ch = shape.channels;
+            }
+        }
+        if (rate > 0 && static_cast<uint32_t>(rate) != src_rate_) {
             // Rate changed mid-stream (or the probe was off): keep the clock right.
             if (src_rate_ > 0) {
                 base_ms_ += static_cast<uint32_t>(frames_played_ * 1000 / src_rate_);
             }
             frames_played_ = 0;
-            src_rate_ = info.sample_rate;
+            src_rate_ = static_cast<uint32_t>(rate);
         }
         const size_t frames = frame.decoded_size / (sizeof(int16_t) * ch);
         mono_.resize(frames);
