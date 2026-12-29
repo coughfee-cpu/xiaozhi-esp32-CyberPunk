@@ -591,8 +591,8 @@ const Station kStations[] = {
     {"J-Pop Powerplay", "Japan", "jpop anime", "", "J-Pop Powerplay", ""},
     {"Shonan Beach FM", "Japan", "jazz chill", "", "Shonan Beach", "JP"},
     {"Vocaloid Radio", "Japan", "vocaloid anime jpop", "", "Vocaloid Radio", ""},
-    // China / Taiwan
-    {"Huaiji Music", "China", "music mandarin cpop chinese", "https://lhttp.qingting.fm/live/4804/64k.mp3", "怀集音乐之声", "CN"},
+    // Singapore / Taiwan (PR #61: Huaiji never connected; UFM is Chinese pop over plain MP3 96 kbit/s)
+    {"UFM 100.3", "Singapore", "music mandarin cpop chinese", "https://playerservices.streamtheworld.com/api/livestream-redirect/UFM_1003_SC", "UFM 1003", "SG"},
     {"ICRT", "Taiwan", "pop english news", "", "ICRT", "TW"},
     // UK
     {"Capital FM", "UK", "pop hits", "http://media-ice.musicradio.com/CapitalMP3", "Capital", "GB"},
@@ -860,48 +860,111 @@ bool FindAdts(const uint8_t* p, size_t consumed, AdtsHeader& out) {
     return false;
 }
 
-namespace {
-bool StandardRate(int r) {
-    for (int s : {8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000}) {
-        if (r == s) return true;
-    }
-    return false;
-}
-}  // namespace
-
 PcmShape AacOutputShape(int info_rate, int info_channels, size_t samples, const AdtsHeader& h) {
+    const bool reported = info_rate > 0 && info_channels > 0;
     PcmShape keep;
     keep.rate = info_rate;
-    keep.channels = info_channels < 1 ? 1 : info_channels;
+    keep.channels = info_channels > 0 ? info_channels : (h.channels == 2 ? 2 : 1);
     const long per_frame = 1024L * (h.blocks < 1 ? 1 : h.blocks);
-    if (h.core_rate <= 0 || samples == 0 || samples % keep.channels != 0) {
+    if (h.core_rate <= 0 || samples == 0) {
         return keep;
     }
     // The rate this PCM plays at in real time with `ch` channels.
     auto rate_for = [&](int ch) -> long {
         return static_cast<long>(samples / ch) * h.core_rate / per_frame;
     };
-    if (rate_for(keep.channels) == info_rate) {
+    if (reported && samples % keep.channels == 0 && rate_for(keep.channels) == info_rate) {
         return keep;  // consistent: the usual case
     }
-    // Prefer the reported channel count at a standard rate (the SBR rate fix),
-    // then the other count (PS stereo reported as mono, or the reverse).
+    // Plain AAC plays at the core rate, SBR at twice it; nothing else is real.
+    auto plausible = [&](int ch) {
+        const long r = rate_for(ch);
+        return samples % ch == 0 && (r == h.core_rate || r == 2L * h.core_rate);
+    };
+    // The reported channel count first (the SBR rate fix), else the ADTS one;
+    // then the other count (PS stereo from a mono header, or the reverse).
     const int other = keep.channels == 1 ? 2 : 1;
     for (int ch : {keep.channels, other}) {
-        if (samples % ch == 0 && StandardRate(static_cast<int>(rate_for(ch)))) {
+        if (plausible(ch)) {
             PcmShape s;
             s.rate = static_cast<int>(rate_for(ch));
             s.channels = ch;
-            s.corrected = true;
+            s.corrected = !reported || s.rate != info_rate || ch != info_channels;
             return s;
         }
     }
-    // Nothing standard: still keep the speed right with the reported channels.
+    // Nothing plausible: still keep the speed right with the first count.
+    if (samples % keep.channels != 0) {
+        return keep;
+    }
     PcmShape s;
     s.rate = static_cast<int>(rate_for(keep.channels));
     s.channels = keep.channels;
     s.corrected = s.rate > 0;
     return s.rate > 0 ? s : keep;
+}
+
+PcmShape AacShapeLock::Candidate(int info_rate, int info_channels, size_t samples, const AdtsHeader& h) {
+    PcmShape s = AacOutputShape(info_rate, info_channels, samples, h);
+    const bool reported_ok = info_rate > 0 && info_channels > 0 && !s.corrected;
+    if (reported_ok) {
+        reported_ = s;  // the decoder's own word, remembered for the frames it stays silent on
+        have_reported_ = true;
+        return s;
+    }
+    if (have_reported_ && (info_rate <= 0 || info_channels <= 0) &&
+        !AacOutputShape(reported_.rate, reported_.channels, samples, h).corrected) {
+        return reported_;  // silent frame of the same size: keep the decoder's shape
+    }
+    // Stereo header, 2 values per core sample, decoder silent: stereo at the core
+    // rate (SBR not applied) or SBR mono at twice it. AAC decoders output the
+    // header's channel count (they never downmix on their own), so stereo:
+    // AacOutputShape already tried the header's count first.
+    if (h.channels == 2 && h.core_rate > 0 && samples == static_cast<size_t>(2 * 1024L * (h.blocks < 1 ? 1 : h.blocks))) {
+        ambiguous_ = true;
+    }
+    return s;
+}
+
+PcmShape AacShapeLock::Feed(int info_rate, int info_channels, size_t samples, const AdtsHeader& h) {
+    const PcmShape c = Candidate(info_rate, info_channels, samples, h);
+    if (c.rate <= 0) {
+        return have_ ? current_ : c;
+    }
+    const bool same_as_current = have_ && c.rate == current_.rate && c.channels == current_.channels;
+    if (!have_) {
+        current_ = c;
+        have_ = true;
+        pending_count_ = 1;
+        pending_ = c;
+        return current_;
+    }
+    if (same_as_current) {
+        if (!locked_ && ++pending_count_ >= kLockFrames) {
+            locked_ = true;
+        }
+        pending_ = current_;
+        current_.corrected = c.corrected;
+        return current_;
+    }
+    // A different shape: before the lock follow it, after the lock only once it
+    // has held for kChangeFrames frames in a row.
+    if (c.rate == pending_.rate && c.channels == pending_.channels) {
+        pending_count_++;
+    } else {
+        pending_ = c;
+        pending_count_ = 1;
+    }
+    if (!locked_) {
+        current_ = c;
+        return current_;
+    }
+    if (pending_count_ >= kChangeFrames) {
+        current_ = c;
+        changes_++;
+        pending_count_ = kLockFrames;  // stays locked on the new shape
+    }
+    return current_;
 }
 
 }  // namespace stream_util

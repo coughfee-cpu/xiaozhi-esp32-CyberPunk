@@ -380,8 +380,8 @@ bool MusicPlayer::StreamGate() {
             return false;
         }
         if (buffering_) {
-            ESP_LOGI(TAG, "Stream buffered (%u bytes, %s)", static_cast<unsigned>(stream_.available()),
-                     stream_util::FormatName(stream_.format()));
+            ESP_LOGI(TAG, "Stream buffered (%u bytes, %s, underruns %d)", static_cast<unsigned>(stream_.available()),
+                     stream_util::FormatName(stream_.format()), stream_underruns_);
         }
         buffering_ = false;
         const bool aac = stream_.format() == stream_util::Format::kAac;
@@ -861,6 +861,8 @@ void MusicPlayer::OpenStream() {
     meta_ = TrackMeta();
     src_rate_ = 0;
     aac_shape_logged_ = false;
+    aac_shape_.Reset();
+    stream_underruns_ = 0;
     base_ms_ = 0;
     frames_played_ = 0;
     decode_errors_ = 0;
@@ -1092,6 +1094,9 @@ bool MusicPlayer::PumpAudio(AudioCodec* codec) {
     if (in_pos_ >= in_len_) {
         if (starving) {
             buffering_ = true;  // underrun: re-buffer before decoding again
+            if (streaming_) {
+                stream_underruns_++;  // PR #61: shown on the next "Stream buffered" line
+            }
         }
         return !eof_;
     }
@@ -1136,16 +1141,24 @@ bool MusicPlayer::PumpAudio(AudioCodec* codec) {
         int ch = std::max<int>(info.channel, 1);
         int rate = static_cast<int>(info.sample_rate);
         if (use_aac_) {
-            // PR #60: HE-AAC radio (988 FM, Hitz, Fly FM, ICRT) - take the PCM's
-            // real rate / channels from the ADTS frame timing (stream_util.h).
+            // PR #60 / #61: HE-AAC radio (988 FM, Hitz, Fly FM, ICRT). The decoder
+            // reports 0 Hz / 0 channels here, so the PCM's shape comes from the
+            // ADTS frame timing, locked once per stream (stream_util.h).
             stream_util::AdtsHeader adts;
             if (stream_util::FindAdts(frame_start, raw.consumed, adts)) {
-                const auto shape =
-                    stream_util::AacOutputShape(rate, ch, frame.decoded_size / sizeof(int16_t), adts);
-                if (shape.corrected && !aac_shape_logged_) {
+                const size_t values = frame.decoded_size / sizeof(int16_t);
+                const auto shape = aac_shape_.Feed(static_cast<int>(info.sample_rate), info.channel, values, adts);
+                if (aac_shape_.locked() && !aac_shape_logged_) {
                     aac_shape_logged_ = true;
-                    ESP_LOGW(TAG, "AAC: decoder reports %d Hz x%d, frame timing says %d Hz x%d (core %d Hz)", rate,
-                             ch, shape.rate, shape.channels, adts.core_rate);
+                    ESP_LOGI(TAG,
+                             "AAC: PCM %d Hz x%d, %u values (%u bytes) per frame; ADTS core %d Hz x%d, %d block(s); "
+                             "decoder reports %d Hz x%d; SBR %s, PS %s%s",
+                             shape.rate, shape.channels, static_cast<unsigned>(values),
+                             static_cast<unsigned>(frame.decoded_size), adts.core_rate, adts.channels, adts.blocks,
+                             static_cast<int>(info.sample_rate), info.channel,
+                             shape.rate > adts.core_rate ? "yes" : "no",
+                             (adts.channels == 1 && shape.channels == 2) ? "yes" : "no",
+                             aac_shape_.ambiguous() ? " (stereo header: stereo at the core rate)" : "");
                 }
                 rate = shape.rate;
                 ch = shape.channels;

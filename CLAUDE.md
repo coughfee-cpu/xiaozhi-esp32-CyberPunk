@@ -1661,10 +1661,39 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `stream_util::FindAdts` + `AacOutputShape` (pure) derive the real shape from the frame
       timing (1024 x blocks samples per channel per core-rate frame); a correction is logged
       once per stream (`AAC: decoder reports ... frame timing says ...`). Codec stays 24 kHz mono.
-    - **Huaiji FM:** its URL (`lhttp.qingting.fm`, Radio Browser check OK) is kept; a live
+      **Superseded by the PR #61 shape lock (rule 49):** that guess read stereo as mono.
+    - **Huaiji FM** (replaced by UFM 100.3 in PR #61): its URL (`lhttp.qingting.fm`) was kept; a live
       stream whose HTTPS connect fails retries once over plain HTTP
       (`stream_util::PlainHttpFallback`), and the audio connect timeout is 10 s
       (`kAudioOpenTimeoutMs`, was 6 s). No new stations, list size unchanged (21).
+
+49. **HE-AAC radio shape lock, Huaiji replaced (PR #61)**, from the PR #60 COM3 log on 988 FM /
+    Hitz (`AAC: decoder reports 0 Hz x1, frame timing says 44100 Hz x1 (core 22050 Hz)`, scary /
+    ghastly sound + stutter while cpu0 sat at ~20 % and Wi-Fi was PS_NONE). Saves unchanged
+    (tama.sav v8, rpg.sav v2, NVS untouched). Host-tested by `test_cyberdeck_pr61.py`.
+    - **Root cause:** the board's `esp_aac_dec` fills neither `sample_rate` nor `channel` in
+      `esp_audio_dec_info_t` (0 / 0; the "x1" was `max(ch, 1)`). 988 FM (checked live: HE-AAC v1,
+      ADTS core 22050 Hz, **stereo** header, ffmpeg: 44.1 kHz stereo) decodes on the board to 2048
+      values per frame = stereo at 22.05 kHz with SBR not applied. PR #60 tried the "reported"
+      channel count (the fake 1) first and played interleaved L / R as mono at 44.1 kHz.
+    - **`AacOutputShape`:** 0 = not reported (then the ADTS channel count first), and only a rate
+      of core or 2 x core (SBR) is accepted. A stereo header + 2048 values = stereo at the core
+      rate: decoders output the header's channel count, never a downmix.
+    - **`AacShapeLock`** (`stream_util.h`, pure, one per stream in `MusicPlayer::aac_shape_`,
+      reset in `OpenStream`): a consistent decoder report wins and is kept for the frames it
+      reports nothing on; else the frame timing. Locks after `kLockFrames` 8 identical frames; a
+      locked shape changes only after `kChangeFrames` 24 identical different ones (short / core-only
+      frames never flip the rate or rebuild the resampler).
+    - **Log:** once per stream after the lock: `AAC: PCM <rate> Hz x<ch>, <n> values (<bytes>
+      bytes) per frame; ADTS core <rate> Hz x<ch>, <b> block(s); decoder reports <r> Hz x<c>; SBR
+      yes/no, PS yes/no`; `Stream buffered (..., underruns N)` counts re-buffers since the stream
+      opened. Codec stays 24 kHz mono; the resampler and the `music_out` wait contract (rule 10 /
+      PR #51) are unchanged. No HE-AAC station has a plain MP3 / AAC-LC URL on Radio Browser, so
+      988 FM / Hitz / Fly FM / ICRT keep their lookups (they play the AAC core, so no SBR highs).
+    - **Huaiji -> UFM 100.3:** `https://playerservices.streamtheworld.com/api/livestream-redirect/
+      UFM_1003_SC` (Singapore, Chinese pop). Checked: 302 to a `*.live.streamtheworld.com` edge,
+      HTTP 200 `audio/mpeg`, MP3 96 kbit/s 44.1 kHz stereo, decodes cleanly; Radio Browser checks
+      OK. Same 21-station list, region Singapore. The PR #60 plain-HTTP retry stays (generic).
 
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
@@ -1925,6 +1954,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   plays at normal speed, and HTTPS radio retries once over HTTP (§0.2 rule 48). On-device check
   pending.
 
+- **HE-AAC shape lock + UFM (PR #61), from the PR #60 COM3 log:** AAC+ radio decodes as the
+  ADTS header's stereo at the core rate (PR #60 read it as mono at 44.1 kHz: the ghastly sound),
+  one locked shape per stream with a once-per-stream shape line and an underrun count, and
+  Huaiji is replaced by UFM 100.3 (plain MP3 96 kbit/s, verified) (§0.2 rule 49). On-device
+  check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -1946,7 +1981,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - without a Music API, online song requests depend on the voice server's own music service
     (PR #60); a Music API set by voice or `/sdcard/music_api.txt` shows `self.audio.play_music`
     only after the next restart
-  - the HE-AAC rate fix and the Huaiji HTTP retry are host-tested only (PR #60)
+  - the PR #61 AAC shape lock is host-tested and checked against a live 988 FM capture only;
+    the board's decoder doesn't apply SBR, so AAC+ stations play their 22 kHz core (no highs
+    above ~11 kHz); Hitz / Fly FM / ICRT headers weren't captured (rotating CDN hosts)
 - **Voice barge-in:** half-duplex muting means you can't interrupt Anya by talking over her.
   Use TALK, or wait for the 350 ms after she stops.
 - **TAMA:**

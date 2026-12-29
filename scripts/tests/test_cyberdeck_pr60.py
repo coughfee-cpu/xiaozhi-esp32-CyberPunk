@@ -172,10 +172,10 @@ class AacShapeTest(unittest.TestCase):
     def test_decoder_uses_shape(self):
         src = board("music_player.cc")
         self.assertIn("stream_util::FindAdts(frame_start, raw.consumed, adts)", src)
-        self.assertIn("stream_util::AacOutputShape(", src)
+        self.assertIn("aac_shape_.Feed(", src)  # PR #61: AacOutputShape behind the shape lock
         self.assertIn("src_rate_ = static_cast<uint32_t>(rate);", src)
         # The downmix uses the corrected channel count.
-        dec = src[src.index("stream_util::AacOutputShape("):]
+        dec = src[src.index("aac_shape_.Feed("):]
         self.assertIn("frame.decoded_size / (sizeof(int16_t) * ch)", dec[:2000])
 
     def test_plain_http_retry(self):
@@ -185,9 +185,7 @@ class AacShapeTest(unittest.TestCase):
         self.assertIn("s.live && !tried_plain", fn)
         self.assertIn("kAudioOpenTimeoutMs", fn)
         self.assertIn("constexpr int kAudioOpenTimeoutMs = 10000;", src)
-        # The Huaiji entry keeps its (Radio Browser checked) URL: list unchanged in size.
-        util = board("stream_util.cc")
-        self.assertIn("https://lhttp.qingting.fm/live/4804/64k.mp3", util)
+        # PR #61 replaced the Huaiji entry (test_cyberdeck_pr61.py).
 
 
 class TamaShotTest(unittest.TestCase):
