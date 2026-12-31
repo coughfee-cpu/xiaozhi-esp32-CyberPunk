@@ -26,14 +26,18 @@ struct CyberdeckHooks {
 
 // 640 x 172 landscape Cyberdeck shell on the AXS15231B (portrait panel,
 // software-rotated). Replaces the stock LcdDisplay layout with:
-//   - a persistent 640 x 22 top status bar: [ ANYA | TAMA | RPG | MP3 | SET ],
+//   - a persistent 640 x 22 top status bar: "< HUB" sign + view title (PR #64;
+//     the old [ ANYA | TAMA | RPG | MP3 | SET ] tabs with CYBERDECK_HUB_UI 0),
 //     DND badge, Wi-Fi/BT, battery icon, board temperature, clock, steps
-//   - a 640 x 150 viewport with one page per tab
+//   - a 640 x 150 viewport: the CITY HUB (five building hitboxes) or one page per tab
 //   - screen lock (auto-timeout / PWR): backlight off, LVGL paused; unlock with
 //     PWR or a double tap (both taps swallowed), see EnterSleep()
 class CyberdeckDisplay : public LcdDisplay {
 public:
-    enum Tab : uint8_t { kTabAnya = 0, kTabTama, kTabRpg, kTabMp3, kTabSet, kTabCount };
+    // kTabHub (PR #64) is the CITY HUB view: not a page, so every
+    // `active_tab_ == kTabX` check reads false on it and its timers pause.
+    enum Tab : uint8_t { kTabAnya = 0, kTabTama, kTabRpg, kTabMp3, kTabSet, kTabCount, kTabHub = kTabCount };
+    static const char* TabName(Tab tab);
 
     CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel,
                      CyberdeckBacklight* backlight, BatteryMonitor* battery,
@@ -138,6 +142,12 @@ private:
     static void OnBrightnessEvent(lv_event_t* e);
     static void OnVolumeEvent(lv_event_t* e);
     static void OnTimeoutClicked(lv_event_t* e);
+    static void OnHubBuildingClicked(lv_event_t* e);
+    static void OnHubBackClicked(lv_event_t* e);
+    void BuildHubPage(lv_obj_t* page);
+    void BuildHubBackButton();
+    void UpdateHubBackLocked(bool game_live);
+    void UpdateHubAlertLocked(bool alert);
     static void OnSwitchChanged(lv_event_t* e);
     static void OnWakeCatcherPressed(lv_event_t* e);
 
@@ -153,6 +163,18 @@ private:
     Tab active_tab_ = kTabAnya;
     lv_obj_t* tab_buttons_[kTabCount] = {};
     lv_obj_t* pages_[kTabCount] = {};
+
+    // CITY HUB (PR #64, hub_layout.h / hub_art.h)
+    lv_obj_t* hub_page_ = nullptr;
+    uint16_t* hub_px_ = nullptr;        // 640 x 150 RGB565, PSRAM, expanded once
+    lv_image_dsc_t hub_dsc_ = {};
+    lv_obj_t* hub_title_ = nullptr;     // top bar: "CITY HUB" (hub only)
+    lv_obj_t* hub_back_ = nullptr;      // invisible back hitbox (tab views)
+    lv_obj_t* hub_back_sign_ = nullptr; // "< HUB" sign inside the top bar
+    lv_obj_t* hub_view_title_ = nullptr;
+    lv_obj_t* hub_alert_ = nullptr;     // TAMA "!" over the pet house (hub)
+    int hub_back_h_ = -1;
+    bool hub_alert_on_ = false;
 
     // Status bar extras
     lv_obj_t* dnd_badge_ = nullptr;

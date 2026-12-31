@@ -1747,6 +1747,31 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Never call `StopStation()` / destroy a netif while an HTTP, TLS or MQTT socket may still be
       open. Core pinning, priorities, the PR #59 / #51 MQTT drops and the PR #62 guard are unchanged.
 
+52. **CITY HUB replaces the top-bar tabs (PR #64)**, for mistaps: the 58 x 20 px tabs had a 14 px
+    ext click area on every side, so neighbours overlapped by 26 px (the right one won) and the top
+    14 px of every page went to a tab. Saves, NVS, SET rows, tasks, cores and priorities unchanged.
+    Host-tested by `test_cyberdeck_hub.py`.
+    - **Hub** (`hub_layout.h`, pure): `kTabHub` (= `kTabCount`, not a page, so every `active_tab_ ==
+      kTabX` check reads false and all page timers pause) shows one 640 x 150 city picture with five
+      124 x 142 building hitboxes (`BuildingRect`: x 2 / 130 / 258 / 386 / 514, page y 4-146, 4 px
+      gaps, ext click 0, no overlap), Tab order ANYA, TAMA, RPG, MP3, SET. Boot opens the hub;
+      lock / wake keeps the view; HENSHIN and music still open their views.
+    - **Back:** a `< HUB` sign inside the top bar (x 2-70, the old tab slot; nothing drawn over a
+      page) + the view title. Its transparent hitbox (last child of the bar) is 76 px wide and
+      reaches `BackDepth()` into the page: ANYA / MP3 / SET 28, TAMA 28, RPG 12; **0 while
+      `GameRealtime`** (a TAMA fight on the VS screen / RPG combat), so meter and lane taps never
+      leave the game. Each corner holds no tappable control; resized only when the depth changes.
+    - **Art** (`hub_art.h`, `hub_art_data.cc` from `tools/hub_art.py`): 8-bit palette indices +
+      256 RGB565 colours in flash (~96 KB), expanded once at `SetupUI` into a 192,000-byte PSRAM
+      frame (no PSRAM = plain bordered building tiles with labels). Only art the user owns goes in;
+      the source picture isn't committed.
+    - **Zero idle cost:** no `lv_timer`, no animation, no frame hash; an idle hub sends no frames.
+      A tap = the press frame (2 px glow border) + the view cut (no slide / fade: in FULL render
+      mode every animation frame is a whole render + a ~24 ms core 0 flush). TAMA's alert is a
+      static red `!` over the pet house (and a red back sign) instead of the 0.5 s tab blink.
+    - Diag / status: `UI diag` / `UI spike` say `HUB` (`TabName`), `get_status.active_tab` `HUB`.
+      `CYBERDECK_HUB_UI 0` in `config.h` rebuilds the old tab bar (rollback switch).
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2023,6 +2048,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   in `net_audio`); sockets close first, then the station stops (§0.2 rule 51). On-device check
   pending.
 
+- **CITY HUB (PR #64):** the five top-bar tabs (which mistapped) are replaced by a pixel city hub:
+  five big building hitboxes (124 x 142 px) open ANYA / TAMA / RPG / MP3 / SET, and each view
+  has a `< HUB` sign in the top bar with a forgiving hitbox (inside the bar during fights);
+  static, zero frames while idle (§0.2 rule 52). On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2167,6 +2197,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
 ---
 
 ## 2. Unified 5-Tab Cyberdeck Launcher & Top Status Bar
+- **Since PR #64 the launcher is the CITY HUB** (§0.2 rule 52): the tabs left the top bar; the
+  bar keeps everything else and shows `< HUB` + the view title in their slot.
 - **Top Status Bar (`640 × 22 px`):** `[ ANYA | TAMA | RPG | MP3 | SET ]` + `DND Badge` + `Wi-Fi/BT Icons` + **`Battery Icon + % (e.g., 84% / ⚡92%)`** + `RTC Time` + `Steps`.
   - **Low-Battery Alert:** Below `15%`, turns the battery icon red and triggers a cute one-time Anya warning (*"Master~ my battery is down to 15%, feed me USB-C juice soon!"*, suppressed if `DND == ON`).
 - **Active Viewport (`640 × 150 px`):** Renders the active module while background FreeRTOS tasks run ADC battery polling (every 5s), IMU step detection, RTC aging, boredom timers, and hydroponic growth.

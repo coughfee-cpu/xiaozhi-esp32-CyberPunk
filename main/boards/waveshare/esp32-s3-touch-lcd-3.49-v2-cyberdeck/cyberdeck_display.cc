@@ -29,6 +29,8 @@
 #include "board.h"
 #include "config.h"
 #include "cyberdeck_settings.h"
+#include "hub_art.h"
+#include "hub_layout.h"
 #include "lvgl_theme.h"
 #include "music_player.h"
 #include "rpg_game.h"
@@ -604,6 +606,14 @@ void CyberdeckDisplay::SetupUI() {
         lv_obj_set_pos(pages_[i], 0, 0);
         lv_obj_add_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
     }
+#if CYBERDECK_HUB_UI
+    hub_page_ = lv_obj_create(container_);
+    StylePlain(hub_page_, kColorBg);
+    lv_obj_set_size(hub_page_, CYBERDECK_UI_WIDTH, CYBERDECK_VIEW_HEIGHT);
+    lv_obj_set_pos(hub_page_, 0, 0);
+    lv_obj_add_flag(hub_page_, LV_OBJ_FLAG_HIDDEN);
+    BuildHubPage(hub_page_);
+#endif
     BuildAnyaPage(pages_[kTabAnya]);
     tama_page_.Build(pages_[kTabTama]);
     tama_page_.SetScrollHook([this]() {
@@ -711,7 +721,11 @@ void CyberdeckDisplay::SetupUI() {
     lv_obj_add_flag(wake_catcher_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(wake_catcher_, OnWakeCatcherPressed, LV_EVENT_ALL, this);
 
+#if CYBERDECK_HUB_UI
+    ShowTab(kTabHub);  // PR #64: boot on the CITY HUB
+#else
     ShowTab(kTabAnya);
+#endif
     RefreshSettingsWidgets();
 
     ui_timer_ = lv_timer_create([](lv_timer_t* t) {
@@ -761,6 +775,7 @@ void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
     lv_obj_set_style_border_width(top_bar_, 1, 0);
     lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
 
+#if !CYBERDECK_HUB_UI
     for (int i = 0; i < kTabCount; i++) {
         lv_obj_t* btn = lv_button_create(top_bar_);
         lv_obj_set_size(btn, kTabWidth, CYBERDECK_STATUS_HEIGHT - 2);
@@ -784,6 +799,7 @@ void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
         lv_obj_add_event_cb(btn, OnTabClicked, LV_EVENT_CLICKED, this);
         tab_buttons_[i] = btn;
     }
+#endif
 
     lv_obj_t* right = lv_obj_create(top_bar_);
     StylePlain(right, 0, LV_OPA_TRANSP);
@@ -836,6 +852,9 @@ void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
 
     // Steps: QMI8658 pedometer (AnyaBehaviorManager), daily, saved in NVS.
     steps_label_ = MakeLabel(right, "0 stp", kColorDim);
+#if CYBERDECK_HUB_UI
+    BuildHubBackButton();  // last child of the bar: hit-tested before the pages
+#endif
 }
 
 void CyberdeckDisplay::BuildAnyaPage(lv_obj_t* page) {
@@ -1055,7 +1074,7 @@ void CyberdeckDisplay::RefreshSettingsWidgets() {
 
 void CyberdeckDisplay::ShowTab(Tab tab) {
     DisplayLockGuard lock(this);
-    if (tab >= kTabCount || pages_[0] == nullptr) {
+    if (tab > kTabHub || pages_[0] == nullptr || (tab == kTabHub && hub_page_ == nullptr)) {
         return;
     }
     const bool changed = active_tab_ != tab;
@@ -1064,16 +1083,48 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
         ui_ticks_ = (ui_ticks_ / 10) * 10 + 9;  // PR #48: fresh portrait + HUD on the next tick
     }
     for (int i = 0; i < kTabCount; i++) {
-        if (pages_[i] == nullptr || tab_buttons_[i] == nullptr) {
+        if (pages_[i] == nullptr) {
             continue;
         }
         if (i == tab) {
             lv_obj_remove_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_state(tab_buttons_[i], LV_STATE_CHECKED);
         } else {
             lv_obj_add_flag(pages_[i], LV_OBJ_FLAG_HIDDEN);
-            lv_obj_remove_state(tab_buttons_[i], LV_STATE_CHECKED);
         }
+        if (tab_buttons_[i] != nullptr) {
+            if (i == tab) {
+                lv_obj_add_state(tab_buttons_[i], LV_STATE_CHECKED);
+            } else {
+                lv_obj_remove_state(tab_buttons_[i], LV_STATE_CHECKED);
+            }
+        }
+    }
+    if (hub_page_ != nullptr) {
+        // PR #64: the hub or one view, cut in one frame (no slide / fade:
+        // each animation frame would be a full 640 x 172 render + flush).
+        const bool hub = tab == kTabHub;
+        if (hub) {
+            lv_obj_remove_flag(hub_page_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(hub_page_, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (hub_title_ != nullptr) {
+            if (hub) {
+                lv_obj_remove_flag(hub_title_, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(hub_title_, LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        if (hub_back_ != nullptr) {
+            if (hub) {
+                lv_obj_add_flag(hub_back_, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_remove_flag(hub_back_, LV_OBJ_FLAG_HIDDEN);
+                lv_label_set_text(hub_view_title_, TabName(tab));
+            }
+        }
+        hub_back_h_ = -1;  // re-size the back hitbox for this view
+        UpdateHubBackLocked(false);
     }
     UpdateMp3TimerLocked();
     if (changed) {
@@ -1086,13 +1137,11 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
 // codec, the SFX queue, input pacing. Formatted here (cheap), printed on the
 // main task (console writes on the LVGL task held up frames, PR #47).
 void CyberdeckDisplay::LogUiDiag(const char* reason) {
-    static const char* const kTabNames[] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
-    static_assert(sizeof(kTabNames) / sizeof(kTabNames[0]) == kTabCount, "one name per tab");
     const int64_t now = esp_timer_get_time();
     const uint32_t frames = g_frames_flushed.load(std::memory_order_relaxed);
     audioguard::UiDiag d;
     d.reason = reason;
-    d.tab = kTabNames[active_tab_ % kTabCount];
+    d.tab = TabName(active_tab_);
     if (diag_window_us_ > 0) {
         d.fps_x10 = audioguard::FpsX10(frames - diag_frames_, static_cast<uint32_t>((now - diag_window_us_) / 1000));
     }
@@ -1169,11 +1218,10 @@ __attribute__((noinline)) void CyberdeckDisplay::LogUiSpike(uint32_t gap) {
     g_tick_win.flush.sum_us = g_tick_win.flush.max_us;
     char frame[192];
     framepolicy::FormatFrameWindow(frame, sizeof(frame), g_tick_win);
-    static const char* const kNames[] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
     char head[96];
     char why[32];
     snprintf(head, sizeof(head), "UI spike: tick gap %lu ms (%s, wake word %s)",
-             static_cast<unsigned long>(gap), kNames[active_tab_ % kTabCount],
+             static_cast<unsigned long>(gap), TabName(active_tab_),
              framepolicy::ParkText(CyberdeckPower::GetInstance().park_reasons(), why, sizeof(why)));
     std::string text = std::string(head) + ": " + frame;
     app.Schedule([text]() {
@@ -1199,6 +1247,7 @@ void CyberdeckDisplay::UpdateGameRealtime() {
     const bool on = !asleep_ && framepolicy::GameRealtime(active_tab_ == kTabTama, tama_page_.fight_on_screen(),
                                                           active_tab_ == kTabRpg, rpg_page_.in_combat());
     CyberdeckPower::GetInstance().SetGameRealtime(on);
+    UpdateHubBackLocked(on);  // PR #64: a live fight keeps the back hitbox in the bar
     // PR #59: taps on a game tab (or one of its sounds) rest the wake word so
     // the sound plays and the frames send without core 0 at 100 %.
     const bool game_tab = !asleep_ && (active_tab_ == kTabTama || active_tab_ == kTabRpg);
@@ -1799,6 +1848,9 @@ void CyberdeckDisplay::OnUiTick() {
         }
     }
     // The TAMA tab label blinks red while the pet needs care (seen from any tab).
+    if (ui_ticks_ % 5 == 0 && hub_page_ != nullptr) {
+        UpdateHubAlertLocked(TamaPage::AlertActive());  // static "!" (no blink frames)
+    }
     if (ui_ticks_ % 5 == 0 && tab_buttons_[kTabTama] != nullptr) {
         bool blink = TamaPage::AlertActive() && (ui_ticks_ / 5) % 2 == 0;
         if (blink != tama_tab_alert_) {
@@ -2330,6 +2382,160 @@ void CyberdeckDisplay::OnTabClicked(lv_event_t* e) {
     }
     auto tab = static_cast<Tab>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(btn)));
     self->ShowTab(tab);
+}
+
+const char* CyberdeckDisplay::TabName(Tab tab) {
+    return tab < kTabCount ? kTabNames[tab] : "HUB";
+}
+
+// PR #64 CITY HUB: the 640 x 150 city picture (expanded once into PSRAM)
+// under five building hitboxes. No timer, no animation, no hash: an idle hub
+// sends no frames; a tap is one press frame + the view cut.
+void CyberdeckDisplay::BuildHubPage(lv_obj_t* page) {
+    static const uint32_t kGlow[hub::kBuildings] = {kColorCyan, kColorYellow, kColorRed, kColorMagenta,
+                                                   kColorAmber};
+    hub_px_ = static_cast<uint16_t*>(heap_caps_malloc(hub::kFrameBytes, MALLOC_CAP_SPIRAM));
+    if (hub_px_ != nullptr) {
+        hub::ExpandArt(hub::kArtIndex, hub::kArtPalette, hub_px_, hub::kArtPixels);
+        hub_dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
+        hub_dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
+        hub_dsc_.header.w = hub::kArtW;
+        hub_dsc_.header.h = hub::kArtH;
+        hub_dsc_.header.stride = hub::kArtW * 2;
+        hub_dsc_.data_size = hub::kFrameBytes;
+        hub_dsc_.data = reinterpret_cast<const uint8_t*>(hub_px_);
+        lv_obj_t* img = lv_image_create(page);
+        lv_image_set_src(img, &hub_dsc_);
+        lv_obj_set_pos(img, 0, 0);
+        lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+        ESP_LOGI(TAG, "City hub: %u x %u art in PSRAM (%u bytes)", static_cast<unsigned>(hub::kArtW),
+                 static_cast<unsigned>(hub::kArtH), static_cast<unsigned>(hub::kFrameBytes));
+    } else {
+        ESP_LOGW(TAG, "City hub: no PSRAM for the art, plain building tiles");
+    }
+    for (int i = 0; i < hub::kBuildings; i++) {
+        const hub::Rect r = hub::BuildingRect(i);
+        lv_obj_t* b = lv_obj_create(page);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_pos(b, r.x, r.y);
+        lv_obj_set_size(b, r.w, r.h);
+        lv_obj_set_style_radius(b, 4, 0);
+        lv_obj_set_style_border_color(b, lv_color_hex(kGlow[i]), 0);
+        lv_obj_set_style_border_width(b, hub_px_ != nullptr ? 0 : 1, 0);  // tiles without art
+        lv_obj_set_style_border_width(b, 2, LV_STATE_PRESSED);            // glow frame on press
+        lv_obj_set_style_anim_duration(b, 0, 0);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(b, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE |
+                                                         LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN));
+        lv_obj_set_ext_click_area(b, 0);
+        lv_obj_set_user_data(b, reinterpret_cast<void*>(static_cast<intptr_t>(i)));
+        lv_obj_add_event_cb(b, OnHubBuildingClicked, LV_EVENT_CLICKED, this);
+        if (hub_px_ == nullptr) {
+            lv_obj_t* l = MakeLabel(b, kTabNames[i], kGlow[i]);
+            lv_obj_center(l);
+        }
+    }
+    // TAMA needs care: a static red "!" over the pet house (was a blinking tab label).
+    const hub::Rect t = hub::BuildingRect(kTabTama);
+    hub_alert_ = MakeLabel(page, "!", kColorBg);
+    lv_obj_set_style_bg_color(hub_alert_, lv_color_hex(kColorRed), 0);
+    lv_obj_set_style_bg_opa(hub_alert_, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(hub_alert_, 3, 0);
+    lv_obj_set_style_pad_hor(hub_alert_, 5, 0);
+    lv_obj_set_pos(hub_alert_, t.x + t.w - 22, t.y + 4);
+    lv_obj_remove_flag(hub_alert_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(hub_alert_, LV_OBJ_FLAG_HIDDEN);
+}
+
+// "< HUB": the sign sits inside the top bar (the old tab slot, nothing drawn
+// over a page); its transparent hitbox reaches hub::BackDepth() px into the
+// view below the bar (hub_layout.h).
+void CyberdeckDisplay::BuildHubBackButton() {
+    hub_title_ = MakeLabel(top_bar_, "CITY HUB", kColorCyan);
+    lv_obj_set_pos(hub_title_, 8, 3);
+
+    hub_back_ = lv_obj_create(top_bar_);
+    lv_obj_remove_style_all(hub_back_);
+    lv_obj_set_pos(hub_back_, 0, 0);
+    lv_obj_set_size(hub_back_, hub::kBackHitW, hub::kBarH);
+    lv_obj_add_flag(hub_back_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(hub_back_, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_remove_flag(hub_back_, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE |
+                                                             LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN));
+    lv_obj_add_event_cb(hub_back_, OnHubBackClicked, LV_EVENT_CLICKED, this);
+
+    hub_back_sign_ = MakeLabel(hub_back_, "< HUB", kColorText);
+    lv_obj_set_pos(hub_back_sign_, hub::kBackSignX, hub::kBackSignY);
+    lv_obj_set_size(hub_back_sign_, hub::kBackSignW, hub::kBackSignH);
+    lv_obj_set_style_text_align(hub_back_sign_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_pad_top(hub_back_sign_, 1, 0);
+    lv_obj_set_style_bg_color(hub_back_sign_, lv_color_hex(0x2A0A2A), 0);
+    lv_obj_set_style_bg_opa(hub_back_sign_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(hub_back_sign_, lv_color_hex(kColorMagenta), 0);
+    lv_obj_set_style_border_width(hub_back_sign_, 1, 0);
+    lv_obj_set_style_radius(hub_back_sign_, 3, 0);
+    lv_obj_remove_flag(hub_back_sign_, LV_OBJ_FLAG_CLICKABLE);
+
+    hub_view_title_ = MakeLabel(top_bar_, "", kColorYellow);
+    lv_obj_set_pos(hub_view_title_, hub::kTitleX, 3);
+    lv_obj_add_flag(hub_view_title_, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(hub_back_, LV_OBJ_FLAG_HIDDEN);
+}
+
+void CyberdeckDisplay::UpdateHubBackLocked(bool game_live) {
+    if (hub_back_ == nullptr) {
+        return;
+    }
+    const bool hub = active_tab_ == kTabHub;
+    if (hub_view_title_ != nullptr) {
+        if (hub) {
+            lv_obj_add_flag(hub_view_title_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(hub_view_title_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (hub) {
+        return;
+    }
+    const int h = hub::BackHit(active_tab_, game_live).h;
+    if (h != hub_back_h_) {  // only on a change: a resize invalidates (one frame)
+        hub_back_h_ = h;
+        lv_obj_set_height(hub_back_, h);
+    }
+}
+
+void CyberdeckDisplay::UpdateHubAlertLocked(bool alert) {
+    if (hub_alert_ == nullptr || alert == hub_alert_on_) {
+        return;
+    }
+    hub_alert_on_ = alert;
+    if (alert) {
+        lv_obj_remove_flag(hub_alert_, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(hub_alert_, LV_OBJ_FLAG_HIDDEN);
+    }
+    // Seen from the other views too: the back sign turns red.
+    if (hub_back_sign_ != nullptr) {
+        lv_obj_set_style_border_color(hub_back_sign_, lv_color_hex(alert ? kColorRed : kColorMagenta), 0);
+        lv_obj_set_style_text_color(hub_back_sign_, lv_color_hex(alert ? kColorRed : kColorText), 0);
+    }
+}
+
+void CyberdeckDisplay::OnHubBuildingClicked(lv_event_t* e) {
+    auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    auto obj = static_cast<lv_obj_t*>(lv_event_get_target(e));
+    if (self == nullptr || obj == nullptr) {
+        return;
+    }
+    auto tab = static_cast<Tab>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(obj)));
+    self->ShowTab(tab);
+}
+
+void CyberdeckDisplay::OnHubBackClicked(lv_event_t* e) {
+    auto self = static_cast<CyberdeckDisplay*>(lv_event_get_user_data(e));
+    if (self != nullptr) {
+        self->ShowTab(kTabHub);
+    }
 }
 
 void CyberdeckDisplay::OnPortraitEvent(lv_event_t* e) {

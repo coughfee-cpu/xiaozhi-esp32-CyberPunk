@@ -327,6 +327,14 @@ ES7210 reference channel. The Cyberdeck differences are:
   paused or just stopped) still had its connection open crashed the deck. The radio stream, any
   station lookup and the voice-server connection now close first, and the radio stops with
   "Wi-Fi off"; then Wi-Fi turns off (usually within a few hundred ms).
+- **City hub (PR #64):** the deck now opens on a pixel city: tap a building (ANYA tower, TAMA pet
+  house, RPG arena, MP3 boombox, SET workshop; each about 17 x 19 mm) to open it, and tap
+  `< HUB` at the top left of any view to come back. The old top-bar tabs, which were easy to
+  mistap, are gone. During a TAMA fight or RPG combat only the sign itself in the top bar
+  returns (so fight taps never leave the game). A red `!` on the pet house (and a red `< HUB`)
+  means the pet needs care. To use your own city picture (640 x 150 after cropping, one
+  building per 128 px column), run `tools/hub_art.py your.png --crop x0,y0,x1,y1 --out
+  main/boards/waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck/hub_art_data.cc` and rebuild.
 
 ### Boot and voice sessions
 
