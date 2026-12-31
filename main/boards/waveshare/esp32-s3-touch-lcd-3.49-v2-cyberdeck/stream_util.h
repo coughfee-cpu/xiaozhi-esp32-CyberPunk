@@ -217,6 +217,21 @@ private:
     int changes_ = 0;
 };
 
+// PR #63: Wi-Fi OFF destroys the station netif (esp_netif_destroy_default_wifi).
+// A socket that still holds received Wi-Fi buffers then frees one through the
+// destroyed netif's NULL free hook (InstrFetchProhibited, PC 0, net_audio on
+// core 0). So the board stops every HTTP / stream / MQTT socket first and only
+// stops the station once none is open: wait while busy, poll every
+// kNetOffPollMs, and give up waiting after kNetOffWaitMs (an audio read times
+// out after 10 s, so a socket can't stay open longer than that).
+enum class NetOffStep { kStopNow, kWait, kForce };
+constexpr int kNetOffPollMs = 50;
+constexpr int kNetOffWaitMs = 12000;
+inline NetOffStep NetOffStepOf(bool sockets_open, int64_t waited_ms) {
+    if (!sockets_open) return NetOffStep::kStopNow;
+    return waited_ms < kNetOffWaitMs ? NetOffStep::kWait : NetOffStep::kForce;
+}
+
 // PR #62: keeps a bad stream from freezing the deck. The decoder task runs on
 // core 1 at priority 6, above LVGL (3): a stream it decodes slower than real
 // time (HE-AAC on the board) or that never yields audio never fills the PCM

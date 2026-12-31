@@ -50,6 +50,7 @@
 #include "touch_filter.h"
 #include "esp_lcd_axs15231b.h"
 #include "mcp_server.h"
+#include "net_stream.h"
 #include "online_audio.h"
 #include "mp3_page.h"
 #include "music_player.h"
@@ -600,6 +601,12 @@ private:
 
     void ApplyWifi(bool on) {
         if (on) {
+            // PR #63: an OFF still waiting for its sockets is cancelled.
+            net_off_since_us_ = 0;
+            if (net_off_timer_ != nullptr) {
+                esp_timer_stop(net_off_timer_);
+            }
+            net::EndNetworkOff();
             StartPairingRetry();
             if (!network_started_) {
                 network_started_ = true;
@@ -617,6 +624,9 @@ private:
             }
             if (pairing_retry_timer_ != nullptr) {
                 esp_timer_stop(pairing_retry_timer_);  // PR #59 C2: no retries with Wi-Fi OFF
+            }
+            if (!NetworkSocketsClosed()) {
+                return;  // PR #63: re-run from net_off_timer_ once every socket is closed
             }
             quiet_config_reentry_ = false;
             auto& wifi = WifiManager::GetInstance();
@@ -1539,6 +1549,8 @@ private:
 
     esp_timer_handle_t prio_timer_ = nullptr;
     esp_timer_handle_t pairing_retry_timer_ = nullptr;  // PR #59 C2
+    esp_timer_handle_t net_off_timer_ = nullptr;        // PR #63: Wi-Fi OFF socket wait
+    int64_t net_off_since_us_ = 0;                      // PR #63: 0 = no OFF waiting
     bool late_init_done_ = false;
     PowerSaveLevel wifi_ps_level_ = PowerSaveLevel::BALANCED;  // last applied (for the log)
 
@@ -1623,6 +1635,64 @@ public:
         if (esp_timer_create(&args, &pairing_retry_timer_) == ESP_OK) {
             esp_timer_start_periodic(pairing_retry_timer_, cyberdeck::kPairingRetryS * 1000000LL);
         }
+    }
+
+    // PR #63 (Wi-Fi OFF crash, InstrFetchProhibited at PC 0 in net_audio):
+    // StopStation() destroys the station netif, and a socket that still held
+    // received Wi-Fi buffers later freed one through the dead netif's NULL free
+    // hook. Main task. First call: stop new connections, end the radio stream /
+    // lookups after their current read and drop the MQTT client while the netif
+    // still exists. True once no socket is open (or after kNetOffWaitMs);
+    // false = poll again in kNetOffPollMs.
+    bool NetworkSocketsClosed() {
+        const int64_t now = esp_timer_get_time();
+        if (net_off_since_us_ == 0) {
+            net_off_since_us_ = now;
+            net::BeginNetworkOff();
+            Application::GetInstance().PrepareNetworkDown();
+        }
+        const int64_t waited_ms = (now - net_off_since_us_) / 1000;
+        switch (stream_util::NetOffStepOf(net::Busy(), waited_ms)) {
+            case stream_util::NetOffStep::kWait:
+                if (StartNetOffTimer()) {
+                    return false;
+                }
+                ESP_LOGW(TAG, "Wi-Fi off: no net_off timer, stopping the station now");
+                break;
+            case stream_util::NetOffStep::kForce:
+                ESP_LOGW(TAG, "Wi-Fi off: a socket is still open after %lld ms, stopping anyway",
+                         static_cast<long long>(waited_ms));
+                break;
+            case stream_util::NetOffStep::kStopNow:
+                ESP_LOGI(TAG, "Wi-Fi off: network sockets closed (%lld ms), stopping the station",
+                         static_cast<long long>(waited_ms));
+                break;
+        }
+        net_off_since_us_ = 0;
+        return true;
+    }
+
+    bool StartNetOffTimer() {
+        if (net_off_timer_ == nullptr) {
+            esp_timer_create_args_t args = {};
+            args.callback = [](void* arg) {
+                auto* self = static_cast<CyberdeckBoard*>(arg);
+                Application::GetInstance().Schedule([self]() {
+                    if (self->net_off_since_us_ != 0) {
+                        self->ApplyWifi(false);
+                    }
+                });
+            };
+            args.arg = this;
+            args.dispatch_method = ESP_TIMER_TASK;
+            args.name = "net_off";
+            if (esp_timer_create(&args, &net_off_timer_) != ESP_OK) {
+                net_off_timer_ = nullptr;
+                return false;
+            }
+        }
+        esp_timer_stop(net_off_timer_);
+        return esp_timer_start_once(net_off_timer_, stream_util::kNetOffPollMs * 1000LL) == ESP_OK;
     }
 
     // Main task.

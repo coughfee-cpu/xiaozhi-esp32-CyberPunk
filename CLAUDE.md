@@ -1723,6 +1723,30 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       are untouched. The writer (`music_out`) and its wait contract (rule 10 / PR #51), core pinning
       and priorities are unchanged.
 
+51. **Wi-Fi OFF crash with a radio socket open (PR #63)**, from a COM3 log on the PR #61 build
+    (stop the radio, SET, Wi-Fi OFF -> `Guru Meditation ... Core 0 panic'ed (InstrFetchProhibited)`,
+    PC 0, right after `MQTT: Network down` / `Wake word parked (offline)`). Saves unchanged
+    (tama.sav v8, rpg.sav v2, NVS untouched). Host-tested by `test_cyberdeck_pr63.py`.
+    - **Decoded backtrace** (CI ELF `a30db0e56...`, commit `92c5884`): the `net_audio` fetch task,
+      `FetchTask -> RunStream -> esp_http_client_read -> esp_tls_conn_read -> mbedtls_ssl_read ->
+      lwip_recv_tcp -> pbuf_free -> esp_pbuf_free -> 0x0`. Not MQTT and not the wake word park.
+    - **Cause:** esp-wifi-connect's `WifiStation::Stop()` calls `esp_netif_destroy_default_wifi()`.
+      A stopped / paused live stream keeps reading until its loop sees `stop`, so its socket still
+      held received Wi-Fi RX buffers (custom pbufs pointing at the netif); freeing one afterwards
+      called the destroyed netif's free hook (NULL).
+    - **Fix:** `ApplyWifi(false)` stops the station only after `NetworkSocketsClosed()`: the first
+      call runs `net::BeginNetworkOff()` (no new `Conn::Open`, `HttpGet` and every `RunStream` loop
+      end after their current read, a stream fails with `Wi-Fi off` so the player stops) and
+      `Application::PrepareNetworkDown()` (`protocol_->OnNetworkDown()`: the MQTT client closes
+      while the netif still exists). `net::Busy()` = any open `esp_http_client` (`g_open_conns`,
+      counted in `Conn::Open` / `Close`) or a running fetch job; while busy the `net_off` esp_timer
+      re-runs `ApplyWifi(false)` on the main task every `kNetOffPollMs` 50 ms (never blocks the
+      main loop), giving up after `kNetOffWaitMs` 12 s (`stream_util::NetOffStepOf`, pure; longer
+      than the 10 s audio read timeout). Wi-Fi ON cancels a pending OFF (`net::EndNetworkOff()`).
+      Logs: `Wi-Fi off: network sockets closed (N ms), stopping the station` (or the 12 s warning).
+    - Never call `StopStation()` / destroy a netif while an HTTP, TLS or MQTT socket may still be
+      open. Core pinning, priorities, the PR #59 / #51 MQTT drops and the PR #62 guard are unchanged.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1993,6 +2017,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   stations (Mandopop / Cantopop love songs, SomaFM Lush / Folk Forward), and a stream the decoder
   can't keep up with yields core 1 and stops cleanly instead of freezing the deck (§0.2 rule 50).
   On-device check pending.
+
+- **Wi-Fi OFF crash fix (PR #63), from a COM3 panic log:** Wi-Fi OFF no longer destroys the
+  station while a radio / lookup / MQTT socket is open (the decoded `InstrFetchProhibited` PC 0
+  in `net_audio`); sockets close first, then the station stops (§0.2 rule 51). On-device check
+  pending.
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
