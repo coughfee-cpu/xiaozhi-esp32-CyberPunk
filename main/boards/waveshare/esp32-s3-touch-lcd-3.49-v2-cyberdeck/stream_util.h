@@ -217,6 +217,42 @@ private:
     int changes_ = 0;
 };
 
+// PR #62: keeps a bad stream from freezing the deck. The decoder task runs on
+// core 1 at priority 6, above LVGL (3): a stream it decodes slower than real
+// time (HE-AAC on the board) or that never yields audio never fills the PCM
+// ring, so the task never blocks and the UI starves. Times are esp_timer us.
+// - ShouldYield: 50 ms of decoding without a wait -> the caller sleeps 1 tick.
+// - OnPump: kTooSlow after kSlowWindows windows in a row in which decoding kept
+//   the task >= 70 % busy yet produced < 90 % real-time audio; kNoAudio after
+//   kNoAudioUs and kNoAudioPumps decode calls with no PCM at all. Network
+//   stalls are waits (no decode calls), so they never count.
+// - OpenExpired: no audio body kOpenCapUs after the stream was opened.
+class DecodeGuard {
+public:
+    static constexpr int64_t kYieldAfterUs = 50000;
+    static constexpr int64_t kWindowUs = 4000000;
+    static constexpr int kSlowWindows = 2;
+    static constexpr int64_t kNoAudioUs = 8000000;
+    static constexpr int kNoAudioPumps = 200;
+    static constexpr int64_t kOpenCapUs = 20000000;
+    enum class Fault { kNone, kTooSlow, kNoAudio };
+
+    void Reset(int64_t now);
+    void OnBlocked(int64_t now) { last_block_ = now; }
+    bool ShouldYield(int64_t now) const { return now - last_block_ >= kYieldAfterUs; }
+    // One decode call that took busy_us and produced audio_us of PCM.
+    Fault OnPump(int64_t now, int64_t busy_us, int64_t audio_us);
+    bool OpenExpired(int64_t now) const { return now - open_ >= kOpenCapUs; }
+    int yields() const { return yields_; }
+    void CountYield() { yields_++; }
+
+private:
+    int64_t open_ = 0, last_block_ = 0, window_start_ = 0, last_audio_ = 0;
+    int64_t busy_ = 0, audio_ = 0;
+    int slow_ = 0, pumps_since_audio_ = 0, yields_ = 0;
+};
+const char* DecodeFaultText(DecodeGuard::Fault f);
+
 }  // namespace stream_util
 
 #endif  // CYBERDECK_STREAM_UTIL_H

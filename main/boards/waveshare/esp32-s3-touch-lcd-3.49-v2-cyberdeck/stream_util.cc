@@ -582,18 +582,22 @@ const Station kStations[] = {
     {"Space Station Soma", "Cyberpunk", "ambient space electronic", "http://ice1.somafm.com/spacestation-128-mp3", "Space Station Soma", ""},
     {"Synphaera", "Cyberpunk", "ambient electronic chill lofi", "http://ice1.somafm.com/synphaera-128-mp3", "Synphaera", ""},
     {"Groove Salad", "Cyberpunk", "chill downtempo ambient", "http://ice1.somafm.com/groovesalad-128-mp3", "Groove Salad", ""},
+    // Calm / sad / soothing (PR #62: plain MP3 replacing the HE-AAC 988 FM, Hitz, Fly FM
+    // and ICRT, which stuttered or froze the deck; each checked live: one 200, audio/mpeg, 128 kbit/s
+    // 44.1 kHz stereo, 0 decode errors)
+    {"Mandopop Love Songs", "Chinese", "chinese mandarin mandopop ballad love sad calm", "https://drive.uber.radio/uber/lrmandopop/icecast.audio", "Love Radio - Mandopop Love Songs", ""},
+    {"Cantopop Love Songs", "Chinese", "chinese cantonese cantopop ballad love sad calm", "https://drive.uber.radio/uber/lrcantopop/icecast.audio", "Love Radio -Cantopop Love", ""},
+    {"Lush", "Calm", "calm sad mellow soothing love female vocals chill", "http://ice1.somafm.com/lush-128-mp3", "SomaFM Lush", ""},
+    {"Folk Forward", "Calm", "acoustic folk soothing calm ballad indie", "http://ice1.somafm.com/folkfwd-128-mp3", "SomaFM Folk Forward", ""},
     // Malaysia
-    {"Hitz", "Malaysia", "pop hits english", "", "Hitz", "MY"},
-    {"988 FM", "Malaysia", "chinese mandarin pop", "", "988 FM", "MY"},
-    {"Fly FM", "Malaysia", "pop hits", "", "Fly FM", "MY"},
     {"BFM 89.9", "Malaysia", "news business talk", "", "BFM", "MY"},
     // Japan
     {"J-Pop Powerplay", "Japan", "jpop anime", "", "J-Pop Powerplay", ""},
     {"Shonan Beach FM", "Japan", "jazz chill", "", "Shonan Beach", "JP"},
     {"Vocaloid Radio", "Japan", "vocaloid anime jpop", "", "Vocaloid Radio", ""},
-    // Singapore / Taiwan (PR #61: Huaiji never connected; UFM is Chinese pop over plain MP3 96 kbit/s)
+    // Singapore (PR #61: Huaiji never connected; UFM is Chinese pop over plain MP3 96 kbit/s;
+    // PR #62: the AAC ICRT went to the calm group above)
     {"UFM 100.3", "Singapore", "music mandarin cpop chinese", "https://playerservices.streamtheworld.com/api/livestream-redirect/UFM_1003_SC", "UFM 1003", "SG"},
-    {"ICRT", "Taiwan", "pop english news", "", "ICRT", "TW"},
     // UK
     {"Capital FM", "UK", "pop hits", "http://media-ice.musicradio.com/CapitalMP3", "Capital", "GB"},
     {"Heart UK", "UK", "pop adult", "http://media-ice.musicradio.com/HeartUKMP3", "Heart UK", "GB"},
@@ -965,6 +969,45 @@ PcmShape AacShapeLock::Feed(int info_rate, int info_channels, size_t samples, co
         pending_count_ = kLockFrames;  // stays locked on the new shape
     }
     return current_;
+}
+
+void DecodeGuard::Reset(int64_t now) {
+    *this = DecodeGuard();
+    open_ = last_block_ = window_start_ = last_audio_ = now;
+}
+
+DecodeGuard::Fault DecodeGuard::OnPump(int64_t now, int64_t busy_us, int64_t audio_us) {
+    busy_ += busy_us > 0 ? busy_us : 0;
+    if (audio_us > 0) {
+        audio_ += audio_us;
+        last_audio_ = now;
+        pumps_since_audio_ = 0;
+    } else if (++pumps_since_audio_ >= kNoAudioPumps && now - last_audio_ >= kNoAudioUs) {
+        return Fault::kNoAudio;
+    }
+    const int64_t elapsed = now - window_start_;
+    if (elapsed >= kWindowUs) {
+        const bool busy = busy_ * 10 >= elapsed * 7;
+        const bool behind = audio_ * 10 < elapsed * 9;
+        slow_ = (busy && behind) ? slow_ + 1 : 0;
+        window_start_ = now;
+        busy_ = audio_ = 0;
+        if (slow_ >= kSlowWindows) {
+            return Fault::kTooSlow;
+        }
+    }
+    return Fault::kNone;
+}
+
+const char* DecodeFaultText(DecodeGuard::Fault f) {
+    switch (f) {
+        case DecodeGuard::Fault::kTooSlow:
+            return "decoder slower than real time: stream stopped";
+        case DecodeGuard::Fault::kNoAudio:
+            return "no decodable audio: stream stopped";
+        default:
+            return "";
+    }
 }
 
 }  // namespace stream_util

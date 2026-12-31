@@ -1695,6 +1695,34 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       HTTP 200 `audio/mpeg`, MP3 96 kbit/s 44.1 kHz stereo, decodes cleanly; Radio Browser checks
       OK. Same 21-station list, region Singapore. The PR #60 plain-HTTP retry stays (generic).
 
+50. **Calm plain-MP3 stations, stream freeze guard (PR #62)**, from the PR #61 board test (UFM 100.3
+    clean; 988 FM / Hitz / Fly FM still stuttering; Hitz / Fly FM froze the deck). Saves unchanged
+    (tama.sav v8, rpg.sav v2, NVS untouched). Host-tested by `test_cyberdeck_pr62.py`.
+    - **Stations:** the HE-AAC presets 988 FM, Hitz, Fly FM and ICRT (all AAC / AAC+ on Radio
+      Browser, revma / streamtheworld AAC mounts) are gone. New "Calm / sad / soothing" group, each
+      checked live (one HTTP/1.1 200, `audio/mpeg`, MP3 128 kbit/s 44.1 kHz stereo, ~0.8 MB decoded
+      with 0 errors, the board's User-Agent): **Mandopop Love Songs** and **Cantopop Love Songs**
+      (`drive.uber.radio/uber/lrmandopop|lrcantopop/icecast.audio`), SomaFM **Lush** (mellow female
+      vocals) and **Folk Forward** (acoustic), `http://ice1.somafm.com/...-128-mp3` like the other
+      SomaFM presets. UFM 100.3 unchanged; still 21 rows, all <= 128 kbit/s (PR #26). Rejected:
+      YES 933 / LOVE 97.2 MP3 mounts (geo-blocked: 302 to a placeholder clip outside Singapore),
+      88.3JIA (FLV-wrapped), 192 kbit/s Chinese-classics streams (PR #26 cap).
+    - **Freeze cause:** the stream decoder (`music_dec`, core 1, prio 6) outranks LVGL (3) and only
+      blocks when the PCM ring is full, buffering or stopped. An AAC+ stream it decodes slower than
+      real time (or one that yields no PCM) never fills the ring, so the task never blocks: LVGL and
+      IDLE1 starve (frozen UI) while the audio underruns (stutter). Fetch-side waits (redirects,
+      10 s timeouts) run on core 0 and only delay.
+    - **`stream_util::DecodeGuard`** (pure): while streaming, `PlayerTask` sleeps one tick
+      (`vTaskDelay(Ticks(10))`, rule 11) after `kYieldAfterUs` 50 ms of back-to-back decode passes;
+      `OnPump(now, busy_us, audio_us)` (busy = time inside `PumpAudio`, audio = PCM it produced via
+      `Output`) returns `kTooSlow` after 2 x 4 s windows at >= 70 % busy and < 90 % real-time
+      audio, `kNoAudio` after 8 s and 200 decode calls with no PCM; `StreamGate` stops a stream
+      with no audio body 20 s after opening (`OpenExpired`). A fault logs `Stream guard: <reason>
+      (N yields)`, sets the stream error and drains -> `OnTrackEnd` -> stopped (or the online
+      queue's next item). Network starvation is a wait (no decode calls) and never counts; SD files
+      are untouched. The writer (`music_out`) and its wait contract (rule 10 / PR #51), core pinning
+      and priorities are unchanged.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -1960,6 +1988,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   Huaiji is replaced by UFM 100.3 (plain MP3 96 kbit/s, verified) (§0.2 rule 49). On-device
   check pending.
 
+- **Calm stations + freeze guard (PR #62), from the PR #61 board test:** the stuttering / freezing
+  HE-AAC presets (988 FM, Hitz, Fly FM, ICRT) are replaced by four verified plain-MP3 calm / ballad
+  stations (Mandopop / Cantopop love songs, SomaFM Lush / Folk Forward), and a stream the decoder
+  can't keep up with yields core 1 and stops cleanly instead of freezing the deck (§0.2 rule 50).
+  On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -1981,9 +2015,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - without a Music API, online song requests depend on the voice server's own music service
     (PR #60); a Music API set by voice or `/sdcard/music_api.txt` shows `self.audio.play_music`
     only after the next restart
-  - the PR #61 AAC shape lock is host-tested and checked against a live 988 FM capture only;
-    the board's decoder doesn't apply SBR, so AAC+ stations play their 22 kHz core (no highs
-    above ~11 kHz); Hitz / Fly FM / ICRT headers weren't captured (rotating CDN hosts)
+  - since PR #62 no preset is AAC; HE-AAC still plays only through Radio Browser lookups
+    (the PR #61 shape lock, 22 kHz core, no SBR highs); a stream the decoder can't keep up with
+    now stops with `Stream guard: ...` (thresholds tuned on host simulations only)
+  - the PR #62 stations were verified from a cloud host; regional blocking from Malaysia and the
+    guard's yield / stop on the real board are unchecked
 - **Voice barge-in:** half-duplex muting means you can't interrupt Anya by talking over her.
   Use TALK, or wait for the 350 ms after she stops.
 - **TAMA:**
