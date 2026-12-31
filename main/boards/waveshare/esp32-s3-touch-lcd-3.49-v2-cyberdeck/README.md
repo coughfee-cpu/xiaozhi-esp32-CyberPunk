@@ -323,6 +323,10 @@ ES7210 reference channel. The Cyberdeck differences are:
   stations: Mandopop Love Songs, Cantopop Love Songs, SomaFM Lush and SomaFM Folk Forward. A
   stream the deck can't decode in real time (or that never sends audio) now stops with a
   `Stream guard: ...` log line and the player goes back to stopped, instead of freezing the UI.
+- **Wi-Fi OFF crash fix (PR #63):** turning Wi-Fi OFF in [ SET ] while a radio stream (playing,
+  paused or just stopped) still had its connection open crashed the deck. The radio stream, any
+  station lookup and the voice-server connection now close first, and the radio stops with
+  "Wi-Fi off"; then Wi-Fi turns off (usually within a few hundred ms).
 
 ### Boot and voice sessions
 

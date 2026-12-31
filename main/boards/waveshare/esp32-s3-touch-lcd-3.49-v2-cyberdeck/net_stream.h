@@ -28,6 +28,15 @@ struct GetOptions {
 bool HttpGet(const std::string& url, std::string& body, std::string* error = nullptr,
              const GetOptions& options = GetOptions(), std::string* content_type = nullptr);
 
+// PR #63 (Wi-Fi OFF crash): BeginNetworkOff() makes every open stream / GET end
+// after its current read (a stream fails with "Wi-Fi off") and refuses new
+// connections; Busy() is true while any HTTP connection is still open or the
+// stream task is still running one. The board stops the station only once
+// Busy() is false. EndNetworkOff() allows connections again (Wi-Fi ON).
+void BeginNetworkOff();
+void EndNetworkOff();
+bool Busy();
+
 }  // namespace net
 
 // One online audio stream: a fetch task (core 0, PSRAM stack) downloads the

@@ -137,6 +137,15 @@ public:
      */
     void ResetProtocol();
 
+    // Main task. Lets the protocol close its sockets before the board takes
+    // the network interface down (OnNetworkDown(); the Disconnected event that
+    // follows finds nothing left to drop).
+    void PrepareNetworkDown() {
+        if (protocol_ != nullptr) {
+            protocol_->OnNetworkDown();
+        }
+    }
+
 private:
     Application();
     ~Application();

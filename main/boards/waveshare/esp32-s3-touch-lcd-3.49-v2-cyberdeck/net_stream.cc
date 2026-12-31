@@ -24,6 +24,11 @@ constexpr int kMaxReconnects = 6;
 constexpr size_t kMaxPlaylistBytes = 16 * 1024;
 constexpr int kAudioOpenTimeoutMs = 10000;  // PR #60: was 6 s (far-away radio CDNs)
 
+// PR #63: see net::BeginNetworkOff().
+std::atomic<bool> g_net_off{false};
+std::atomic<int> g_open_conns{0};
+std::atomic<bool> g_fetch_busy{false};
+
 inline TickType_t Ticks(uint32_t ms) {
     TickType_t t = pdMS_TO_TICKS(ms);
     return t > 0 ? t : 1;
@@ -69,6 +74,7 @@ struct Conn {
             esp_http_client_close(client);
             esp_http_client_cleanup(client);
             client = nullptr;
+            g_open_conns.fetch_sub(1);
         }
     }
     // One request, no redirects followed. False: connection failure.
@@ -76,6 +82,10 @@ struct Conn {
               int64_t range_from, std::string* error) {
         Close();
         headers.Clear();
+        if (g_net_off) {
+            if (error) *error = "Wi-Fi off";
+            return false;
+        }
         esp_http_client_config_t cfg = {};
         cfg.url = url.c_str();
         cfg.timeout_ms = timeout_ms;
@@ -92,6 +102,7 @@ struct Conn {
             if (error) *error = "http client init failed";
             return false;
         }
+        g_open_conns.fetch_add(1);  // until Close(): the socket may hold Wi-Fi buffers
         esp_http_client_set_header(client, "Accept", accept);
         if (icy) {
             esp_http_client_set_header(client, "Icy-MetaData", "1");
@@ -157,6 +168,11 @@ bool HttpGet(const std::string& start_url, std::string& body, std::string* error
         size_t total = 0;
         bool ok = true;
         while (total < options.max_bytes) {
+            if (g_net_off) {
+                ok = false;
+                if (error) *error = "Wi-Fi off";
+                break;
+            }
             int n = esp_http_client_read(conn.client, buf,
                                          static_cast<int>(std::min(kChunk, options.max_bytes - total)));
             if (n < 0) {
@@ -183,6 +199,10 @@ bool HttpGet(const std::string& start_url, std::string& body, std::string* error
     return false;
 }
 
+void BeginNetworkOff() { g_net_off = true; }
+void EndNetworkOff() { g_net_off = false; }
+bool Busy() { return g_open_conns.load() > 0 || g_fetch_busy.load(); }
+
 }  // namespace net
 
 // ============================================================== NetStream
@@ -191,6 +211,7 @@ struct NetStream::Shared {
     std::string url;
     bool live = false;
     std::atomic<bool> stop{false};
+    bool halted() const { return stop || g_net_off; }  // PR #63: Wi-Fi OFF ends it too
     std::atomic<bool> ready{false};
     std::atomic<bool> finished{false};
     std::atomic<bool> failed{false};
@@ -225,13 +246,13 @@ namespace {
 bool OpenAudio(NetStream::Shared& s, Conn& conn, std::string& url, int64_t range_from,
                stream_util::Format& fmt, std::string& error) {
     bool tried_plain = false;
-    for (int hop = 0; hop < kMaxHops && !s.stop; hop++) {
+    for (int hop = 0; hop < kMaxHops && !s.halted(); hop++) {
         if (!conn.Open(url, kAudioOpenTimeoutMs, "audio/mpeg, audio/aac, audio/*;q=0.8, */*;q=0.5", true,
                        range_from, &error)) {
             // PR #60: a live radio whose HTTPS connection fails (TLS / timeout,
             // e.g. Huaiji's CDN) gets one try over plain HTTP, same path.
             std::string plain = s.live && !tried_plain ? stream_util::PlainHttpFallback(url) : std::string();
-            if (plain.empty() || s.stop) {
+            if (plain.empty() || s.halted()) {
                 return false;
             }
             ESP_LOGW(TAG, "%s; retrying over plain HTTP", error.c_str());
@@ -296,12 +317,12 @@ void RunStream(NetStream::Shared& s) {
     stream_util::IcyDemux icy;
     ESP_LOGI(TAG, "Open %s (%s)", url.c_str(), s.live ? "live" : "file");
 
-    while (buf != nullptr && !s.stop) {
+    while (buf != nullptr && !s.halted()) {
         std::string error;
         stream_util::Format fmt = stream_util::Format::kUnknown;
         const int64_t from = s.live ? 0 : received;
         if (!OpenAudio(s, conn, url, from, fmt, error)) {
-            if (s.stop) break;
+            if (s.halted()) break;
             if (!s.ready || ++reconnects > kMaxReconnects) {
                 s.Fail(error.empty() ? "open failed" : error);
                 break;
@@ -317,7 +338,7 @@ void RunStream(NetStream::Shared& s) {
         if (!s.live && from > 0 && conn.status == 200) {
             // The server ignored Range: skip what we already have.
             int64_t skip = from;
-            while (skip > 0 && !s.stop) {
+            while (skip > 0 && !s.halted()) {
                 int n = esp_http_client_read(conn.client, reinterpret_cast<char*>(buf),
                                              static_cast<int>(std::min<int64_t>(kChunk, skip)));
                 if (n <= 0) break;
@@ -330,7 +351,7 @@ void RunStream(NetStream::Shared& s) {
         }
 
         bool eof = false;
-        while (!s.stop) {
+        while (!s.halted()) {
             // Room for a whole chunk? Files wait (back-pressure); live streams
             // read anyway and drop the newest audio while the player holds.
             const bool full = s.ring.free_space() < kChunk;
@@ -394,7 +415,7 @@ void RunStream(NetStream::Shared& s) {
             }
         }
         conn.Close();
-        if (eof || s.stop) {
+        if (eof || s.halted()) {
             break;
         }
         if (++reconnects > kMaxReconnects) {
@@ -408,7 +429,9 @@ void RunStream(NetStream::Shared& s) {
         s.Fail("out of memory");
     }
     heap_caps_free(buf);
-    if (!s.ready && !s.failed) {
+    if (g_net_off && !s.stop && !s.failed) {
+        s.Fail("Wi-Fi off");  // the player stops instead of waiting on a dead network
+    } else if (!s.ready && !s.failed) {
         s.Fail("stopped");
     }
     s.finished = true;
@@ -439,7 +462,9 @@ void FetchTask(void*) {
                 job->finished = true;
                 continue;
             }
+            g_fetch_busy = true;
             RunStream(*job);
+            g_fetch_busy = false;
         }
     }
 }
