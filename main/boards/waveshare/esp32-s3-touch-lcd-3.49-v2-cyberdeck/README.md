@@ -318,6 +318,11 @@ ES7210 reference channel. The Cyberdeck differences are:
   shape per stream. The serial log prints one `AAC: PCM ...` line per station and an underrun
   count on every `Stream buffered` line. Huaiji (never connected) is replaced by UFM 100.3, a
   Singapore Chinese-pop station on plain MP3 96 kbit/s.
+- **Calm stations, freeze guard (PR #62):** 988 FM, Hitz, Fly FM and ICRT (AAC+, they stuttered
+  and Hitz / Fly FM froze the deck) are replaced by four plain-MP3 128 kbit/s calm / ballad
+  stations: Mandopop Love Songs, Cantopop Love Songs, SomaFM Lush and SomaFM Folk Forward. A
+  stream the deck can't decode in real time (or that never sends audio) now stops with a
+  `Stream guard: ...` log line and the player goes back to stopped, instead of freezing the UI.
 
 ### Boot and voice sessions
 
@@ -874,8 +879,9 @@ are not supported. Wi-Fi must be on.
 - **Radio** (`self.audio.play_radio`, or **RADIO** on the MP3 tab): 21 built-in
   stations, all at or below 128 kbit/s (Cyberpunk / synthwave: Darksynth Radio,
   SomaFM Vaporwaves, DEF CON Radio, Space Station Soma, Synphaera, Groove Salad;
-  Malaysia: Hitz, 988 FM, Fly FM, BFM 89.9; Japan: J-Pop Powerplay, Shonan Beach
-  FM, Vocaloid Radio; Singapore / Taiwan: UFM 100.3, ICRT; UK: Capital FM, Heart
+  Calm / sad / soothing: Mandopop Love Songs, Cantopop Love Songs, SomaFM Lush,
+  SomaFM Folk Forward; Malaysia: BFM 89.9; Japan: J-Pop Powerplay, Shonan Beach
+  FM, Vocaloid Radio; Singapore: UFM 100.3; UK: Capital FM, Heart
   UK, Absolute; USA: KEXP, WNYC, Radio Paradise). Stations without a fixed URL,
   and anything else ("radio from Brazil", "jazz"), are looked up on the public
   [Radio Browser](https://www.radio-browser.info/) API by name, country or tag

@@ -309,7 +309,10 @@ void MusicPlayer::PlayerTask() {
     decoder_task_ = xTaskGetCurrentTaskHandle();
     Scan();
     Command c = {};
+    bool pumped_prev = false;  // PR #62: the last pass decoded without waiting
     while (true) {
+        const bool streak = pumped_prev;
+        pumped_prev = false;
         const bool have_source = file_ != nullptr || streaming_;
         if (!have_source || state_ != State::kPlaying) {
             // Stopped or paused: the ring keeps its audio for an instant resume.
@@ -350,7 +353,35 @@ void MusicPlayer::PlayerTask() {
             WaitForCommand(100);
             continue;
         }
-        if (!PumpAudio(codec)) {
+        // PR #62: this task (core 1, prio 6) outranks LVGL. A stream that never
+        // fills the ring (decoding slower than real time, or no audio at all)
+        // would never block: give core 1 one tick every 50 ms of decoding, and
+        // stop such a stream cleanly instead of freezing the deck.
+        int64_t t0 = esp_timer_get_time();
+        if (streaming_) {
+            if (!streak) {
+                decode_guard_.OnBlocked(t0);
+            } else if (decode_guard_.ShouldYield(t0)) {
+                vTaskDelay(Ticks(10));  // >= 1 tick (rule 11)
+                decode_guard_.CountYield();
+                t0 = esp_timer_get_time();
+                decode_guard_.OnBlocked(t0);
+            }
+        }
+        pump_audio_us_ = 0;
+        bool ok = PumpAudio(codec);
+        if (streaming_ && ok) {
+            const int64_t t1 = esp_timer_get_time();
+            const auto fault = decode_guard_.OnPump(t1, t1 - t0, pump_audio_us_);
+            if (fault != stream_util::DecodeGuard::Fault::kNone) {
+                ESP_LOGW(TAG, "Stream guard: %s (%d yields)", stream_util::DecodeFaultText(fault),
+                         decode_guard_.yields());
+                SetStreamError(stream_util::DecodeFaultText(fault));
+                ok = false;
+            }
+        }
+        pumped_prev = true;
+        if (!ok) {
             draining_ = true;
         }
     }
@@ -370,6 +401,12 @@ bool MusicPlayer::StreamGate() {
     }
     if (buffering_) {
         const size_t need = stream_live_ ? kLivePrebuffer : kStreamPrebuffer;
+        if (!stream_.ready() && !stream_.finished() && decode_guard_.OpenExpired(esp_timer_get_time())) {
+            // PR #62: a connect / redirect chain that never delivers audio.
+            SetStreamError("no audio 20 s after opening: stream stopped");
+            draining_ = true;
+            return false;
+        }
         if (!stream_.finished() && (!stream_.ready() || stream_.available() < need)) {
             WaitForCommand(50);
             return false;
@@ -863,6 +900,7 @@ void MusicPlayer::OpenStream() {
     aac_shape_logged_ = false;
     aac_shape_.Reset();
     stream_underruns_ = 0;
+    decode_guard_.Reset(esp_timer_get_time());  // PR #62
     base_ms_ = 0;
     frames_played_ = 0;
     decode_errors_ = 0;
@@ -1141,9 +1179,9 @@ bool MusicPlayer::PumpAudio(AudioCodec* codec) {
         int ch = std::max<int>(info.channel, 1);
         int rate = static_cast<int>(info.sample_rate);
         if (use_aac_) {
-            // PR #60 / #61: HE-AAC radio (988 FM, Hitz, Fly FM, ICRT). The decoder
-            // reports 0 Hz / 0 channels here, so the PCM's shape comes from the
-            // ADTS frame timing, locked once per stream (stream_util.h).
+            // PR #60 / #61: HE-AAC radio (Radio Browser lookups; PR #62 dropped the
+            // AAC presets). The decoder reports 0 Hz / 0 channels here, so the PCM's
+            // shape comes from the ADTS frame timing, locked once per stream.
             stream_util::AdtsHeader adts;
             if (stream_util::FindAdts(frame_start, raw.consumed, adts)) {
                 const size_t values = frame.decoded_size / sizeof(int16_t);
@@ -1209,6 +1247,7 @@ void MusicPlayer::Output(AudioCodec* codec, const int16_t* mono, size_t samples)
         return;
     }
     frames_played_ += samples;
+    pump_audio_us_ += static_cast<int64_t>(samples) * 1000000 / src_rate_;  // PR #62
     const int dst_rate = codec->output_sample_rate();
     out_rate_ = dst_rate;
     const int16_t* data = mono;

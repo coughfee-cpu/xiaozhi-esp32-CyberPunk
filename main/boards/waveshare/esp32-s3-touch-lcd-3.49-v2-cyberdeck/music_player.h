@@ -238,6 +238,8 @@ private:
     bool aac_shape_logged_ = false;  // PR #61: one AAC shape line per stream, once locked
     stream_util::AacShapeLock aac_shape_;  // PR #61: one PCM shape per stream
     int stream_underruns_ = 0;             // PR #61: re-buffers since the stream opened
+    stream_util::DecodeGuard decode_guard_;  // PR #62: yields core 1, stops a stalled stream
+    int64_t pump_audio_us_ = 0;              // PR #62: PCM produced by the current PumpAudio call
     uint32_t base_ms_ = 0;        // elapsed at the last seek
     uint64_t frames_played_ = 0;  // source frames since the last seek
     int decode_errors_ = 0;
