@@ -170,6 +170,10 @@
 #define CYBERDECK_UI_HEIGHT     172
 #define CYBERDECK_STATUS_HEIGHT 22
 #define CYBERDECK_VIEW_HEIGHT   (CYBERDECK_UI_HEIGHT - CYBERDECK_STATUS_HEIGHT)  // 150
+// City Hub (PR #64): the tab strip leaves the top bar; a 640 x 150 city picture
+// with five building hitboxes opens each view, and every view has a "< HUB"
+// sign at the top bar's left (hub_layout.h). 0 = the old 5-tab top bar.
+#define CYBERDECK_HUB_UI        1
 
 // ---------------------------------------------------------------- Backlight (V2: GPIO42)
 // A dedicated LEDC timer/channel. LEDC_TIMER_0 / LEDC_CHANNEL_0 are what the

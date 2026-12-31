@@ -664,7 +664,7 @@ private:
             "disagree, no_drop) or light_sleep_reason. When asked how the last lock or standby "
             "went, read power.last_lock and report those numbers.",
             PropertyList(), [this](const PropertyList&) -> ReturnValue {
-                static const char* tabs[] = {"ANYA", "TAMA", "RPG", "MP3", "SET"};
+                static const char* tabs[] = {"ANYA", "TAMA", "RPG", "MP3", "SET", "HUB"};  // PR #64 hub
                 auto cfg = CyberdeckSettings::GetInstance().Get();
                 auto& behavior = AnyaBehaviorManager::GetInstance();
                 BatteryMonitor::Reading battery;
@@ -674,7 +674,7 @@ private:
                 cJSON* root = cJSON_CreateObject();
                 int tab = display_ != nullptr ? static_cast<int>(display_->active_tab()) : 0;
                 cJSON_AddStringToObject(root, "active_tab",
-                                        tabs[(tab >= 0 && tab < 5) ? tab : 0]);
+                                        tabs[(tab >= 0 && tab < 6) ? tab : 0]);
                 cJSON_AddNumberToObject(root, "battery_percent", battery.percent);
                 cJSON_AddNumberToObject(root, "battery_mv", battery.millivolts);
                 cJSON_AddBoolToObject(root, "charging", battery.charging);
