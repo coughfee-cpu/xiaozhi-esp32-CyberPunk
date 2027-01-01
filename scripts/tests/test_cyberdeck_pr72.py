@@ -416,7 +416,7 @@ class Pr72WiringTest(unittest.TestCase):
 
     def test_hash_skipped_while_animating(self):
         tick = body(read("rpg_page.cc"), "void RpgPage::Tick()")
-        self.assertIn("if (!rpg::profile::NeedHash(idle_redraw(), still_ticks_))", tick)
+        self.assertIn("if (!hash_policy_.Want(idle_redraw(), still_ticks_))", tick)
         self.assertIn("profile_.Add(rpg::profile::kLane", tick)
         self.assertIn("RpgArtDiag(rpg_page_)", read("cyberdeck_display.cc"))
 

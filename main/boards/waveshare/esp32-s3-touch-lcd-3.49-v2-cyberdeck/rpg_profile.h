@@ -23,6 +23,7 @@ public:
         if (v > max_[s]) max_[s] = v;
     }
     void CountHashSkip() { hash_skips_++; }
+    void CountHashSame() { hash_same_++; }  // PR #74: a hash that saved a flush
     void CountTick() { ticks_++; }
     // ", rpg ms upd 0.4/1 lane 6.1/9 hud 1.2/2 hash 3.0/3 (skip 41/60)" and
     // a new window. Stages with no sample print "-".
@@ -39,15 +40,15 @@ public:
             }
         }
         if (n > 0 && static_cast<size_t>(n) < size) {
-            n += snprintf(out + n, size - n, " (hash skip %u/%u)", static_cast<unsigned>(hash_skips_),
-                          static_cast<unsigned>(ticks_));
+            n += snprintf(out + n, size - n, " (hash skip %u/%u) same %u", static_cast<unsigned>(hash_skips_),
+                          static_cast<unsigned>(ticks_), static_cast<unsigned>(hash_same_));
         }
         Reset();
         return n;
     }
     void Reset() {
         for (int s = 0; s < kStages; s++) sum_[s] = n_[s] = max_[s] = 0;
-        hash_skips_ = ticks_ = 0;
+        hash_skips_ = ticks_ = hash_same_ = 0;
     }
     uint32_t max_us(Stage s) const { return s < kStages ? max_[s] : 0; }
     uint32_t count(Stage s) const { return s < kStages ? n_[s] : 0; }
@@ -58,6 +59,7 @@ private:
     uint32_t max_[kStages] = {};
     uint32_t hash_skips_ = 0;
     uint32_t ticks_ = 0;
+    uint32_t hash_same_ = 0;
 };
 
 // PR #72: hashing the 192 KB view (to skip an unchanged frame) only pays off
@@ -72,6 +74,47 @@ constexpr int kHashAfterStillTicks = 25;
 constexpr bool NeedHash(bool idle_redraw, int still_ticks) {
     return idle_redraw || still_ticks >= kHashAfterStillTicks;
 }
+
+// PR #74: the PR #73 board log still hashed 284 of 591 ticks with the wake
+// word parked (offline): standing still for 1 s turned NeedHash on, and it
+// stayed on while mobs / NPC bobs kept changing the frame, so most of those
+// 2.6 ms hashes saved nothing. HashPolicy keeps NeedHash's rule but backs off
+// kHashBackoffTicks (1 s) after kHashMissRun changed frames in a row outside
+// the idle throttle: a truly still view keeps skipping flushes every tick,
+// an animated "still" view pays at most one hash a second.
+constexpr int kHashMissRun = 3;
+constexpr int kHashBackoffTicks = 25;
+class HashPolicy {
+public:
+    bool Want(bool idle_redraw, int still_ticks) {
+        if (!NeedHash(idle_redraw, still_ticks)) {
+            misses_ = 0;
+            backoff_ = 0;
+            return false;
+        }
+        if (idle_redraw) return true;
+        if (backoff_ > 0) {
+            backoff_--;
+            return false;
+        }
+        return true;
+    }
+    void Result(bool idle_redraw, bool changed) {
+        if (idle_redraw || !changed) {
+            misses_ = 0;
+            return;
+        }
+        if (++misses_ >= kHashMissRun) {
+            misses_ = 0;
+            backoff_ = kHashBackoffTicks;
+        }
+    }
+    int backoff() const { return backoff_; }
+
+private:
+    int misses_ = 0;
+    int backoff_ = 0;
+};
 
 }  // namespace rpg::profile
 

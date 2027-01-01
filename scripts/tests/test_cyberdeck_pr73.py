@@ -300,7 +300,8 @@ static void TestJumpCarry() {
         assert(e.air_carry() == 0);
         while (!e.on_ground()) e.Update(20);
         assert(e.player_x() == x1);
-        // Opposite key in the air takes over.
+        // Opposite key in the air takes over while held; PR #74: it cancels
+        // the carry, so releasing it in the air stops (no latch).
         e.SetHold(dir < 0 ? kHoldLeft : kHoldRight);
         e.Update(100);
         e.SetHold(0);
@@ -308,8 +309,10 @@ static void TestJumpCarry() {
         e.Update(60);
         e.SetHold(dir < 0 ? kHoldRight : kHoldLeft);
         e.Update(20);
-        assert(e.air_carry() == -dir && e.vx() * -dir > 0);
+        assert(e.air_carry() == 0 && e.vx() * -dir > 0);
         e.SetHold(0);
+        e.Update(20);
+        assert(e.on_ground() || e.vx() == 0);
         while (!e.on_ground()) e.Update(20);
     }
     // Released too long ago (> kJumpCarryMs): no carry.

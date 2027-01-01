@@ -215,6 +215,7 @@ void RpgPage::FillSdArt(const Engine& eng) {
         held_zone_ = eng.zone();
         for (auto& h : held_mob_) h[0] = 0;
         for (auto& h : held_npc_) h[0] = 0;
+        for (auto& l : npc_logged_) l = 0;
     }
     // Hero: the first candidate that isn't missing (Novice fallbacks in order).
     bool hero_found = false;
@@ -270,13 +271,23 @@ void RpgPage::FillSdArt(const Engine& eng) {
     for (int r = 0; r < kNpcRoles; r++) {
         bool here = false;
         for (int i = 0; i < kMaxNpcSpots; i++) here = here || (eng.npc(i).active && eng.npc(i).role == r);
+        assets_.npc_wait[r] = false;
         if (!here || !index::NpcSpritePath(r, path, sizeof(path))) {
             held_npc_[r][0] = 0;
             assets_.sd_npc[r] = render::Img{};
             continue;
         }
-        assets_.sd_npc[r] =
-            c.SpriteHeld(path, false, held_npc_[r], sizeof(held_npc_[r]), &img) ? take(img) : render::Img{};
+        if (c.SpriteHeld(path, false, held_npc_[r], sizeof(held_npc_[r]), &img)) {
+            assets_.sd_npc[r] = take(img);
+            continue;
+        }
+        assets_.sd_npc[r] = render::Img{};
+        // PR #74 (rule 35): an NPC whose file may still load is drawn as
+        // nothing, never as the built-in figure swapped a moment later; only a
+        // confirmed missing / bad file (or no card) falls back, and says so.
+        const assets::LoadState st = c.StateOf(path);
+        assets_.npc_wait[r] = st != assets::LoadState::kMissing;
+        if (st == assets::LoadState::kMissing) LogNpcFallback(r, 1);
     }
     // PR C: the backdrop holds dark while the zone's map streams in (at most
     // render::MapFade::kHoldMaxMs), then the map fades in; missing = procedural.
@@ -720,6 +731,38 @@ void RpgPage::ReleaseIfLifted(uint32_t now) {
     }
 }
 
+// PR #74: which source moved the hero while no direction was held. Summed for
+// `UI frame`; a line is logged (at most every 2 s) whenever anything but a
+// jump / ledge carry did it, so the board log names the source at once.
+void RpgPage::AddIdleMotion(const MoveStats& m) {
+    auto add = [](uint16_t& a, uint16_t b) { a = static_cast<uint16_t>(a + b); };
+    add(move_stats_.idle_carry, m.idle_carry);
+    add(move_stats_.idle_knock, m.idle_knock);
+    add(move_stats_.idle_evade, m.idle_evade);
+    add(move_stats_.idle_other, m.idle_other);
+    add(move_stats_.knock_steps, m.knock_steps);
+    if (m.idle_carry + m.idle_knock + m.idle_evade + m.idle_other != 0) move_stats_.last_idle_vx = m.last_idle_vx;
+    const uint32_t now = lv_tick_get();
+    if (m.idle_other + m.idle_knock + m.idle_evade == 0 || now - idle_log_ms_ < 2000) return;
+    idle_log_ms_ = now;
+    const char* src = m.idle_other  ? "other"
+                      : m.idle_knock ? "knockback"
+                                     : "evade";
+    ESP_LOGI(TAG, "RPG move: vx %d px/s with no direction held (source %s; carry %u knock %u evade %u other %u)",
+             m.last_idle_vx, src, unsigned(m.idle_carry), unsigned(m.idle_knock), unsigned(m.idle_evade),
+             unsigned(m.idle_other));
+}
+
+// PR #74: once per NPC role per zone, when its SD art is missing / bad (the
+// cache's own "UI diag: RPG asset ..." line names the files it tried).
+void RpgPage::LogNpcFallback(int role, int state) {
+    if (role < 0 || role >= kNpcRoles || npc_logged_[role] == state) return;
+    npc_logged_[role] = static_cast<int8_t>(state);
+    ESP_LOGI(TAG, "UI diag: RPG asset npc_%s (%s) -> built-in NPC art (file missing or rejected, see the "
+                  "cache line above; alias npc_%s= or npcs/n_%03d.bin)",
+             kNpcRoleTable[role].key, kNpcRoleTable[role].name, kNpcRoleTable[role].key, role + 1);
+}
+
 void RpgPage::Tick() {
     if (frame_ == nullptr || !RpgGame::GetInstance().loaded()) return;
     if (!RpgCache::GetInstance().ready()) {
@@ -747,6 +790,9 @@ void RpgPage::Tick() {
     }
     ReleaseIfLifted(now_ms);
     ApplyInput();  // a held direction / ATTACK reaches every step
+    if (input_.active() == controls::Control::kNone && input_.HoldAt(now_ms) != 0) {
+        move_stats_.idle_tap = static_cast<uint16_t>(move_stats_.idle_tap + 1);  // PR #74: short-tap walk
+    }
     UiRequest req = UiRequest::kNone;
     int zone = 0, cls = 0, tier = 0, wpn = kNoItem;
     uint32_t accent = 0;
@@ -793,6 +839,7 @@ void RpgPage::Tick() {
             move_stats_.vx_against = static_cast<uint16_t>(move_stats_.vx_against + m.vx_against);
             move_stats_.screen_against = static_cast<uint16_t>(move_stats_.screen_against + m.screen_against);
             move_stats_.carried_jumps = static_cast<uint16_t>(move_stats_.carried_jumps + m.carried_jumps);
+            AddIdleMotion(m);
         }
         seq = eng.message_seq();
         if (seq != msg_seq_) snprintf(msg, sizeof(msg), "%s", eng.message());
@@ -896,7 +943,8 @@ void RpgPage::Tick() {
     // PR #48: FULL render redraws the whole screen per invalidation; skip a
     // view frame identical to the last one. PR #72 / #73: only worth hashing
     // (a 192 KB PSRAM read) in the idle throttle or after 1 s standing still.
-    if (!rpg::profile::NeedHash(idle_redraw(), still_ticks_)) {
+    // PR #74: HashPolicy backs off while a "still" view keeps changing.
+    if (!hash_policy_.Want(idle_redraw(), still_ticks_)) {
         profile_.CountHashSkip();
         lane_gate_.Reset();  // the next still frame is compared afresh
         lv_obj_invalidate(lane_);
@@ -905,5 +953,10 @@ void RpgPage::Tick() {
     const bool changed =
         lane_gate_.Changed(audioguard::HashFrame(frame_, static_cast<size_t>(art::kLaneW) * art::kLaneH), false);
     profile_.Add(rpg::profile::kHash, esp_timer_get_time() - t_hash);
-    if (changed) lv_obj_invalidate(lane_);
+    hash_policy_.Result(idle_redraw(), changed);
+    if (changed) {
+        lv_obj_invalidate(lane_);
+    } else {
+        profile_.CountHashSame();
+    }
 }

@@ -770,6 +770,7 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
         if (x < -art::kCell || x > kLaneW) continue;
         Img img = FrameOf(a.sd_npc[n.role], (tick / 10) & 1);
         bool mirror = false;
+        if (!img.ok() && a.npc_wait[n.role]) continue;  // PR #74: still loading
         if (!img.ok()) {
             img = a.npc[kNpcRoleTable[n.role].look % kNpcKinds][(tick / 10 + i) & 1];
         } else {
