@@ -324,7 +324,7 @@ class PlacementUnchangedTest(unittest.TestCase):
         cfg = board("config.h")
         self.assertRegex(cfg, r"#define LCD_SLEEP_ON_LOCK\s+0")
         self.assertIn("constexpr uint16_t kSaveVersion = 8;", board("tama_engine.h"))
-        self.assertIn("constexpr uint16_t kSaveVersion = 2;", board("rpg_save.h"))
+        self.assertIn("constexpr uint16_t kSaveVersion = 3;", board("rpg_save.h"))
         self.assertNotIn("esp_io_expander_reset", board("tca9554_latch.cc"))
         self.assertIn("RTC_NOINIT_ATTR uint32_t g_last_lock_words[sizeof(lockpwr::LockSummary) / 4];",
                       board("cyberdeck_power.cc"))

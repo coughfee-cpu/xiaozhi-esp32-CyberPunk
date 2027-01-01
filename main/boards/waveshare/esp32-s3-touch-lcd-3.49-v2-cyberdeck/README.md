@@ -981,112 +981,73 @@ Each event picks the `_master` or `_coughfee` variant at random. A plain
 - If touch comes out mirrored after the landscape rotation, change
   `DISPLAY_LANDSCAPE_ROTATION` to `LV_DISPLAY_ROTATION_270`.
 
-## RPG (Phases 4A + 4B)
+## RPG (v2 engine, PR B)
 
-A lane RPG on the `[ RPG ]` tab (640 × 150). All names are original.
+A side-view platformer RPG on the `[ RPG ]` tab (640 × 150). All names are original; every
+consumable is halal. PR B replaced the Phase 4 lane RPG (Metro zones, jobs 1-3, life skills,
+weather, chests, Safehouse) with the v2 engine; the screens are interim until PR C (maps / travel
+art) and PR D (equipment UI). Asset contract: [`docs/RPG_V2_ASSET_SPEC.md`](../../../../docs/RPG_V2_ASSET_SPEC.md).
 
-**Screen.** The left 430 px is the street: tap the left / right edge to walk (hold to keep
-walking), tap an NPC, kiosk, crate, scrap node or enemy to go there and use it. The right
-panel shows the zone, HP, the shared `¥` wallet (the TAMA credits), level / EXP and a green
-dot while your pet's good care buffs you. Below it: **ATK**, **SK1**, **SK2** (job skills with
-cooldown bars) and **DASH**. MENU opens the drawer (GEAR / ZONE / JOB / SKILL / HOME); the
-street pauses while it is open. A yellow number on MENU = step chests ready to open.
+**Screen.** The left 430 px is the map. Hold the left / right edge to walk, tap the upper middle
+to climb up / talk to an NPC / take a portal, the lower middle to climb down. The right panel
+shows the map, HP / MP, the shared `¥` wallet, level / EXP, a green care-buff dot and four
+buttons: **ATK**, **JUMP**, **SKILL**, **EVADE**. DOWN + JUMP on a ledge drops through it.
+MENU opens the drawer (GEAR / ZONE / JOB / STATS; a yellow dot = stat points to spend); the map
+pauses while it is open.
 
-**Fighting.** Enemies walk up and fight on their own; you auto-attack every 0.9 s. Every enemy
-strike is announced 1.2 s ahead with a red `!` and a filling bar: press **DASH** inside that
-window to dodge and counter-crit (250 % ATK + stun). A stun skill also cancels the strike.
-At 0 HP you wake up in Neon Alley at full HP; nothing is lost.
+**World.** `hub_city` and `camp_1..6` are safe zones: NPCs only (trainer, merchant, blacksmith,
+medic, gatekeeper, ...), no mobs, no loot. `map_1_1 .. map_6_3` (23 maps) have mobs and loot
+only, one-way ledges, ladders and ropes, and portals to the next map or the camp. A map opens at
+its `min_lvl`; from a map you can always go back to its camp or the hub. A knock-out sends you to
+the region's camp at full HP, nothing lost.
 
-**Zones and Metro.** Neon Alley (hub: ramen stall heals, Mod-Doc K fits your best cyberware,
-Fixer Mama-V changes jobs, the Merchant buys 10 scrap), Akiba Grid (boss: Scrapyard Goliath),
-Undercity Sewer (Lv 8 + the Goliath), Chrome Docks (Lv 15; boss: Dead-Grid Warden MK-IV),
-Sky-Spire (Lv 25 + the Warden). Travel at a Metro Kiosk; the end of a street starts a new
-patrol.
+**Combat.** Fixed 20 ms physics (gravity, coyote time, jump buffer, double jump from tier 1).
+EVADE: 0.35 s of invulnerability, 1.8 s cooldown. Mobs patrol, chase, wind up and hit on contact;
+a killed mob respawns in its slot after 4-8 s. Drops bounce, then fly to you within 72 px, or after
+2 s from anywhere on the map (a full bag leaves them on the ground).
 
-**Hero.** Each job has its own pixel-art figure (24 px wide, 1 px dark outline, 3+ tones per
-material) with idle, 4-frame walk, 2-frame attack (swing smear or muzzle flash), dash (with
-after-images) and hurt poses; the equipped weapon is drawn in the hand, tinted by rarity.
-Tier 2 adds glowing trim, Tier 3 a cape and a glowing chest core.
+**Classes.** Every character starts as a **Novice**: any Common weapon (numbers 001-030) of any
+class plus every consumable. At Lv 10 in `hub_city` (the trainer) pick a class; from then on you
+can equip every rarity of that class's weapons only:
 
-**Jobs (Phase 4B).** Merc, Decker, Techie, Medtech, Scav, two skills each. At Lv 10 a job can be
-promoted to Tier 2, at Lv 25 to Tier 3 (MENU > JOB, or talk to Fixer Mama-V): more HP / ATK /
-crit, stronger skills with shorter cooldowns (`+` / `++` on the buttons). Level, gear and bag are
-kept, and each job keeps its own tier. COLOSSEUM trophies from the TAMA tab add up to +4 ATK from
-Tier 2 on (prestige; nothing is locked behind them).
+| Class | Stat | Tier 1 (Lv 10, hub) | Tier 2 (Lv 30, hub / camp) | Tier 3 (Lv 60, safe zone) |
+|-------|------|---------------------|----------------------------|---------------------------|
+| Vanguard | STR | Vanguard | Ironclad | Aegis Lord |
+| Striker | DEX | Striker | Deadeye | Storm Ranger |
+| Cipher | INT | Cipher | Arcanist | Grand Oracle |
+| Ghost | LUK | Ghost | Nightblade | Phantom Reaper |
 
-**Life skills (SKILL tab).** Athletics (real steps: max HP and a shorter DASH cooldown),
-Cooking, Bio-Botany (herb planters on combat streets), Crafting, Tech/Modding (chips from drones,
-specters and the Warden) and Scavenging (scrap nodes, crates), Lv 1-50. Tap a skill to make your
-steps train it too (+5 XP per 100 steps). Cooking (Neon Alley) turns herbs + scrap into halal
-TAMA dishes that go straight to the pet's FEED stock. GEAR > CRAFT upgrades a weapon (scrap) or
-cyberware (chips) by +1 power, or builds a blueprint into a Safehouse piece.
+Each level gives 5 AP (STATS tab) and 1 SP. The hero sprite comes from
+`rpg_assets/hero/h_novice.bin` (fallbacks `h_van_0`, `h_str_0`, `h_cip_0`, `h_gho_0`) or
+`h_<van|str|cip|gho>_<1..3>.bin`; the equipped weapon from `items/w_<cls>_<001..100>.bin`,
+anchored to the hand per class and tier and mirrored with the facing. Missing files = procedural
+art.
 
-**Daily step chests.** At 1,000 / 3,000 / 5,000 steps a chest opens in SKILL (or by voice):
-materials + EXP; a Mil-Spec+ item (maybe a snack for Anya); a Prototype+ item with Relic odds
-and a blueprint chance. Each opens once a day; chests never give coins (the pet keeps the step
-coins).
-
-**Weather and events.** Each 3-hour block of the local day has a weather (Clear Night, Neon Rain
-+10 % drops, Acid Smog +15 % EXP and slower foes, Data Storm faster skills but harder hits), the
-same all day for everyone. Every few minutes of play a world event can start: a roving merchant
-sale (double CR for scrap), a supply drop, a courier bird with a gift, an Overload Rogue bounty, or
-on festival days a crossover (+20 % EXP). Events and their chime only run while the tab is open and
-the screen is awake; the chime uses the TAMA sound rules (no voice chat, music, SD clip or DND).
-
-**Age.** With a set clock your runner ages: Youth (faster life skills), Prime (7 days), Veteran
-(30, more HP / crit), Chromed Legend (90). Time away counts up to 7 days at once; no permadeath.
-
-**Safehouse (HOME tab).** Three spots (left / back / right) by the Neon Alley door hold furniture
-you own in TAMA HOME > FURN or built from blueprints (the same 12-piece catalogue, no head items).
-The back piece's colour tints the ANYA tab's HUD frame. REST there: full HP and +ATK for 3 minutes
-(more pieces, more ATK).
-
-**Loot.** Salvage 65 %, Mil-Spec 22 %, Prototype 9 %, Black-Market 3.2 %, Relic 0.8 %; the
-50th elite / boss kill without a Relic always drops one. GEAR: tap a tile, then EQUIP /
-UNEQUIP, or GIVE ANYA for a Data-Snack (+15 affection). SALVAGE ALL turns unequipped grey +
-green gear into scrap and credits.
+**Loot.** 6 rarities by item number (Common 1-30 ... Mythic 97-100), weighted by the map's region
+tier (`rpg_loot_types.h`). GEAR: tap a slot, then EQUIP / USE / GIVE ANYA (a consumable, +15
+affection) or UNEQUIP; SALVAGE turns unequipped Common / Uncommon weapons into scrap and credits.
 
 **Shared progress.** Credits go to the TAMA wallet (daily cap 250 from the RPG). A pet in good
-care gives +10 % EXP, +5 % crit and better drop odds; every 100 real steps give +10 Athletics XP
-(more max HP).
+care gives +10 % EXP and +5 % crit; every 100 real steps give +10 Athletics XP (more max HP).
 
-**Saves.** NVS namespace `rpg`, mirrored to `/sdcard/save/rpg.sav` (save v2, 256 bytes; a v1
-save from Phase 4A loads with everything kept); restored from the card only if NVS has none (e.g.
-after a full flash). Saved on zone changes, level-ups, bosses, equips, salvage, crafting, cooking,
-chests, promotions, Safehouse changes, rests, the end of a fight and power-off. `tama.sav` is not
-touched.
+**Saves.** NVS namespace `rpg`, mirrored to `/sdcard/save/rpg.sav` (save **v3**, 320 bytes).
+Phase 4 saves (v1 184 bytes, v2 256 bytes) migrate on load: level, EXP, HP, coins, kills, steps and
+the items that map to v2 keys are kept (weapons by kind / rarity, Data-Snacks as consumables,
+cyberware / materials as scrap); the character becomes a Novice in `hub_city` with 5 AP per past
+level. A brand-new Lv 1 Novice counts as "fresh" for the card restore (rule 55), so a full flash
+never overwrites the card's progress. `tama.sav` is not touched.
 
-**Optional art** (`scripts/convert_rpg_sprites.py`, run on your PC with your own licensed
-sheets; never commit them or the output):
+**Optional art** (RPGS v1, see the spec): make the files with your own tools and check a card
+folder with `python3 scripts/rpg_v2_format.py check out_sd/rpg_assets`. The old Phase 4
+converter (`scripts/convert_rpg_sprites.py`, TMA1 + `index.txt`) is retired; old files on the card
+are ignored.
 
-```bash
-python3 scripts/convert_rpg_sprites.py --preset weapons_scifi my_weapons.png --out out_sd
-```
+**MCP.** `self.cyberdeck.get_status` has an `rpg` summary (map, class / tier title, level, HP,
+weapon, care buff, SD art counts, credits today / 250); `self.rpg.get_status` returns the full
+state (stats, AP / SP, inventory, `can_advance`). `self.rpg.action` does `travel` (map id / name /
+`hub` / `camp`), `rest` (safe zones), `salvage` and `advance` (class name or 1-4).
+`self.rpg.claim_chests` stays registered but answers that chests are retired in RPG v2.
 
-Presets: `weapons_scifi`, `weapons_fantasy`, `weapons_compact`, `weapons_scrap`, `npcs_town`,
-`npcs_civilians`, `npcs_union`, plus `heroes` (each row of up to 11 poses in the hero pose order ->
-`hero/hero_00.bin`, or `--ids hero_merc,hero_decker,...`) and `enemies` (rows -> `enemy_00`..`05`,
-`boss_00`, `boss_01`, three frames each) (the weapon / NPC presets skip its sheet's credit / header area). Auto slicing
-splits pieces on real pixel gaps only (`--merge-gap N`, default 0), splits figures inside each
-white divider box, and skips anything bigger than one sprite unless `--allow-large`. Tight icon
-sheets can use a uniform grid (`--grid 16x16 --gap 2 --offset X,Y`, or `--cols 8`). Check the
-result with `--debug-overlay boxes.png` (numbered boxes on your sheet) and `--preview p.png` (4x,
-labelled). Fix a bad crop with `--dump-manifest boxes.json`, edit the boxes, then re-run with
-`--manifest boxes.json`. Each written item is printed with its source box, scale and output
-size, and warnings flag merged-looking or too-small crops. Copy `out_sd/rpg_assets/` to the card.
-It writes `index.txt` (`id=path [left|right]`), `weapons/wpn_NN.bin` (24 × 24),
-`weapons/proj_NN.bin` (16 × 16; drawn pointing left unless `index.txt` tags the entry
-`right`, and flipped to point where it flies), `weapons/fx_exp_*.bin` and `npcs/<id>.bin` (three 32 × 32
-frames), `hero/<id>.bin` (up to 11 × 32 × 32) and `enemies/<id>.bin` (idle | step |
-telegraph). `/sdcard/maps/zone_1.bin` .. `zone_5.bin` (TMA1, 96 px high) replace the far skyline.
-Anything missing is drawn procedurally.
-
-**MCP.** `self.cyberdeck.get_status` has an `rpg` summary (zone, job / tier, level, age, weather,
-event, chests ready, life skills, Safehouse slots, pity, care buff, SD art counts, credits today /
-250); `self.rpg.get_status` returns the full state. `self.rpg.claim_chests` opens today's chests and
-`self.rpg.action` does `travel` (zone), `rest`, `salvage`, `promote` or `cook` (dish name).
-
-**Not yet tested on hardware (Phase 4B):** the hero art at 2× on the panel, drawer tabs and
-scrolling, chest / promotion / event chimes, Safehouse rendering and the ANYA accent, SD hero /
-enemy strips, the v1 -> v2 save migration on a real NVS / card, aging across real reboots, and
-voice actions.
+**Not yet tested on hardware (PR B):** the platformer controls and frame rate on the panel, SD
+hero / weapon / mob / NPC / map loading and the PSRAM cache budget, the v1 / v2 -> v3 migration on
+a real NVS / card, and the voice actions.

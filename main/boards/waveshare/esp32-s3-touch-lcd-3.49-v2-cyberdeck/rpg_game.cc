@@ -14,7 +14,7 @@
 
 #include "save_guard.h"
 #include "save_mirror.h"
-#include "tama_data.h"
+#include "rpg_cache.h"
 #include "tama_earn.h"
 #include "tama_game.h"
 
@@ -69,8 +69,8 @@ void RpgGame::Load() {
     }
     engine_.Seed(static_cast<uint32_t>(esp_random()));
     engine_.Load(s);
-    ESP_LOGI(TAG, "%s: Lv %d %s in %s", from_nvs ? "Loaded" : restored ? "Restored from microSD" : "New character",
-             engine_.level(), engine_.job_title(), rpg::kZoneTable[s.zone].name);
+    ESP_LOGI(TAG, "%s: Lv %d %s in %s (save v%d)", from_nvs ? "Loaded" : restored ? "Restored from microSD" : "New character",
+             engine_.level(), engine_.title(), engine_.zone_def().name, rpg::kSaveVersion);
     loaded_flag_.store(true);
     if (restored) {
         SaveBlob(engine_.save());  // NVS gets the card's copy back
@@ -136,48 +136,21 @@ int RpgGame::Service(uint32_t daily_steps, int32_t today) {
     // TAMA's lock first, never nested inside ours.
     const TamaGame::RpgLink link = TamaGame::GetInstance().GetRpgLink();
     credits_today_.store(link.earn_rpg);
-    int minute = -1;
-    uint32_t epoch = 0;
-    if (today != 0) {
-        const time_t now = time(nullptr);
-        struct tm tm_now;
-        localtime_r(&now, &tm_now);
-        minute = tm_now.tm_hour * 60 + tm_now.tm_min;
-        epoch = static_cast<uint32_t>(now);
-    }
     int coins = 0, affection = 0;
     bool save = false;
     rpg::SaveData snapshot;
-    rpg::FoodGift gifts[8];
-    int n_gifts = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         engine_.SetCareBuff(link.good_care);
-        engine_.SetOwnedFurniture(link.furniture);
-        engine_.SetPrestige(link.trophies);
-        engine_.SetClock(today, minute < 0 ? 0 : minute, epoch);
         engine_.FeedSteps(daily_steps, today);
         coins = engine_.TakePendingCoins() + unpaid_coins_;
         unpaid_coins_ = 0;
         affection = engine_.TakePendingAffection();
-        if (link.loaded) {
-            while (n_gifts < 8 && engine_.TakeFoodGift(gifts[n_gifts])) n_gifts++;
-        }
         if (engine_.save_wanted()) {
             engine_.ClearSaveWanted();
             snapshot = engine_.save();
             save = true;
         }
-    }
-    if (n_gifts > 0) {
-        // Cooked dishes go into the pet's FEED stock (a normal TAMA save).
-        TamaGame::GetInstance().Do([&](tama::Engine& e) {
-            int given = 0;
-            for (int i = 0; i < n_gifts; i++) given += e.GiveFood(gifts[i].snack != 0, gifts[i].id) ? 1 : 0;
-            tama::Result r;
-            r.ok = given > 0;
-            return r;
-        });
     }
     if (coins > 0) {
         // Shared wallet: through the pet engine's capped earn::kRpg source. An
@@ -204,6 +177,21 @@ int RpgGame::Service(uint32_t daily_steps, int32_t today) {
     return affection;
 }
 
+namespace {
+// A class by name ("vanguard", "striker", ...) or 1..4; Novice = -1.
+int ClassArg(const char* g) {
+    for (int c = 1; c < rpg::kPlayerClasses; c++) {
+        const rpg::ClassInfo& ci = rpg::kClassTable[c];
+        for (const char* t : ci.titles) {
+            if (g[0] != 0 && ContainsNoCase(t, g)) return c;
+        }
+        if (strcasecmp(g, ci.key) == 0) return c;
+    }
+    if (g[0] >= '1' && g[0] <= '4' && g[1] == 0) return g[0] - '0';
+    return -1;
+}
+}  // namespace
+
 bool RpgGame::Action(const char* action, const char* arg, char* msg, int size) {
     if (msg == nullptr || size <= 0) return false;
     msg[0] = 0;
@@ -216,48 +204,40 @@ bool RpgGame::Action(const char* action, const char* arg, char* msg, int size) {
     std::lock_guard<std::mutex> lock(mutex_);
     rpg::Engine& e = engine_;
     bool ok = false;
-    if (strcasecmp(a, "claim_chests") == 0) {
-        ok = e.ClaimChests() > 0;
+    if (strcasecmp(a, "claim_chests") == 0 || strcasecmp(a, "cook") == 0) {
+        snprintf(msg, static_cast<size_t>(size), "'%s' was retired in RPG v2 (hunt maps for loot instead)", a);
+        return false;
     } else if (strcasecmp(a, "travel") == 0) {
-        int z = -1;
-        for (int i = 0; i < rpg::kZones && z < 0; i++)
-            if (strcasecmp(g, rpg::kZoneTable[i].name) == 0 || ContainsNoCase(rpg::kZoneTable[i].name, g)) z = i;
-        if (z < 0 && g[0] >= '1' && g[0] <= '5' && g[1] == 0) z = g[0] - '1';
-        if (z < 0 || g[0] == 0) {
+        int z = rpg::ZoneIndex(g);
+        for (int i = 0; i < rpg::v2::kZones && z < 0 && g[0] != 0; i++) {
+            if (strcasecmp(g, rpg::v2::kZoneDefs[i].name) == 0 || ContainsNoCase(rpg::v2::kZoneDefs[i].name, g)) z = i;
+        }
+        if (z < 0 && (strcasecmp(g, "hub") == 0 || strcasecmp(g, "city") == 0)) z = rpg::v2::kHubIndex;
+        if (z < 0 && strcasecmp(g, "camp") == 0) {
+            const rpg::v2::MapZoneDef* camp = rpg::v2::CampOf(e.zone_def().region_id);
+            z = camp != nullptr ? static_cast<int>(camp - rpg::v2::kZoneDefs) : rpg::v2::kHubIndex;
+        }
+        if (z < 0) {
             snprintf(msg, static_cast<size_t>(size), "Unknown zone '%s'", g);
             return false;
         }
-        ok = e.Travel(static_cast<rpg::Zone>(z));
+        ok = e.Travel(z);
     } else if (strcasecmp(a, "rest") == 0) {
         ok = e.Rest();
     } else if (strcasecmp(a, "salvage") == 0) {
         const int n = e.SalvageAll();
         ok = n > 0;
         if (!ok) snprintf(msg, static_cast<size_t>(size), "Nothing to salvage");
-    } else if (strcasecmp(a, "promote") == 0) {
-        ok = e.Promote();
-    } else if (strcasecmp(a, "cook") == 0) {
-        int r = -1;
-        for (int i = 0; i < rpg::kRecipes && r < 0; i++) {
-            const rpg::Recipe& rc = rpg::kRecipeTable[i];
-            const char* name = rc.snack ? tama::SnackInfo(rc.id).name : tama::MealInfo(rc.id).name;
-            if (g[0] != 0 && ContainsNoCase(name, g)) r = i;
-        }
-        if (r < 0 && g[0] >= '1' && g[0] <= '9' && g[1] == 0) r = g[0] - '1';
-        if (r < 0 || r >= rpg::kRecipes) {
-            // No (valid) name: the best recipe that can be cooked now.
-            for (int i = rpg::kRecipes - 1; i >= 0 && r < 0; i--)
-                if (e.CanCook(i)) r = i;
-        }
-        if (r < 0) {
-            char why[32] = "";
-            e.CanCook(0, why, sizeof(why));
-            snprintf(msg, static_cast<size_t>(size), "Can't cook: %s", why[0] ? why : "missing ingredients");
+    } else if (strcasecmp(a, "promote") == 0 || strcasecmp(a, "advance") == 0) {
+        int c = ClassArg(g);
+        if (c < 0) c = static_cast<int>(e.cls());
+        if (e.tier() == 0 && c <= 0) {
+            snprintf(msg, static_cast<size_t>(size), "Pick a class: vanguard, striker, cipher or ghost");
             return false;
         }
-        ok = e.Cook(r);
+        ok = e.Advance(static_cast<rpg::PlayerClass>(c));
     } else {
-        snprintf(msg, static_cast<size_t>(size), "Unknown action '%s' (travel, rest, salvage, promote, cook)", a);
+        snprintf(msg, static_cast<size_t>(size), "Unknown action '%s' (travel, rest, salvage, advance)", a);
         return false;
     }
     if (msg[0] == 0) snprintf(msg, static_cast<size_t>(size), "%s", e.message());
@@ -280,35 +260,27 @@ void RpgGame::FlushNow() {
 void RpgGame::AddCommon(cJSON* o, const rpg::Engine& e) const {
     const rpg::SaveData& s = e.save();
     char buf[48];
-    cJSON_AddStringToObject(o, "zone", rpg::kZoneTable[s.zone].name);
-    cJSON_AddStringToObject(o, "job", e.job_title());
-    cJSON_AddStringToObject(o, "job_line", rpg::kJobTable[s.job].tiers[0]);
-    cJSON_AddNumberToObject(o, "tier", e.tier() + 1);
+    cJSON_AddStringToObject(o, "zone", e.zone_def().name);
+    cJSON_AddStringToObject(o, "zone_id", e.zone_def().id);
+    cJSON_AddBoolToObject(o, "safe_zone", e.in_safe_zone());
+    cJSON_AddStringToObject(o, "job", e.title());
+    cJSON_AddStringToObject(o, "class", rpg::ClassOf(e.cls()).titles[e.cls() == rpg::PlayerClass::kNovice ? 0 : 1]);
+    cJSON_AddNumberToObject(o, "tier", e.tier());
     cJSON_AddNumberToObject(o, "level", s.level);
     cJSON_AddNumberToObject(o, "hp", e.hp());
     cJSON_AddNumberToObject(o, "max_hp", e.max_hp());
-    cJSON_AddStringToObject(o, "weapon",
-                            s.weapon == rpg::kEmpty ? "bare hands" : rpg::ItemName(s.inv[s.weapon], buf, sizeof(buf)));
-    cJSON_AddStringToObject(o, "age_stage", rpg::kAgeNames[static_cast<int>(e.age_stage())]);
-    cJSON_AddStringToObject(o, "weather", rpg::kWeatherNames[static_cast<int>(e.weather())]);
-    cJSON_AddStringToObject(o, "active_event", rpg::kEventNames[static_cast<int>(e.active_event())]);
-    cJSON_AddNumberToObject(o, "chests_ready", e.chests_ready_count());
-    cJSON* life = cJSON_AddObjectToObject(o, "life_skills");
-    for (int k = 0; k < rpg::kLifeSkills; k++) {
-        cJSON_AddNumberToObject(life, rpg::kLifeSkillNames[k], e.life_level(static_cast<rpg::LifeSkill>(k)));
-    }
-    cJSON* slots = cJSON_AddArrayToObject(o, "safehouse_slots");
-    for (int i = 0; i < rpg::kSafeSpots; i++) {
-        const int p = s.safehouse[i];
-        cJSON_AddItemToArray(slots, cJSON_CreateString(p < 0 ? "empty" : tama::FurnName(p)));
-    }
-    cJSON_AddNumberToObject(o, "pity", s.pity);
-    cJSON_AddNumberToObject(o, "pity_left", e.pity_left());
+    cJSON_AddNumberToObject(o, "mp", e.mp());
+    cJSON_AddNumberToObject(o, "max_mp", e.max_mp());
+    cJSON_AddStringToObject(o, "weapon", s.weapon == rpg::kNoItem ? "bare hands" : rpg::ItemName(s.weapon, buf, sizeof(buf)));
+    cJSON_AddNumberToObject(o, "ap", s.ap);
     cJSON_AddBoolToObject(o, "care_buff_active", e.care_buff());
     cJSON_AddBoolToObject(o, "assets_loaded", assets_loaded());
     cJSON* assets = cJSON_AddObjectToObject(o, "assets");
-    cJSON_AddNumberToObject(assets, "hero", hero_assets_.load());
-    cJSON_AddNumberToObject(assets, "enemy", enemy_assets_.load());
+    const RpgCache& cache = RpgCache::GetInstance();
+    cJSON_AddBoolToObject(assets, "sd", cache.sd());
+    cJSON_AddNumberToObject(assets, "sprites_loaded", cache.loaded());
+    cJSON_AddNumberToObject(assets, "sprites_bad_or_missing", cache.failed());
+    cJSON_AddNumberToObject(assets, "psram_kb", cache.used_kb());
     snprintf(buf, sizeof(buf), "%d/%d", credits_today_.load(), tama::earn::kDailyCap[tama::earn::kRpg]);
     cJSON_AddStringToObject(o, "credits_today", buf);
 }
@@ -326,7 +298,6 @@ cJSON* RpgGame::SummaryJson() const {
 
 cJSON* RpgGame::StatusJson() const {
     cJSON* o = cJSON_CreateObject();
-    const int32_t today = TamaGame::Today();
     std::lock_guard<std::mutex> lock(mutex_);
     if (!loaded_) {
         cJSON_AddStringToObject(o, "state", "loading");
@@ -336,71 +307,53 @@ cJSON* RpgGame::StatusJson() const {
     const rpg::SaveData& s = e.save();
     AddCommon(o, e);
     char buf[48];
-    cJSON_AddStringToObject(o, "phase", "4B");
-    char why[32] = "";
-    const bool can_promote = e.CanPromote(why, sizeof(why));
-    cJSON_AddBoolToObject(o, "can_promote", can_promote);
-    if (!can_promote) cJSON_AddStringToObject(o, "promote_needs", why);
-    cJSON_AddNumberToObject(o, "prestige_atk", e.prestige_atk());
-    cJSON_AddNumberToObject(o, "age_days", e.age_days());
-    cJSON_AddBoolToObject(o, "clock_synced", e.clock_synced());
-    cJSON_AddNumberToObject(o, "chest_bits_claimed", s.chest_bits);
-    cJSON_AddNumberToObject(o, "chests_opened", s.chests_total);
-    cJSON_AddStringToObject(o, "train_slot", rpg::kLifeSkillNames[s.train_slot]);
-    cJSON_AddNumberToObject(o, "herbs", s.herbs);
-    cJSON_AddNumberToObject(o, "chips", s.chips);
-    cJSON_AddNumberToObject(o, "rest_buff_s", e.rest_buff_ms() / 1000);
-    cJSON* skills = cJSON_AddArrayToObject(o, "skills");
-    for (int i = 0; i < 2; i++) {
-        e.SkillName(i, buf, sizeof(buf));
-        cJSON_AddItemToArray(skills, cJSON_CreateString(buf));
+    cJSON_AddStringToObject(o, "phase", "v2 (PR B engine)");
+    cJSON_AddNumberToObject(o, "save_version", rpg::kSaveVersion);
+    // Next advancement and what blocks it.
+    if (e.tier() < rpg::kJobTiers - 1) {
+        rpg::AdvanceWhy why = rpg::AdvanceWhy::kNeedClass;
+        for (int c = 1; c < rpg::kPlayerClasses; c++) {
+            const rpg::AdvanceWhy w = e.CanAdvance(static_cast<rpg::PlayerClass>(c));
+            if (w == rpg::AdvanceWhy::kOk || c == 1 || e.tier() > 0) why = w;
+            if (w == rpg::AdvanceWhy::kOk || e.tier() > 0) break;
+        }
+        if (e.tier() > 0) why = e.CanAdvance(e.cls());
+        cJSON_AddBoolToObject(o, "can_advance", why == rpg::AdvanceWhy::kOk);
+        cJSON_AddNumberToObject(o, "advance_level", rpg::kTierLevel[e.tier() + 1]);
+        if (why != rpg::AdvanceWhy::kOk) cJSON_AddStringToObject(o, "advance_needs", rpg::AdvanceWhyText(why));
     }
+    cJSON* stats = cJSON_AddObjectToObject(o, "stats");
+    for (int i = 0; i < rpg::kStats; i++) {
+        cJSON_AddNumberToObject(stats, rpg::kStatNames[i], e.stat(static_cast<rpg::Stat>(i)));
+    }
+    cJSON_AddStringToObject(o, "skill", rpg::ClassOf(e.cls()).skill.name);
+    cJSON_AddBoolToObject(o, "double_jump", e.double_jump_unlocked());
     cJSON_AddNumberToObject(o, "exp", s.exp);
     cJSON_AddNumberToObject(o, "exp_next", rpg::ExpToNext(s.level));
     cJSON_AddNumberToObject(o, "atk", e.atk());
     cJSON_AddNumberToObject(o, "crit_pct", e.crit_pct());
-    cJSON_AddStringToObject(o, "cyberware",
-                            s.cyber == rpg::kEmpty ? "none" : rpg::ItemName(s.inv[s.cyber], buf, sizeof(buf)));
     cJSON_AddNumberToObject(o, "scrap", s.scrap);
     cJSON_AddNumberToObject(o, "kills", s.kills);
-    cJSON_AddNumberToObject(o, "elite_kills", s.elite_kills);
-    cJSON_AddNumberToObject(o, "relics", s.relics);
-    cJSON_AddNumberToObject(o, "patrols", s.patrols);
     cJSON_AddNumberToObject(o, "knockouts", s.defeats);
+    cJSON_AddNumberToObject(o, "drops_collected", s.drops);
     cJSON_AddNumberToObject(o, "athletics_xp", s.athletics_xp);
     cJSON_AddNumberToObject(o, "steps_paid_today", s.last_rpg_steps);
     cJSON_AddNumberToObject(o, "coins_earned", s.coins_earned);
-    cJSON_AddNumberToObject(o, "data_snacks_given", s.snacks_given);
-    cJSON_AddNumberToObject(o, "blueprints", s.blueprints);
+    cJSON_AddNumberToObject(o, "gifts_given", s.gifts_given);
     cJSON_AddBoolToObject(o, "in_combat", e.in_combat());
-    char date[16];
-    if (today != 0) {
-        snprintf(date, sizeof(date), "%04ld-%02ld-%02ld", static_cast<long>(today / 10000),
-                 static_cast<long>(today / 100 % 100), static_cast<long>(today % 100));
-    } else {
-        snprintf(date, sizeof(date), "unknown");
-    }
-    cJSON_AddStringToObject(o, "date", date);
-    cJSON_AddBoolToObject(o, "time_synced", today != 0);
-    cJSON* zones = cJSON_AddArrayToObject(o, "zones");
-    for (int z = 0; z < rpg::kZones; z++) {
-        cJSON* zo = cJSON_CreateObject();
-        cJSON_AddStringToObject(zo, "name", rpg::kZoneTable[z].name);
-        cJSON_AddBoolToObject(zo, "open", e.ZoneOpen(static_cast<rpg::Zone>(z)));
-        e.LockReason(static_cast<rpg::Zone>(z), buf, sizeof(buf));
-        if (buf[0] != 0) cJSON_AddStringToObject(zo, "needs", buf);
-        cJSON_AddBoolToObject(zo, "boss_beaten", (s.bosses & (1u << z)) != 0);
-        cJSON_AddItemToArray(zones, zo);
-    }
+    cJSON_AddNumberToObject(o, "mobs_alive", e.mobs_alive());
+    cJSON_AddNumberToObject(o, "bag_used", e.bag_used());
+    cJSON_AddNumberToObject(o, "bag_slots", rpg::kInvSlots);
     cJSON* inv = cJSON_AddArrayToObject(o, "inventory");
     for (int i = 0; i < rpg::kInvSlots; i++) {
-        if (s.inv[i].cat == rpg::kEmpty) continue;
+        if (s.inv[i].key == rpg::kNoItem) continue;
+        const rpg::v2::ItemId id = rpg::v2::ItemFromKey(s.inv[i].key);
         cJSON* it = cJSON_CreateObject();
         cJSON_AddNumberToObject(it, "slot", i + 1);
-        cJSON_AddStringToObject(it, "name", rpg::ItemName(s.inv[i], buf, sizeof(buf)));
-        cJSON_AddStringToObject(it, "type", rpg::kLootCatNames[s.inv[i].cat]);
-        cJSON_AddStringToObject(it, "rarity", rpg::kRarityNames[s.inv[i].rarity]);
-        if (s.weapon == i || s.cyber == i) cJSON_AddBoolToObject(it, "equipped", true);
+        cJSON_AddStringToObject(it, "name", rpg::ItemName(s.inv[i].key, buf, sizeof(buf)));
+        cJSON_AddStringToObject(it, "rarity", rpg::v2::kRarityNames[static_cast<int>(rpg::v2::RarityOfNum(id.num))]);
+        if (s.inv[i].count > 1) cJSON_AddNumberToObject(it, "count", s.inv[i].count);
+        cJSON_AddBoolToObject(it, "usable", e.CanEquipSlot(i) == rpg::EquipWhy::kOk);
         cJSON_AddItemToArray(inv, it);
     }
     return o;

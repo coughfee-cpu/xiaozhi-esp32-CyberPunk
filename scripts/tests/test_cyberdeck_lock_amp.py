@@ -372,7 +372,7 @@ class LockAmpWiringTest(unittest.TestCase):
         self.assertRegex(cfg, r"#define LCD_SLEEP_ON_LOCK\s+0")
         self.assertRegex(cfg, r"#define LVGL_FLUSH_TASK_PRIORITY\s+6")
         self.assertIn("constexpr uint16_t kSaveVersion = 8;", board("tama_engine.h"))
-        self.assertIn("constexpr uint16_t kSaveVersion = 2;", board("rpg_save.h"))
+        self.assertIn("constexpr uint16_t kSaveVersion = 3;", board("rpg_save.h"))
 
 
 if __name__ == "__main__":

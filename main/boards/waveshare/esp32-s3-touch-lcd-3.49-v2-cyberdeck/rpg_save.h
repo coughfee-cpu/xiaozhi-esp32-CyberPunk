@@ -8,92 +8,149 @@
 
 #include "rpg_types.h"
 
-// [ RPG ] save (Phase 4A, v2 since Phase 4B). Its own store, never part of the [ TAMA ] blob
-// (tama.sav stays v8): NVS namespace "rpg", blob "save", mirrored to
-// /sdcard/save/rpg.sav as "RPSV" + length + CRC-32 + this blob
-// (save_format::FrameBlob with kRpgBlobMagic). Pure C++, host-tested.
-// Layout rule (same as PetState): a raw POD blob; a layout change bumps
-// kSaveVersion and ParseSave migrates the older size (copy, then set the new
-// fields), never reinterpreting foreign bytes.
+// [ RPG ] save, v3 since RPG v2 PR B. Its own store, never part of the
+// [ TAMA ] blob (tama.sav stays v8): NVS namespace "rpg", blob "save",
+// mirrored to /sdcard/save/rpg.sav as "RPSV" + length + CRC-32 + this blob
+// (save_format::FrameBlob with kRpgBlobMagic; SaveMirror keeps the .tmp /
+// .bak chain, CLAUDE.md rule 55). Pure C++, host-tested.
+//
+// Layout rule: a raw POD blob; each version has its own size, so ParseSave
+// dispatches on (length, version) and never reinterprets foreign bytes.
+//   v1 (Phase 4A, 184 bytes) and v2 (Phase 4B, 256 bytes) are frozen below
+//   and migrated into v3: level, EXP, HP, scrap, lifetime counters and the
+//   pedometer bookkeeping are kept, old weapons / Data-Snacks become v2 items,
+//   cyberware and blueprints turn into scrap, the character restarts as a
+//   Novice (job_tier 0) in hub_city with the AP of every level it had.
 namespace rpg {
 
-constexpr uint32_t kSaveMagic = 0x31475052;  // "RPG1" little-endian
-constexpr uint16_t kSaveVersion = 2;  // v1: Phase 4A (SaveDataV1, migrated on load)
+constexpr uint32_t kSaveMagic = 0x31475052;  // "RPG1" little-endian (all versions)
+constexpr uint16_t kSaveVersion = 3;
+constexpr int kInvSlots = 40;
+constexpr uint16_t kNoItem = 0xFFFF;  // empty slot / nothing equipped
+constexpr int kMapIdLen = 12;
+constexpr uint16_t kBaseStat = 4;   // STR / DEX / INT / LUK of a new character
+constexpr int kMaxStack = 99;       // consumables per bag slot
+
+// ------------------------------------------------------------ frozen v1 / v2
+namespace legacy {
+
+constexpr int kJobs = 5;
 constexpr int kInvSlots = 24;
-constexpr uint8_t kEmpty = 0xFF;  // Item::cat of a free slot, "nothing equipped"
+constexpr uint8_t kEmpty = 0xFF;
+enum : uint8_t { kCatWeapon = 0, kCatCyberware, kCatMaterial, kCatBlueprint, kCatDataSnack };
+constexpr int kWeaponKinds = 8;
+constexpr int kSnackKinds = 3;
+constexpr int kRarities = 5;
 
 struct Item {
-    uint8_t cat;     // LootCat, kEmpty = free slot
-    uint8_t rarity;  // Rarity
-    uint8_t kind;    // weapon / cyberware / blueprint / snack kind (icon)
-    uint8_t power;   // ATK (weapons) or HP / crit (cyberware)
+    uint8_t cat;
+    uint8_t rarity;
+    uint8_t kind;
+    uint8_t power;
 };
 
-// Version 1 (Phase 4A), frozen: never edit. v2 derives from it.
+// Version 1 (Phase 4A), frozen: never edit.
 struct SaveDataV1 {
     uint32_t magic;
     uint16_t version;
     uint16_t size;
-    uint8_t level;          // 1..kMaxLevel
-    uint8_t zone;           // Zone the player stands in
-    uint8_t job;            // Job
-    uint8_t unlocked;       // zone bits the Metro has announced
-    uint8_t bosses;         // zone bits whose boss fell
-    uint8_t weapon;         // inventory slot, kEmpty: bare hands
-    uint8_t cyber;          // inventory slot, kEmpty: none
-    uint8_t pity;           // elite kills since the last Relic (0..kRelicPity-1)
-    uint8_t job_tier[kJobs];  // tier reached per job, 1..3 (always 1 in Phase 4A)
-    uint8_t blueprints;     // plans found (lifetime)
+    uint8_t level;
+    uint8_t zone;
+    uint8_t job;
+    uint8_t unlocked;
+    uint8_t bosses;
+    uint8_t weapon;       // inventory slot, kEmpty: bare hands
+    uint8_t cyber;
+    uint8_t pity;
+    uint8_t job_tier[kJobs];
+    uint8_t blueprints;
     uint8_t reserved0[2];
     uint32_t exp;
     uint16_t hp;
-    uint16_t scrap;         // materials, 0..kMaxScrap
+    uint16_t scrap;
     uint32_t kills;
     uint32_t elite_kills;
     uint32_t relics;
-    uint32_t last_rpg_steps;  // pedometer reading already paid today
-    int32_t steps_day;        // yyyymmdd of last_rpg_steps (0: no clock)
-    uint32_t athletics_xp;    // +10 per 100 steps
+    uint32_t last_rpg_steps;
+    int32_t steps_day;
+    uint32_t athletics_xp;
     uint32_t patrols;
     uint32_t defeats;
-    uint32_t coins_earned;    // lifetime credits sent to the shared wallet
+    uint32_t coins_earned;
     uint32_t snacks_given;
     Item inv[kInvSlots];
     uint8_t reserved1[16];
 };
 static_assert(sizeof(SaveDataV1) == 184, "the v1 blob size is frozen");
 
-// Version 2 (Phase 4B): v1 + life skills, aging, step chests, Safehouse.
-// ParseSave copies a v1 blob into the base, then InitV2() sets every v2 field
-// (never set v2 defaults before the copy).
-constexpr int kLifeXpSlots = 5;  // Cooking .. Scavenging (Athletics stays athletics_xp)
-constexpr int kSafeSlots = 3;
-constexpr int8_t kNoPiece = -1;
-struct SaveData : SaveDataV1 {
-    uint32_t life_xp[kLifeXpSlots];
-    uint32_t age_s;          // aged seconds (RTC time, bounded catch-up)
-    uint32_t age_epoch;      // last RTC epoch credited to age_s (0: clock never valid)
-    int32_t chest_day;       // yyyymmdd of chest_bits (0: no clock)
-    uint16_t herbs;          // Bio-Botany harvest (Cooking)
-    uint16_t chips;          // Tech/Modding parts (drone / specter drops)
-    uint16_t plans;          // [ TAMA ] FURN pieces built from blueprints (bit = piece id)
-    uint8_t chest_bits;      // 1k / 3k / 5k step chests claimed on chest_day
-    uint8_t train_slot;      // LifeSkill trained by steps (+5 XP per 100 steps)
-    int8_t safehouse[kSafeSlots];  // FURN piece per spot (left / back / right), kNoPiece
-    uint8_t chests_total;    // lifetime chests (saturates at 255)
+// Version 2 (Phase 4B), frozen: v1 + life skills, aging, chests, Safehouse.
+struct SaveDataV2 : SaveDataV1 {
+    uint32_t life_xp[5];
+    uint32_t age_s;
+    uint32_t age_epoch;
+    int32_t chest_day;
+    uint16_t herbs;
+    uint16_t chips;
+    uint16_t plans;
+    uint8_t chest_bits;
+    uint8_t train_slot;
+    int8_t safehouse[3];
+    uint8_t chests_total;
     uint8_t reserved2[28];
 };
-static_assert(std::is_trivially_copyable_v<SaveData>, "SaveData is saved as a raw blob");
-static_assert(sizeof(SaveData) == 256, "v2 blob: 256 bytes, no padding (fits one small NVS blob)");
+static_assert(sizeof(SaveDataV2) == 256, "the v2 blob size is frozen");
 
-// A fresh character: Lv 1 Merc in Neon Alley, empty bag.
+}  // namespace legacy
+
+// ------------------------------------------------------------------ v3
+struct InvSlot {
+    uint16_t key;    // v2::ItemKey 0..499, kNoItem = free
+    uint8_t count;   // weapons 1, consumables 1..kMaxStack
+    uint8_t flags;   // reserved (0)
+};
+
+struct SaveData {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t size;
+    uint8_t level;          // 1..120
+    uint8_t player_class;   // PlayerClass (kNovice while job_tier == 0)
+    uint8_t job_tier;       // 0..3
+    uint8_t facing;         // Facing (cosmetic)
+    uint32_t exp;
+    uint16_t hp;            // 0 = full
+    uint16_t mp;            // 0 = full
+    uint16_t ap;            // unspent ability points
+    uint16_t sp;            // unspent skill points (kept for later PRs)
+    uint16_t str;
+    uint16_t dex;
+    uint16_t intel;
+    uint16_t luk;
+    uint16_t weapon;        // equipped item key, kNoItem = unarmed
+    uint16_t scrap;         // materials, 0..kMaxScrap
+    char map_id[kMapIdLen]; // v2::MapZoneDef id, NUL-terminated ("hub_city" when invalid)
+    uint32_t kills;
+    uint32_t defeats;
+    uint32_t coins_earned;  // lifetime credits sent to the shared wallet
+    uint32_t gifts_given;   // consumables given to Anya
+    uint32_t last_rpg_steps;  // pedometer reading already paid today
+    int32_t steps_day;        // yyyymmdd of last_rpg_steps (0: no clock)
+    uint32_t athletics_xp;    // +10 per 100 steps (passive: +1 max HP per 100)
+    uint32_t drops;           // lifetime items picked up
+    InvSlot inv[kInvSlots];
+    uint8_t reserved[80];
+};
+static_assert(std::is_trivially_copyable_v<SaveData>, "SaveData is saved as a raw blob");
+static_assert(sizeof(SaveData) == 320, "v3 blob: 320 bytes, no padding");
+
+// A fresh character: Lv 1 Novice in hub_city, stats 4 / 4 / 4 / 4, empty bag.
 SaveData NewSave();
-void InitV2(SaveData& s);  // v2 defaults (after copying a v1 blob)
-// Validates magic / version / size and clamps every field into range (bad
-// slot indices drop the equip, unknown item kinds free the slot). A v1 blob
-// (184 bytes, version 1) is migrated: every v1 field kept, v2 fields set by
-// InitV2(). False: not an RPG save (the caller starts a new one).
+// Validates magic / version / size and clamps every field into range (bad item
+// keys free the slot, an invalid map goes to hub_city). v1 / v2 blobs are
+// migrated (see above). False: not an RPG save (the caller starts a new one).
 bool ParseSave(const void* blob, size_t len, SaveData& out);
+// v1 / v2 -> v3 (public for tests; ParseSave calls it after the checks).
+SaveData MigrateLegacy(const legacy::SaveDataV1& old);
 // The microSD frame ("RPSV", length, CRC-32, blob).
 std::vector<uint8_t> FrameSave(const SaveData& s);
 bool UnframeSave(const uint8_t* data, size_t size, SaveData& out);

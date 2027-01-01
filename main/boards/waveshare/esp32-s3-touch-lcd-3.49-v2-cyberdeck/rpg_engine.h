@@ -1,51 +1,183 @@
 #ifndef CYBERDECK_RPG_ENGINE_H
 #define CYBERDECK_RPG_ENGINE_H
 
+#include <cstddef>
 #include <cstdint>
 
+#include "rpg_asset_paths.h"
 #include "rpg_data.h"
+#include "rpg_loot_types.h"
 #include "rpg_save.h"
 #include "rpg_types.h"
+#include "rpg_world_defs.h"
 
-// [ RPG ] side-scrolling lane RPG simulation (Phase 4A lane, Phase 4B
-// progression and living world). Pure C++ (no ESP-IDF /
+// [ RPG ] v2 side-scrolling platformer core (PR B). Pure C++ (no ESP-IDF /
 // LVGL), deterministic for a seed, host-tested by test_cyberdeck_rpg.py.
-//   - Update(ms) advances in fixed kStepMs steps (inputs are latched between
-//     frames, so a frame with no step loses nothing).
-//   - One flat lane per zone: the player walks (edge taps), things stand on
-//     it (enemies, Metro Kiosk, NPCs, nodes, crates, a bird, the far exit).
-//   - Combat auto-advances: enemies march in, the player auto-attacks every
-//     kAutoAttackMs, ATK / SK1 / SK2 / DASH act at once. Every enemy strike
-//     is announced kTelegraphMs ahead; DASH during that window dodges and
-//     counter-crits. A knockout returns the player to Neon Alley with
-//     nothing lost.
-//   - Persistent progress is SaveData (rpg_save.h). The engine never does
+//   - Update(ms) advances in fixed kStepMs steps (clamped to kMaxFrameMs):
+//     walking, gravity, jump + double jump (job_tier >= 1), coyote time, jump
+//     buffering, one-way platforms (DOWN + JUMP drops through), ladders and
+//     ropes, an evade dash with i-frames, contact damage with knock-back.
+//   - The world is rpg_world_defs.h: every spawn goes through CanSpawnMob() /
+//     CanSpawnNpc(), so safe zones hold NPCs only and hunting maps mobs and
+//     loot only. Mob slots respawn 4-8 s after a kill.
+//   - Drops roll with rpg_loot_types.h (RollDrop, tier = the map's region),
+//     bounce, then magnet to the player inside kMagnetPx or fly to them after
+//     kLootSweepMs (only while the bag has room).
+//   - Class advancement: Novice -> class (Lv 10, hub_city) -> tier 2 (Lv 30)
+//     -> tier 3 (Lv 60), both in a safe zone. CanEquipItem() is the equip rule.
+//   - Persistent progress is SaveData v3 (rpg_save.h). The engine never does
 //     I/O: the glue (RpgGame) watches save_wanted(), the coin / affection
 //     counters and the event queue.
 namespace rpg {
 
-struct Actor {
-    Thing thing;
-    uint8_t sub;       // Foe / Npc / zone index for kiosks
-    uint8_t state;     // enemies: FoeState; others: 1 = used this patrol
-    uint8_t flags;     // kFlag*
-    int16_t x;         // lane position (centre of the feet)
-    int16_t timer;     // state timer (ms)
-    int16_t hp, max_hp;
-    int16_t atk;
-    int16_t stun_ms;
-    int16_t dot_ms;    // poison left
-    int16_t dot_dmg;   // per second
-    int16_t dot_acc;   // ms since the last poison tick
-    int16_t hit_ms;    // flash after taking damage (render)
+// ------------------------------------------------------------ equip + hero
+// What the equip rule and the hero renderer need to know about the player.
+struct PlayerState {
+    PlayerClass cls = PlayerClass::kNovice;
+    uint8_t tier = 0;               // job_tier 0..3
+    uint8_t level = 1;
+    uint16_t weapon = kNoItem;      // equipped item key
+    Facing facing = Facing::kRight;
+    int attack_ms = 0;              // attack animation left (0: not attacking)
+    int evade_ms = 0;
+    bool walking = false;
+    bool airborne = false;
+    bool climbing = false;
+    uint32_t tick_ms = 0;           // world time (idle bob)
 };
 
-enum class FoeState : uint8_t { kIdle = 0, kMarch, kReady, kTelegraph, kRecover, kDead };
-enum : uint8_t { kFlagElite = 1, kFlagBoss = 2, kFlagFled = 4, kFlagBounty = 8 };
-// Thing::kNode sub: 0 scrap node (Scavenging), 1 herb planter (Bio-Botany).
-// Thing::kBird sub: 0 / 1 ambient, 2 courier (tap: a Data-Snack).
-constexpr uint8_t kNodeHerb = 1;
-constexpr uint8_t kBirdCourier = 2;
+enum class EquipWhy : uint8_t { kOk = 0, kInvalid, kNoviceRarity, kWrongClass };
+// The equip rule. Consumables: always allowed (used, not worn). Weapons:
+//   job_tier 0 (Novice): Common weapons of any class only;
+//   job_tier >= 1: any rarity of the player's own class only.
+EquipWhy CanEquipWhy(const PlayerState& p, v2::ItemId item);
+inline bool CanEquipItem(const PlayerState& p, v2::ItemId item) { return CanEquipWhy(p, item) == EquipWhy::kOk; }
+const char* EquipWhyText(EquipWhy why);
+
+// PR C draws the hero sprite and the equipped weapon from this. Paths are
+// full SD paths (empty weapon path = unarmed). The anchor is the weapon grip
+// in sprite pixels from the hero's bottom-centre, already mirrored when the
+// hero faces left (so are the offsets); the swing angle is in the sprite's
+// own (right-facing) space: the renderer mirrors the rotated weapon with it.
+struct HeroRenderDesc {
+    char hero_sprite_path[v2::kPathMax] = {};
+    char weapon_sprite_path[v2::kPathMax] = {};
+    uint16_t weapon_key = kNoItem;
+    bool armed = false;
+    bool facing_left = false;
+    int16_t weapon_anchor_x = 0;
+    int16_t weapon_anchor_y = 0;
+    bool weapon_layer_behind = false;
+    int16_t weapon_swing_deg = 0;
+    int16_t weapon_offset_x = 0;
+    int16_t weapon_offset_y = 0;
+    bool attacking = false;
+    uint8_t walk_frame = 0;         // 0 idle, 1..4 walk cycle
+};
+HeroRenderDesc GetHeroRenderDesc(const PlayerState& p);
+
+// Advancement: the tier the player can reach next and what blocks it.
+enum class AdvanceWhy : uint8_t { kOk = 0, kMaxTier, kLevel, kNeedClass, kNotHub, kNotSafe, kBadClass, kCombat };
+const char* AdvanceWhyText(AdvanceWhy why);
+
+// ------------------------------------------------------------ world layout
+struct Platform {
+    int16_t x0, x1;   // inclusive walkable span
+    int16_t y;        // top surface (feet line)
+    bool one_way;     // jump up through it, DOWN + JUMP drops through
+};
+struct Ladder {
+    int16_t x;
+    int16_t top;      // the platform surface it reaches
+    int16_t bottom;   // the ground / lower surface
+    bool rope;
+};
+struct SpawnSlot {
+    int16_t x0, x1;   // patrol span
+    uint8_t platform;
+};
+struct NpcSpot {
+    int16_t x;
+    uint8_t role;     // kNpcRoleTable index
+};
+struct Portal {
+    int16_t x;
+    int8_t dest;      // zone index, -1 none
+};
+constexpr int kMaxPlatforms = 6;
+constexpr int kMaxLadders = 4;
+constexpr int kMaxSpawns = 6;
+constexpr int kMaxNpcSpots = 8;
+constexpr int kMaxPortals = 2;
+struct MapLayout {
+    int zone = 0;
+    int16_t width = 640;
+    Platform plat[kMaxPlatforms] = {};  // plat[0] = the ground (solid)
+    uint8_t n_plat = 0;
+    Ladder ladder[kMaxLadders] = {};
+    uint8_t n_ladder = 0;
+    SpawnSlot spawn[kMaxSpawns] = {};   // hunting maps only
+    uint8_t n_spawn = 0;
+    NpcSpot npc[kMaxNpcSpots] = {};     // safe zones only
+    uint8_t n_npc = 0;
+    Portal portal[kMaxPortals] = {};    // [0] left end, [1] right end
+};
+// Deterministic geometry for a zone index (v2::kZoneDefs order).
+void BuildLayout(int zone, MapLayout& out);
+
+// ------------------------------------------------------------ entities
+// Procedural animation offsets for PR C's renderer (never game state).
+struct Anim {
+    int8_t bob_y = 0;          // -2..0 idle breathing
+    int8_t hop_y = 0;          // -8..0 jump / hop
+    int8_t lunge_x = 0;        // -10..10 toward the target while attacking
+    int8_t shake_x = 0;        // -3..3 while hit-flashing
+    uint16_t hit_flash_ms = 0; // 0..kHitFlashMs
+    uint8_t fade_alpha = 255;  // death fade 255..0
+};
+constexpr int kHitFlashMs = 180;
+
+struct Mob {
+    bool active = false;       // a spawn slot is in use on this map
+    bool alive = false;
+    uint8_t kind = 0;          // kMobTable[region - 1][kind]
+    uint8_t level = 1;
+    uint8_t slot = 0;          // MapLayout::spawn index
+    Facing facing = Facing::kLeft;
+    int x = 0;             // milli-px
+    int16_t y = kGroundY;      // feet
+    int hp = 0, max_hp = 1;
+    int16_t atk = 1;
+    uint16_t exp = 0;
+    uint8_t coins = 0;
+    int16_t attack_cd = 0;
+    int16_t death_ms = 0;
+    int respawn_ms = 0;    // counting down while dead
+    Anim anim;
+};
+constexpr int kMaxMobs = kMaxSpawns;
+
+struct NpcActor {
+    bool active = false;
+    uint8_t role = 0;          // kNpcRoleTable index
+    int16_t x = 0;
+    int16_t y = kGroundY;
+    Anim anim;
+    int8_t npc_prompt_bob = 0; // -2..0 "!" bob while the player is in reach
+};
+
+struct Drop {
+    bool active = false;
+    uint16_t key = kNoItem;
+    uint8_t state = 0;         // kDropBounce / kDropRest / kDropFly
+    uint8_t bounces = 0;
+    int x = 0, y = 0;      // milli-px (y = bottom)
+    int vx = 0, vy = 0;
+    int age_ms = 0;
+    bool full_noted = false;
+};
+enum : uint8_t { kDropBounce = 0, kDropRest, kDropFly };
+constexpr int kMaxDrops = 8;
 
 struct Event {
     EventType type = EventType::kNone;
@@ -53,14 +185,9 @@ struct Event {
     int16_t b = 0;
 };
 
-enum class UiRequest : uint8_t { kNone = 0, kZone, kJob, kGear, kHome, kSkill };
+enum class UiRequest : uint8_t { kNone = 0, kGear, kZone, kJob, kStats };
 
-// A cooked dish waiting for the [ TAMA ] stock (RpgGame delivers it).
-struct FoodGift {
-    uint8_t snack;  // 0 meal, 1 snack
-    uint8_t id;
-};
-
+// ------------------------------------------------------------ engine
 class Engine {
 public:
     Engine();
@@ -72,184 +199,162 @@ public:
     void ClearSaveWanted() { save_wanted_ = false; }
     void Seed(uint32_t seed) { rng_ = seed != 0 ? seed : 0x9E3779B9u; }
 
-    // ---- world inputs
+    // ---- inputs (page)
     void Update(uint32_t ms);
-    void Walk(int dir);              // edge tap / hold: one stride left (-1) or right (+1)
-    void StopWalk();
-    void TapLane(int world_x);       // NPC / kiosk / node / crate / enemy, walks there if far
-    void Press(Input input);         // ATK / SK1 / SK2 / DASH (acts on the next step)
-    // Metro: false (with a message) while the zone is locked.
-    bool Travel(Zone zone);
-    bool ZoneOpen(Zone zone) const;
-    // Why a zone is locked ("Lv 8", "Beat Scrapyard Goliath"), "" when open.
-    void LockReason(Zone zone, char* out, int size) const;
+    void SetHold(uint8_t bits) { hold_ = bits; }
+    uint8_t hold() const { return hold_; }
+    void PressButton(Press p) { presses_ = static_cast<uint8_t>(presses_ | (1u << static_cast<int>(p))); }
 
-    // ---- drawer actions (GEAR / JOB): never during combat for JOB
-    bool Equip(int slot);            // weapon / cyberware toggle
-    bool UseSnack(int slot);         // Anya Data-Snack: +kSnackAffection (pending_affection)
-    int SalvageAll();                // grey + green gear -> scrap + coins; returns items salvaged
-    bool SetJob(Job job);
-    bool SellScrap();                // Merchant: kScrapPerSale scrap -> kScrapSaleCoins
+    // ---- world travel (ZONE drawer, portals, MCP)
+    // From a safe zone: any zone whose min_lvl the player has reached. From a
+    // hunting map: only back to the region's camp (recall) or hub_city.
+    bool CanTravel(int zone, char* why = nullptr, size_t size = 0) const;
+    bool Travel(int zone);
+    int zone() const { return zone_; }
+    const v2::MapZoneDef& zone_def() const { return v2::kZoneDefs[zone_]; }
+    bool in_safe_zone() const { return zone_def().is_safe_zone; }
+    const MapLayout& layout() const { return map_; }
 
-    // ---- Phase 4B: promotions (MENU > JOB, Fixer Mama-V; level, gear and bag kept)
-    int tier() const { return s_.job_tier[s_.job] > 0 ? s_.job_tier[s_.job] - 1 : 0; }  // 0..2
-    int tier_of(Job j) const;
-    const char* job_title() const { return kJobTable[s_.job].tiers[tier()]; }
-    // True when the current job can advance; else `why` says what is missing.
-    bool CanPromote(char* why = nullptr, int size = 0) const;
-    bool Promote();
-    void SetPrestige(int trophies) { prestige_ = trophies < 0 ? 0 : trophies > kPrestigeMax ? kPrestigeMax : trophies; }
-    int prestige_atk() const { return tier() >= 1 ? prestige_ : 0; }
-    Skill SkillOf(int i) const;      // the job's skill, scaled by the tier
-    void SkillName(int i, char* out, int size) const;
+    // ---- class advancement (Class Trainer / JOB drawer / MCP)
+    AdvanceWhy CanAdvance(PlayerClass choice) const;  // choice only matters for tier 1
+    bool Advance(PlayerClass choice);
+    const char* title() const { return ClassOf(cls()).titles[s_.job_tier]; }
+    PlayerClass cls() const { return static_cast<PlayerClass>(s_.player_class); }
+    int tier() const { return s_.job_tier; }
+    bool double_jump_unlocked() const { return s_.job_tier >= kDoubleJumpTier; }
 
-    // ---- life skills
-    uint32_t life_xp(LifeSkill k) const;
-    int life_level(LifeSkill k) const { return LifeLevel(life_xp(k)); }
-    LifeSkill train_slot() const { return static_cast<LifeSkill>(s_.train_slot); }
-    bool SetTrainSlot(LifeSkill k);  // any skill but Athletics (it trains from steps anyway)
-    int dash_cooldown_max() const;   // kDashCooldownMs minus the Athletics trim
-    // Cooking (Neon Alley: Ramen Stall / Safehouse): herbs + scrap -> a TAMA FEED dish.
-    bool CanCook(int recipe, char* why = nullptr, int size = 0) const;
-    bool Cook(int recipe);
-    bool TakeFoodGift(FoodGift& out);
-    // Crafting / Tech-Modding on a bag slot: weapon +1 (scrap), cyberware +1
-    // (chips), blueprint -> a Safehouse plan. Cost < 0: not possible.
-    int CraftCost(int slot, bool* uses_chips = nullptr) const;
-    bool Craft(int slot);
+    // ---- stats (STATS drawer)
+    bool AddStat(Stat st);   // spends 1 AP
+    int stat(Stat st) const; // base + tier bonus on the class's main stat
+    int base_stat(Stat st) const;
 
-    // ---- clock: weather (deterministic) and RTC aging
-    // `date` yyyymmdd (0: unknown), `minute` of the local day, `epoch` the
-    // RTC time (0 or < kMinValidEpoch: not synced, aging waits).
-    void SetClock(int32_t date, int minute, uint32_t epoch);
-    Weather weather() const { return weather_; }
-    AgeStage age_stage() const { return AgeStageFor(age_days()); }
-    uint32_t age_days() const { return s_.age_s / 86400u; }
-    bool clock_synced() const { return clock_synced_; }
-    int32_t date() const { return date_; }
-
-    // ---- world events (timers run only inside Update: RPG tab shown, screen awake)
-    WorldEvent active_event() const { return event_ms_ > 0 ? event_ : WorldEvent::kNone; }
-    int event_ms_left() const { return event_ms_; }
-    int next_event_ms() const { return event_cd_; }
-    void ForceEvent(WorldEvent ev);  // tests / debugging
-
-    // ---- daily step chests (1k / 3k / 5k), from FeedSteps' count
-    uint8_t chests_ready() const;    // bit i: kChestSteps[i] reached, not claimed today
-    int chests_ready_count() const;
-    int ClaimChests();               // rewards (materials, XP, items; never coins); returns how many
-
-    // ---- Safehouse (rpg.sav): 3 FURN spots from TAMA-owned furniture + built plans
-    void SetOwnedFurniture(uint16_t bits) { tama_furn_ = bits; }
-    uint16_t furniture_available() const { return static_cast<uint16_t>(tama_furn_ | s_.plans); }
-    bool PlaceSafehouse(int spot, int piece);  // piece kNoPiece clears the spot
-    int NextSafehousePiece(int spot) const;    // cycle helper for the drawer
-    int safehouse_pieces() const;
-    bool Rest();                     // Neon Alley: full HP + rest buff (kRestBuffMs)
-    int rest_buff_ms() const { return rest_ms_; }
-    int rest_atk() const;
-    uint32_t safehouse_accent() const;  // theme colour (FURN colour of the back piece), 0: none
+    // ---- bag / gear (GEAR drawer)
+    PlayerState player_state() const;
+    EquipWhy CanEquipSlot(int slot) const;
+    bool Equip(int slot);    // weapon: swap into the hand; consumable: use it
+    bool Unequip();          // the hand's weapon back into the bag
+    bool UseItem(int slot);  // consumable: HP / MP
+    bool GiveAnya(int slot); // consumable: +kGiftAffection (pending_affection)
+    int SalvageAll();        // unequipped Common / Uncommon weapons -> scrap + coins
+    int AddItem(uint16_t key, int count = 1);  // slot, or -1 when the bag is full
+    bool bag_has_room(uint16_t key) const;
+    int bag_used() const;
+    bool Rest();             // safe zones: HP / MP full
 
     // ---- outside world
     void SetCareBuff(bool on) { care_buff_ = on; }
     bool care_buff() const { return care_buff_; }
     // Pedometer: +10 Athletics XP per 100 steps of today's count, paid once
     // (last_rpg_steps), restarting when `day` changes. Returns the XP added.
-    int FeedSteps(uint32_t daily_steps, int32_t day);
-    int TakePendingCoins();          // credits for the shared wallet (earn::kRpg)
+    int FeedSteps(uint32_t daily_steps, int day);
+    int TakePendingCoins();
     void NoteCoinsPaid(int n) { s_.coins_earned += static_cast<uint32_t>(n > 0 ? n : 0); }
-    int TakePendingAffection();      // Anya affection from Data-Snacks
+    int TakePendingAffection();
     bool TakeEvent(Event& out);
     UiRequest TakeUiRequest();
 
-    // ---- loot rules (public for tests)
-    // Rarity from a 0..9999 roll with the plain or the buffed weights.
-    static Rarity RarityFromRoll(int roll, bool buffed);
-    // One kill / crate roll (elite: counts toward the pity, always drops).
-    // Returns the inventory slot, -1 for scrap, -2 for no drop.
-    int RollLoot(bool elite, bool guaranteed);
-    int AddItem(const Item& item);   // slot, or -1 when the bag is full (salvaged to scrap)
+    // ---- loot (public for tests)
+    // One kill's drop roll: the item key, or -1 for no drop.
+    int RollKillDrop();
+    void SpawnDrop(uint16_t key, int x, int y);
 
-    // ---- read-only view (page / status)
-    int player_x() const { return px_milli_ / 1000; }
-    bool facing_left() const { return facing_left_; }
-    bool walking() const { return walk_target_ != player_x(); }
-    int lane_length() const { return kZoneTable[s_.zone].length; }
-    Zone zone() const { return static_cast<Zone>(s_.zone); }
-    Job job() const { return static_cast<Job>(s_.job); }
+    // ---- read-only view (page / status / render)
+    int player_x() const { return px_ / 1000; }
+    int player_y() const { return py_ / 1000; }
+    int vx() const { return vx_; }
+    int vy() const { return vy_; }
+    Facing facing() const { return facing_; }
+    bool on_ground() const { return on_ground_; }
+    bool climbing() const { return climbing_; }
+    int standing_platform() const { return on_ground_ ? plat_ : -1; }
     int hp() const { return hp_; }
+    int mp() const { return mp_; }
     int max_hp() const;
+    int max_mp() const;
     int atk() const;
+    int defense() const;
     int crit_pct() const;
+    int reach() const;
     int level() const { return s_.level; }
-    bool in_combat() const { return in_combat_; }
-    int dash_ms() const { return dash_ms_; }       // > 0 during the dash's i-frames
-    int dash_cooldown() const { return dash_cd_; }
-    int hurt_anim_ms() const { return hurt_anim_; }
-    int weapon_kind() const { return s_.weapon == kEmpty ? -1 : s_.inv[s_.weapon].kind; }
-    int weapon_rarity() const { return s_.weapon == kEmpty ? 0 : s_.inv[s_.weapon].rarity; }
+    bool in_combat() const;          // a living mob near the player
+    int evade_ms() const { return evade_ms_; }
+    int evade_cooldown() const { return evade_cd_; }
+    int hurt_iframes() const { return hurt_ms_; }
     int attack_anim_ms() const { return attack_anim_; }
-    int skill_cooldown(int i) const { return i >= 0 && i < 2 ? skill_cd_[i] : 0; }
-    int skill_cooldown_max(int i) const;
-    int turret_ms() const { return turret_ms_; }
-    const Actor& thing(int i) const { return things_[i]; }
-    int things() const { return kMaxThings; }
-    int foe_level() const;
-    int pity_left() const { return kRelicPity - s_.pity; }
+    int attack_cooldown() const { return attack_cd_; }
+    int skill_cooldown() const { return skill_cd_; }
+    bool walking() const { return on_ground_ && (hold_ & (kHoldLeft | kHoldRight)) != 0; }
+    const Anim& hero_anim() const { return anim_; }
+    const Mob& mob(int i) const { return mobs_[i]; }
+    const NpcActor& npc(int i) const { return npcs_[i]; }
+    const Drop& drop(int i) const { return drops_[i]; }
+    int mobs_alive() const;
+    int npcs_active() const;
+    int drops_active() const;
+    uint32_t tick_ms() const { return tick_ms_; }
     const char* message() const { return msg_; }
     uint32_t message_seq() const { return msg_seq_; }
-    // Any enemy in its telegraph (for the page's warning bar) and how far in.
-    int telegraph_slot() const;
+    int near_npc() const;            // NPC in talk reach, -1 none
+    int near_portal() const;         // portal in reach, -1 none
+    // Phase 4 ANYA HUD accent hook (the Safehouse is gone): the class colour
+    // once advanced, 0 for a Novice.
+    uint32_t safehouse_accent() const { return s_.job_tier > 0 ? ClassOf(cls()).color : 0; }
 
 private:
     void Step();
-    void EnterZone(Zone zone, bool announce);
-    void SpawnPatrol();
-    int AddThing(Thing t, uint8_t sub, int x);
-    void StepPlayer();
-    void StepFoes();
-    void Attack(int mult_pct, int hits, bool aoe, int stun_ms, int dot_pct, int dot_ms);
-    void UseSkill(int i);
-    void Dash();
-    void DamageFoe(int slot, int dmg, bool crit, EventType type);
-    void KillFoe(int slot);
-    void HurtPlayer(int dmg);
-    void Interact(int slot);
-    int NearestFoe(int max_dist) const;  // engaged enemy in reach, -1 none
-    bool FoeBlocks(int dir, int* stop_x) const;
+    void EnterZone(int zone, int spawn_x);
+    void SpawnMob(int slot);
+    void StepPlayer(uint8_t presses);
+    void StepMobs();
+    void StepDrops();
+    void StepAnims();
+    void Attack(int mult_pct, int range, bool aoe, bool skill);
+    void DamageMob(int i, int dmg, bool crit);
+    void KillMob(int i);
+    void HurtPlayer(int dmg, int from_x);
+    void Interact();
+    void Defeat();
     void GainExp(int exp);
-    void CheckUnlocks();
     void Push(EventType type, int a = 0, int b = 0);
     void Say(const char* fmt, ...);
     uint32_t Rand();
     int RandRange(int lo, int hi);  // inclusive
-    void AddLifeXp(LifeSkill k, int xp);
-    int ExpBonusPct() const;
-    void StepWorld();
-    void StartEvent(WorldEvent ev);
-    int SpawnAhead(Thing t, uint8_t sub);
-    void AgeTo(uint32_t epoch);
+    int SurfaceBelow(int x, int y_from, int y_to, bool skip_one_way) const;  // platform index, -1
+    bool Supports(int plat, int x) const;
 
     SaveData s_;
-    Actor things_[kMaxThings];
-    int32_t px_milli_ = 0;
-    int walk_target_ = 0;
-    bool facing_left_ = false;
-    int hp_ = 1;
-    int acc_ms_ = 0;
-    int auto_ms_ = 0;
+    MapLayout map_;
+    int zone_ = 0;
+    Mob mobs_[kMaxMobs];
+    NpcActor npcs_[kMaxNpcSpots];
+    Drop drops_[kMaxDrops];
+    // Player (runtime; persistent state lives in s_).
+    int px_ = 0, py_ = kGroundY * 1000;
+    int vx_ = 0, vy_ = 0;
+    Facing facing_ = Facing::kRight;
+    bool on_ground_ = true;
+    int plat_ = 0;
+    bool climbing_ = false;
+    int ladder_ = -1;
+    bool double_used_ = false;
+    int coyote_ms_ = 0;
+    int jump_buf_ms_ = 0;
+    int drop_ms_ = 0;
+    int evade_ms_ = 0;
+    int evade_cd_ = 0;
+    int hurt_ms_ = 0;
+    int knock_dir_ = 0;
     int attack_cd_ = 0;
     int attack_anim_ = 0;
-    int dash_ms_ = 0;
-    int dash_cd_ = 0;
-    int skill_cd_[2] = {0, 0};
-    int crit_buff_ms_ = 0;
-    int turret_ms_ = 0;
-    int turret_acc_ = 0;
-    int pending_tap_ = -1;
-    uint8_t inputs_ = 0;  // latched Input bits
-    bool in_combat_ = false;
-    bool defeated_ = false;
+    int skill_cd_ = 0;
+    int hp_ = 1;
+    int mp_ = 1;
+    int regen_acc_ = 0;
+    Anim anim_;
+    uint8_t hold_ = 0;
+    uint8_t presses_ = 0;
+    int acc_ms_ = 0;
+    uint32_t tick_ms_ = 0;
     bool care_buff_ = false;
     bool save_wanted_ = false;
     int pending_coins_ = 0;
@@ -260,25 +365,12 @@ private:
     char msg_[64] = {};
     uint32_t msg_seq_ = 0;
     uint32_t rng_ = 0x2545F491u;
-    int kato_tip_ = 0;
-    // Phase 4B (runtime only; persistent state lives in s_).
-    int hurt_anim_ = 0;
-    int prestige_ = 0;
-    uint16_t tama_furn_ = 0;
-    int rest_ms_ = 0;
-    Weather weather_ = Weather::kClear;
-    int32_t date_ = 0;
-    bool clock_synced_ = false;
-    WorldEvent event_ = WorldEvent::kNone;
-    int event_ms_ = 0;
-    int event_cd_ = kEventFirstMs;
-    int32_t festival_day_ = 0;  // festival crossover shown on this date already
-    FoodGift food_[8];
-    int food_count_ = 0;
 };
 
-// Display names (status / drawer).
-const char* ItemName(const Item& it, char* out, int size);
+// Display names (status / drawer): "Vanguard Blade #007", "Rice Ball".
+const char* ItemName(uint16_t key, char* out, size_t size);
+// The zone index of an id ("map_1_2"), -1 when unknown.
+int ZoneIndex(const char* id);
 
 }  // namespace rpg
 

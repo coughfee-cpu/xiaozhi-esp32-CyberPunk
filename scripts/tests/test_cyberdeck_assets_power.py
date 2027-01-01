@@ -393,20 +393,11 @@ class PureLogicTest(unittest.TestCase):
         names = ["kIdle0"] + [n.strip() for n in enum.split(",") if n.strip()]
         self.assertEqual(len(names), len(cts.POSES))
 
-    def test_rpg_projectiles_tagged_left(self):
-        sys.path.insert(0, str(ROOT / "scripts"))
-        try:
-            import convert_rpg_sprites as crs
-        finally:
-            sys.path.pop(0)
-        with tempfile.TemporaryDirectory() as tmp:
-            conv = crs.Converter(tmp)
-            sprite = [[(255, 0, 0, 255)] * 8 for _ in range(4)]
-            conv.projectile(sprite, "proj_00")
-            self.assertTrue(conv.entries["proj_00"].endswith(" left"), conv.entries["proj_00"])
-            conv2 = crs.Converter(tmp, proj_face="right")
-            conv2.projectile(sprite, "proj_01")
-            self.assertTrue(conv2.entries["proj_01"].endswith(" right"))
+    def test_rpg_converter_deprecated(self):
+        # PR B: the TMA1 / index.txt converter is a stub that points at the RPGS codec.
+        text = (ROOT / "scripts" / "convert_rpg_sprites.py").read_text(encoding="utf-8")
+        self.assertIn("Deprecated", text)
+        self.assertIn("rpg_v2_format.py", text)
 
 
 class WiringTest(unittest.TestCase):
@@ -415,8 +406,8 @@ class WiringTest(unittest.TestCase):
         self.assertIn("ProjectileFlip(kShotArtFacesLeft", page)
         self.assertNotRegex(page, r"Blit\([^;]*shot[^;]*!mine")
         self.assertIn("tama::ProjectileFlip(img.faces_left", read("rpg_render.cc"))
-        cache = read("rpg_cache.cc")
-        self.assertIn("is_proj ? e.facing != rpg::index::Facing::kRight", cache)
+        # RPG v2: RPGS sprites carry their facing in RpgCache::Image (left by default).
+        self.assertIn("bool faces_left = true;", read("rpg_cache.h"))
 
     def test_asset_gating_wiring(self):
         page = read("tama_page.cc")
@@ -430,8 +421,8 @@ class WiringTest(unittest.TestCase):
         self.assertIn("pack.bin", cache)
         rpg = read("rpg_cache.cc")
         self.assertIn("assets::Tier1Step", rpg)
-        self.assertIn("IsTier1(entries[i], job, weapon)", rpg)
-        self.assertEqual(rpg.count('fopen(path, "r")'), 1)  # index.txt read once
+        self.assertIn("table_.Request(path, NowMs(), true);", rpg)  # Tier 1: hero + weapon first
+        self.assertNotIn("index.txt", rpg)  # RPG v2: fixed names, no index
         self.assertIn("LOADING", read("rpg_page.cc"))
         board = read("cyberdeck_board.cc")
         self.assertIn("TamaCache::GetInstance().StartPreload(sd);", board)
@@ -483,7 +474,7 @@ class WiringTest(unittest.TestCase):
     def test_saves_unchanged(self):
         # tama.sav v8 and rpg.sav v2 stay as they were.
         self.assertRegex(read("tama_engine.h"), r"kSaveVersion\s*=\s*8")
-        self.assertRegex(read("rpg_save.h"), r"kSaveVersion\s*=\s*2")
+        self.assertRegex(read("rpg_save.h"), r"kSaveVersion\s*=\s*3")
 
 
 if __name__ == "__main__":

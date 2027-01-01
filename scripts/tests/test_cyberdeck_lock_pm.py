@@ -475,7 +475,7 @@ class LockPmWiringTest(unittest.TestCase):
         self.assertIn("m.charging = r.charging", read("cyberdeck_board.cc"))
         # tama.sav v8 / rpg.sav v2 untouched by this PR.
         self.assertRegex(read("tama_engine.h"), r"kSaveVersion\s*=\s*8\b")
-        self.assertRegex(read("rpg_save.h"), r"kSaveVersion\s*=\s*2\b")
+        self.assertRegex(read("rpg_save.h"), r"kSaveVersion\s*=\s*3\b")
 
 
 if __name__ == "__main__":

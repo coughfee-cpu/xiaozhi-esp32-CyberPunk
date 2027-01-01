@@ -4,7 +4,7 @@
 #include <cstdint>
 
 #include "rpg_hero_art.h"
-#include "rpg_types.h"
+#include "rpg_art_looks.h"
 
 // [ RPG ] built-in procedural pixel art (Phase 4A), used whenever
 // /sdcard/rpg_assets/ has no override. Pure functions on RGB565 buffers

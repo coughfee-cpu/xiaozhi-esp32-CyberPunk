@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-#include "rpg_types.h"
+#include "rpg_art_looks.h"
 
 // [ RPG ] hero pixel art (Phase 4B). Hand-drawn indexed-palette bitmaps, pure
 // constexpr data (no ESP-IDF / LVGL), composed by rpg::art::DrawHeroPose()

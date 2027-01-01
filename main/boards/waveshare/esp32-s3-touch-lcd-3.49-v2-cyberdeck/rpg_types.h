@@ -3,91 +3,49 @@
 
 #include <cstdint>
 
-// [ RPG ] Phase 4A: shared enums for the side-scrolling lane RPG. Pure C++
+// [ RPG ] v2 shared enums (PR B: side-scrolling platformer core). Pure C++
 // (no ESP-IDF / LVGL), host-tested by scripts/tests/test_cyberdeck_rpg.py.
-// Original names only (no franchise terms; the test greps for them).
+// Original names only (the test greps for franchise terms).
+// The world, loot and asset contracts are PR A's rpg_world_defs.h /
+// rpg_loot_types.h / rpg_sprite_bin.h (namespace rpg::v2).
 namespace rpg {
 
-// The five zones reuse [ TAMA ] EXPLORE's five places (tama::kDestinationNames),
-// in RPG progression order.
-enum class Zone : uint8_t { kNeonAlley = 0, kAkibaGrid, kUndercitySewer, kChromeDocks, kSkySpire, kCount };
-constexpr int kZones = static_cast<int>(Zone::kCount);
+// A new character is a Novice (job_tier 0). At Lv 10 it picks one of the four
+// classes (job_tier 1), then advances twice more inside that class (Lv 30 /
+// Lv 60). The four classes match the four weapon classes of rpg_loot_types.h.
+enum class PlayerClass : uint8_t { kNovice = 0, kVanguard, kStriker, kCipher, kGhost, kCount };
+constexpr int kPlayerClasses = static_cast<int>(PlayerClass::kCount);
+constexpr int kJobTiers = 4;  // job_tier 0..3 (0 = Novice)
 
-enum class Job : uint8_t { kMerc = 0, kDecker, kTechie, kMedtech, kScav, kCount };
-constexpr int kJobs = static_cast<int>(Job::kCount);
-constexpr int kTiers = 3;  // Tier 1; Tier 2 at Lv 10, Tier 3 at Lv 25 (Phase 4B promotions)
+enum class Stat : uint8_t { kStr = 0, kDex, kInt, kLuk, kCount };
+constexpr int kStats = static_cast<int>(Stat::kCount);
 
-enum class Rarity : uint8_t { kSalvage = 0, kMilSpec, kPrototype, kBlackMarket, kRelic, kCount };
-constexpr int kRarities = static_cast<int>(Rarity::kCount);
+enum class Facing : uint8_t { kRight = 0, kLeft };
 
-enum class LootCat : uint8_t { kWeapon = 0, kCyberware, kMaterial, kBlueprint, kDataSnack, kCount };
-constexpr int kLootCats = static_cast<int>(LootCat::kCount);
-
-// Six original enemy archetypes, plus the two zone bosses (same AI, bigger).
-enum class Foe : uint8_t {
-    kStreetPunk = 0,   // pipe lunge
-    kRogueDrone,       // laser sweep
-    kMireCrawler,      // acid spit
-    kExoTrooper,       // shield bash
-    kNetSpecter,       // signal burst
-    kOverloadRogue,    // Reflex Surge triple dash (mini-boss, elite)
-    kScrapGoliath,     // boss: Akiba Grid
-    kDeadGridWarden,   // boss: Chrome Docks
-    kCount
-};
-constexpr int kFoeKinds = static_cast<int>(Foe::kCount);
-constexpr int kArchetypes = 6;
-
-// Things standing on the lane.
-enum class Thing : uint8_t {
-    kNone = 0,
-    kEnemy,
-    kKiosk,      // Metro Kiosk: fast travel (ZONE drawer)
-    kNpc,        // talk / service (Npc below)
-    kNode,       // resource node: materials, once per patrol
-    kCrate,      // loot crate: one roll, once per patrol
-    kBird,       // ambient: flutters off when the player gets close
-    kExit,       // the patrol's far end: a new patrol starts
-};
-
-enum class Npc : uint8_t {
-    kSafeRoom = 0,  // Safehouse door: 3 FURN spots, Rest, Cooking (Phase 4B)
-    kRamenStall,    // free halal veggie ramen: HP full
-    kModDoc,        // Mod-Doc K: equips the best cyberware
-    kFixer,         // Fixer Mama-V: jobs (JOB drawer)
-    kMerchant,      // sells scrap for coins (shared wallet)
-    kHazmat,        // Undercity Sewer worker (ambient line)
-    kOldKato,       // Old Man Kato: tips
-    kCitizen,       // Neon Alley passer-by (ambient line)
-    kGuard,         // Neon Alley guard (ambient line)
-    kCount
-};
-constexpr int kNpcKinds = static_cast<int>(Npc::kCount);
-
-// Buttons / inputs, named as actions (page -> engine).
-enum class Input : uint8_t { kAttack = 0, kSkill1, kSkill2, kDash };
+// Held directions (the page sets / clears them) and one-shot presses (latched
+// until the next fixed step consumes them, so a frame with no step loses none).
+enum HoldBit : uint8_t { kHoldLeft = 1, kHoldRight = 2, kHoldUp = 4, kHoldDown = 8 };
+enum class Press : uint8_t { kJump = 0, kAttack, kSkill, kEvade, kInteract };
 
 // What happened, for the page (FX, SFX, log) and the glue (saves, coins).
 enum class EventType : uint8_t {
     kNone = 0,
-    kHit,        // a = damage dealt to enemy slot b
-    kCrit,       // a = damage, b = slot
-    kHurt,       // a = damage taken
-    kDodge,      // DASH i-frames ate a hit
-    kCounter,    // DASH during a telegraph: counter-crit, a = damage, b = slot
-    kTelegraph,  // b = slot starts its 1.2 s warning
-    kKill,       // b = slot, a = exp
-    kLoot,       // a = inventory index (or -1 for materials), b = rarity
-    kLevelUp,    // a = new level
-    kDefeat,     // back in Neon Alley, nothing lost
-    kZone,       // a = zone entered
-    kBoss,       // a = zone whose boss fell
-    kHeal,       // a = HP restored
-    kSkill,      // a = skill 1 / 2
-    kMessage,    // see Engine::message()
-    kWorld,      // Phase 4B: a = WorldEvent started (chime)
-    kChest,      // Phase 4B: a = chests claimed
-    kPromote,    // Phase 4B: a = new tier (0..2)
+    kHit,       // a = damage, b = mob slot
+    kCrit,      // a = damage, b = mob slot
+    kHurt,      // a = damage taken
+    kDodge,     // evade i-frames ate a mob's contact hit (b = slot)
+    kKill,      // a = exp, b = mob slot
+    kLoot,      // a = item key (0..499), b = rarity (v2::Rarity)
+    kLevelUp,   // a = new level
+    kDefeat,    // knocked out: back at the region's camp, nothing lost
+    kZone,      // a = zone index entered (v2::kZoneDefs)
+    kHeal,      // a = HP restored
+    kSkill,     // a = 1
+    kJump,      // a = 1 ground jump, 2 double jump
+    kAdvance,   // a = new job_tier (1..3), b = PlayerClass
+    kEquip,     // a = item key or -1 (unequipped)
+    kMessage,   // see Engine::message()
+    kBagFull,   // a drop waits on the ground
 };
 
 }  // namespace rpg

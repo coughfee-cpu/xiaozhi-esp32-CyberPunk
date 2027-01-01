@@ -136,17 +136,26 @@ TEST = textwrap.dedent(
         assert(!save_guard::IsFreshPet(hatched.state()));
         rpg::SaveData r0 = rpg::NewSave();
         assert(save_guard::IsFreshRpg(r0));
-        r0.athletics_xp = 500;  // step XP alone is passive
-        r0.life_xp[0] = 40;
-        r0.age_s = 86400;
+        r0.athletics_xp = 500;  // step XP alone is passive (save v3)
+        r0.last_rpg_steps = 8000;
+        r0.steps_day = 20270101;
+        r0.hp = 60;
+        r0.facing = 1;
         assert(save_guard::IsFreshRpg(r0));
+        rpg::SaveData r4 = rpg::NewSave();
+        r4.ap = 5;  // a level's AP waiting = progress
+        assert(!save_guard::IsFreshRpg(r4));
+        r4 = rpg::NewSave();
+        r4.player_class = 1;
+        r4.job_tier = 1;
+        assert(!save_guard::IsFreshRpg(r4));
         rpg::SaveData r1 = rpg::NewSave();
         r1.level = 7;
         r1.exp = 1234;
         r1.kills = 90;
         assert(!save_guard::IsFreshRpg(r1));
         rpg::SaveData r2 = rpg::NewSave();
-        r2.inv[0].cat = 0;
+        r2.inv[0].key = 401;  // a Common consumable picked up
         assert(!save_guard::IsFreshRpg(r2));
 
         const tama::PetState fresh_nvs = fresh.state();

@@ -50,7 +50,7 @@ Format your microSD card as **FAT32** and organize your media and game assets in
 ├── save/           # Written by the firmware: settings.txt, tama.sav, rpg.sav (backups of NVS)
 ├── tama/           # Optional pet / room / food art (tools/tama_assets.py)
 ├── tama_sprites/   # Optional pet pose frames + rule tables (tools/convert_tama_sprites.py)
-├── rpg_assets/     # Optional RPG weapons, NPCs, effects, hero / enemy strips (scripts/convert_rpg_sprites.py)
+├── rpg_assets/     # Optional RPG v2 sprites / maps (RPGS v1, docs/RPG_V2_ASSET_SPEC.md)
 └── maps/           # Optional RPG parallax strips zone_1.bin .. zone_5.bin
 ```
 Everything except `music/` is optional: without it the firmware draws procedural art. Convert only art you own or are licensed to use; the converters run on your PC and nothing they produce belongs in the repository.
