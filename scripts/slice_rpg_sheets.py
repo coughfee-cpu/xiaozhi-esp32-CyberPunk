@@ -74,10 +74,11 @@ def encode_rpgs(img: Image.Image) -> bytes:
     w, h = img.size
     if not (1 <= w <= SPRITE_MAX_W and 1 <= h <= SPRITE_MAX_H):
         raise ValueError(f"sprite {w}x{h} outside 1..{SPRITE_MAX_W} x 1..{SPRITE_MAX_H}")
-    px = list(img.getdata())
+    raw = img.tobytes()
     out = bytearray(struct.pack("<4sBBHH", MAGIC, VERSION, 0, w, h))
     mask = bytearray((w * h + 7) // 8)
-    for i, (r, g, b, a) in enumerate(px):
+    for i in range(w * h):
+        r, g, b, a = raw[4 * i:4 * i + 4]
         if a >= 128:
             out += struct.pack("<H", rgb565(r, g, b))
             mask[i >> 3] |= 0x80 >> (i & 7)
@@ -90,7 +91,8 @@ def encode_map(img: Image.Image) -> bytes:
     img = img.convert("RGB")
     if img.size != (MAP_W, MAP_H):
         raise ValueError(f"map must be {MAP_W}x{MAP_H}, got {img.size}")
-    return b"".join(struct.pack("<H", rgb565(*p)) for p in img.getdata())
+    raw = img.tobytes()
+    return b"".join(struct.pack("<H", rgb565(*raw[i:i + 3])) for i in range(0, len(raw), 3))
 
 
 # ---------------------------------------------------------------- sprite cleanup
