@@ -1965,6 +1965,58 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       class once classed (job_tier >= 1); a Novice keeps its Rares; Epic+ never. The RPG's 250 CR /
       day cap (`kRpgDailyCapValue`) is untouched; there is still no RPG shop.
 
+58. **RPG v2 PR C: full-width renderer, drawn touch controls, weapon swing overlay.** rpg.sav stays
+    **v3, 320 bytes**; tama.sav v8, NVS keys, hardware, power, audio, pinning and the display driver
+    untouched. Host-tested by `test_cyberdeck_rpg.py` (`TestControls`, `TestSwingAndFx`,
+    `TestFeel`, `test_pr_c_view_wiring`) and `test_cyberdeck_rpg_v2.py`.
+    - **One 640 x 150 view** (`art::kLaneW` 640, was 430 + a 210 px LVGL panel): the page is one
+      PSRAM RGB565 image; `render::ComposeLane` draws the world, then `render::ComposeHud` draws
+      the controls / bars / corners into the same frame (no LVGL widgets on the view but the
+      message label and the drawer). The feet line is **y 112** (`kGroundY`, `art::kFeetY`; was
+      134), so the HUD band sits under the hero. Jumping off a high ledge can briefly leave the top.
+    - **Controls** (`rpg_controls.h`, pure, `static_assert(detail::LayoutValid())`): every hit box
+      >= 44 x 44, inside the view, no overlaps, clear of the `< HUB` corner (rule 52's 76 x 12),
+      skins inside hit boxes. D-pad `{0,52,124,98}` (keys 28 px, dead zone 8, dominant axis,
+      horizontal wins ties), quick bar SKILL / HP / MP / MENU `(226 + 46i, 100, 46, 50)` (skins 34
+      px), JUMP `{412,60,76,90}`, EVADE `{488,60,76,90}`, ATTACK `{564,60,76,90}` (round skins 42 /
+      42 / 52). Icons go through `InnerOf` (round = inscribed square, square = minus border 2) + 2 px
+      pad and `FitIcon` (integer nearest-neighbour scale, else a centred clip, never squeezed);
+      quick-bar micro text keeps its own bottom 8 px (`SlotIconArea` / `SlotTextArea`).
+    - **Single touch** (`controls::Mapper`): the panel reports one point, so no two-finger combos.
+      Press-down fires JUMP / EVADE / ATTACK / SKILL / the scene (interact); the D-pad is captured
+      (the direction follows the thumb past the pad); UP presses interact once; a DOWN tap < 250 ms
+      = `Press::kDrop` (drop through a one-way ledge; a held DOWN climbs); a held ATTACK re-arms its
+      press every tick; potions / MENU act on release inside (slide off = cancel); a tapped skin
+      stays lit `kFlashMs` 140. The page feeds it from `LV_EVENT_PRESSED / PRESSING / RELEASED /
+      PRESS_LOST` and sends `hold()` / `TakePresses()` to the engine after each event and every
+      tick; the drawer opening `Cancel()`s it (the only pause gate). Scene touches (rule 44) = any
+      control press but MENU.
+    - **Engine feel:** an ATTACK press is buffered 200 ms (`kAttackBufferMs`) through the cooldown;
+      no target on the facing side -> a mob in reach behind turns the hero around; a swing that hits
+      nothing (or any swing in a safe zone) pushes `EventType::kMiss` (swish particles), so no tap
+      is silent. `QuickPotion(mp)` / `PotionCount(mp)` feed the HP / MP slots.
+    - **Weapon overlay:** `RebuildHero` draws empty hands (`art::kNoWeapon`); the equipped weapon
+      is `render::WeaponSwing`: 4 fixed angles (-45 / 0 / 45 / 90, `SwingFrameOf` nearest)
+      inverse-rotated once per `SwingKey` (item, source procedural / SD, w, h) into the page's own
+      4,608-byte PSRAM buffer, inside `FillSdArt` under `RpgCache::Hold()`; unarmed = `Clear()`,
+      hidden the same frame. `PlaceWeapon` = feet + anchor (hero bottom-centre; the old
+      `feet_y - anchor_y` sign bug is fixed) + integer offsets, mirrored facing left, behind / in
+      front per `weapon_layer_behind`. No per-pixel rotation in the frame loop, no cache pointer kept.
+    - **Caps:** mobs 6, ground loot 8 (the oldest replaced), `FxList::kMax` 12, `ParticleList::kMax`
+      16 (oldest by emission serial replaced). SD sprite caps by folder (`rpg_index.h`
+      `SpriteCapOk`, checked in `RpgCache::LoadSlot` before allocating; over = missing): hero <= 8
+      frames of 48 x 48, mobs <= 3 of 64 x 64, items 24 x 24, NPCs 32 x 48; worst case per map
+      static-asserted <= 200 KB (`kMapSpriteBudget`) inside the 320 KB cache. RPGS v1 width limit
+      384 (`kSpriteMaxW`, C++ + `scripts/rpg_v2_format.py`), height still 128.
+    - **Map fade** (`render::MapFade`): while the zone's SD map streams in, a dark view for at most
+      `kHoldMaxMs` 300, then the procedural backdrop; a map that arrives after a dark hold fades in
+      over 120 ms (`Darken`); a ready map shows at once; a missing one never waits. An SD map is drawn
+      opaque (no lane clear, no colour key).
+    - **Frame loop:** zero SD reads and zero heap allocation (the swing buffer is allocated once in
+      `Build`). Idle throttle (rule 43 / 44), `RedrawGate`, the SFX gate and the engine's 40 ms steps
+      are unchanged; a held control, a pressed-skin echo, FX or a fade-in keep full rate.
+    - **Diag:** `UI diag` adds `psram N KB (largest M KB)` (`heap_caps_get_largest_free_block`).
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2271,6 +2323,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   mobs (2-4 hits), rarer drops (35 % drop, Mythic only in regions 4-6), stacking consumables and a
   wider SALVAGE ALL. On-device check pending.
 
+- **RPG v2 PR C (rule 58):** full-width 640 x 150 view with the D-pad, quick bar (SKILL / HP / MP /
+  MENU) and round JUMP / EVADE / ATTACK drawn into it (all >= 44 px, single-touch rules), HP / MP /
+  EXP bars, a live equipped-weapon overlay (4 pre-built swing angles), particles, a <= 300 ms dark
+  map fade, SD sprite size caps and the largest PSRAM block in `UI diag`. On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2332,8 +2389,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     real NVS / card, and the voice actions
   - balance (rule 57: EXP table, level-scaled mobs, drop tables) is host-simulated only; the
     "12 kills a minute" pace behind its hour targets is an estimate until a board run
-  - the page, drawer and lane art are interim adapters (PR C maps / travel art, PR D equipment
-    UI); weapon icons in the drawer are procedural, SP has no use yet, skills are one per class
+  - the drawer is still the interim one (PR D equipment UI); weapon icons in the drawer are
+    procedural, SP has no use yet, skills are one per class
+  - PR C (rule 58) is host-tested only: tap comfort on the real panel, the compose time of the full
+    640 px view + HUD (estimated ~6-9 ms at 25 fps), the swing angles' look with SD weapon icons,
+    and the map fade timing need a board run; single touch means no walking while attacking
   - Phase 4 life skills, weather, events, aging, chests, cooking and the Safehouse are gone
     (`self.rpg.claim_chests` says so); old Phase 4 SD art is ignored
 - **microSD save mirror:**

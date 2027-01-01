@@ -9,7 +9,7 @@ tests use it to cross-check the C++ parser byte for byte.
 
   RPGS v1 sprite:  b"RPGS" u8 version=1 u8 flags=0 u16 w u16 h (little-endian)
                    + w*h RGB565 u16 LE + ceil(w*h/8) mask bytes (MSB first,
-                   1 = opaque). 1 <= w, h <= 128. Nothing after the mask.
+                   1 = opaque). 1 <= w <= 384, 1 <= h <= 128. Nothing after the mask.
   Map backdrop:    640 x 150 RGB565 u16 LE, row-major, exactly 192,000 bytes.
 
 Only the standard library is needed. Converted files belong on the card
@@ -23,7 +23,8 @@ import sys
 SPRITE_MAGIC = b"RPGS"
 SPRITE_VERSION = 1
 SPRITE_HEADER = 10
-SPRITE_MAX_DIM = 128
+SPRITE_MAX_DIM = 128   # height
+SPRITE_MAX_W = 384     # PR C: hero strips, 8 frames of <= 48 px (folder caps: rpg_index.h)
 MAP_W, MAP_H = 640, 150
 MAP_BYTES = MAP_W * MAP_H * 2
 
@@ -60,8 +61,8 @@ def sprite_size(w, h):
 
 def encode_sprite(w, h, pixels, opaque):
     """pixels: w*h RGB565 ints; opaque: w*h truthy values. Returns bytes."""
-    if not (1 <= w <= SPRITE_MAX_DIM and 1 <= h <= SPRITE_MAX_DIM):
-        raise FormatError("sprite size %dx%d outside 1..%d" % (w, h, SPRITE_MAX_DIM))
+    if not (1 <= w <= SPRITE_MAX_W and 1 <= h <= SPRITE_MAX_DIM):
+        raise FormatError("sprite size %dx%d outside 1..%d x 1..%d" % (w, h, SPRITE_MAX_W, SPRITE_MAX_DIM))
     n = w * h
     if len(pixels) != n or len(opaque) != n:
         raise FormatError("expected %d pixels and mask values" % n)
@@ -84,7 +85,7 @@ def decode_sprite(data):
         raise FormatError("unsupported version")
     if flags != 0:
         raise FormatError("unsupported flags")
-    if not (1 <= w <= SPRITE_MAX_DIM and 1 <= h <= SPRITE_MAX_DIM):
+    if not (1 <= w <= SPRITE_MAX_W and 1 <= h <= SPRITE_MAX_DIM):
         raise FormatError("bad size")
     want = sprite_size(w, h)
     if len(data) < want:

@@ -25,7 +25,9 @@ enum class Facing : uint8_t { kRight = 0, kLeft };
 // Held directions (the page sets / clears them) and one-shot presses (latched
 // until the next fixed step consumes them, so a frame with no step loses none).
 enum HoldBit : uint8_t { kHoldLeft = 1, kHoldRight = 2, kHoldUp = 4, kHoldDown = 8 };
-enum class Press : uint8_t { kJump = 0, kAttack, kSkill, kEvade, kInteract };
+// kDrop (PR C): drop through the one-way ledge underfoot (the page's quick DOWN
+// tap: one touch point can't hold DOWN and press JUMP together).
+enum class Press : uint8_t { kJump = 0, kAttack, kSkill, kEvade, kInteract, kDrop };
 
 // What happened, for the page (FX, SFX, log) and the glue (saves, coins).
 enum class EventType : uint8_t {
@@ -47,6 +49,7 @@ enum class EventType : uint8_t {
     kMessage,   // see Engine::message()
     kBagFull,   // a drop waits on the ground
     kScrap,     // a = scrap added (audit: scrap drops go straight to the pouch)
+    kMiss,      // PR C: a swing hit nothing (the page shows a swish, never a silent tap)
 };
 
 }  // namespace rpg

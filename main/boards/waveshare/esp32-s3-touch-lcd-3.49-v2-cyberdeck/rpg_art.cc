@@ -367,12 +367,13 @@ void DrawHeroPose(uint16_t* out, Job job, int tier, HeroPose pose, int weapon_ki
     p.Dot(sx + 1, sy + 1, pal.c[sh.sleeve_lo]);
     const int kind = weapon_kind >= 0 ? weapon_kind % kWeaponKinds : kHeroDefaultWeapon[j];
     const uint32_t rcol = kRarityColor[std::clamp(rarity, 0, kRarities - 1)];
-    DrawHeroWeapon(p, kind, pi.held, hx, hy, rcol, rarity >= static_cast<int>(Rarity::kBlackMarket));
+    const bool armed = weapon_kind != kNoWeapon;  // PR C: the renderer overlays the weapon itself
+    if (armed) DrawHeroWeapon(p, kind, pi.held, hx, hy, rcol, rarity >= static_cast<int>(Rarity::kBlackMarket));
     p.Box(hx, hy, hx + 1, hy + 1, pal.c[kPxSkin]);
     p.Dot(hx, hy, pal.c[kPxSkinHi]);
     p.Outline();
     // Strike FX outside the outline: a swing smear or a muzzle flash.
-    if (static_cast<HeroPose>(pi_idx) == HeroPose::kAttack1) {
+    if (armed && static_cast<HeroPose>(pi_idx) == HeroPose::kAttack1) {
         if (kHeldGun[kind]) {
             const int mx = std::min(kCell - 3, hx + kHeldLen[kind] + 3), my = hy;
             p.Dot(mx, my, 0xFFFFFF);
@@ -897,6 +898,108 @@ void DrawStreet(uint16_t* frame, int w, int h, Zone zone, int cam_x, uint32_t ti
         }
     }
     (void)zone;
+}
+
+// ------------------------------------------------------------------ PR C UI icons
+
+namespace {
+
+// 16 x 16, one char per pixel ('.' transparent). The right arrow is rotated
+// for the other three D-pad keys; 'L' is the potion's liquid colour.
+constexpr const char* kIconArrow[kUiIcon] = {
+    "................", "................", "................", "....WW..........",
+    "....WWW.........", ".....WWW........", "......WWW.......", ".......WWW......",
+    ".......WWW......", "......WWW.......", ".....WWW........", "....WWW.........",
+    "....WW..........", "................", "................", "................",
+};
+constexpr const char* kIconJump[kUiIcon] = {
+    "................", ".......WW.......", "......WWWW......", ".....WWWWWW.....",
+    "....WWWWWWWW....", "...WWWWWWWWWW...", "......WWWW......", "......WWWW......",
+    "......WWWW......", "......WWWW......", "......WWWW......", "......WWWW......",
+    "................", "....cccccccc....", "................", "................",
+};
+constexpr const char* kIconEvade[kUiIcon] = {
+    "................", "..........WW....", "..........WW....", "........WWW.....",
+    "..cc...WWWWW.W..", ".......W.WWWW...", ".cccc.....WW....", "..........WW....",
+    "..cc.....WW.W...", "........WW..W...", ".......WW...WW..", ".......W.....W..",
+    "................", "................", "................", "................",
+};
+constexpr const char* kIconSword[kUiIcon] = {
+    "................", ".............ww.", "............wWw.", "...........wWw..",
+    "..........wWw...", ".........wWw....", "........wWw.....", "...y...wWw......",
+    "...yy.wWw.......", "....yyWw........", ".....yy.........", "....kyyy........",
+    "...kk..yy.......", "..kk............", "..k.............", "................",
+};
+constexpr const char* kIconSkill[kUiIcon] = {
+    "................", ".........yyyy...", "........yyyy....", ".......yyyy.....",
+    "......yyyy......", ".....yyyyyyyy...", "....yyyyyyyy....", ".........yyy....",
+    "........yyy.....", ".......yyy......", "......yy........", ".....yy.........",
+    "....y...........", "................", "................", "................",
+};
+constexpr const char* kIconPotion[kUiIcon] = {
+    "................", "......gggg......", ".......ww.......", ".......ww.......",
+    "......wwww......", ".....w....w.....", "....w......w....", "...w.LLLLLL.w...",
+    "...wLLLLLLLLw...", "...wLLWLLLLLw...", "...wLLLLLLLLw...", "....wLLLLLLw....",
+    ".....wwwwww.....", "................", "................", "................",
+};
+constexpr const char* kIconMenu[kUiIcon] = {
+    "................", ".......gg.......", "...gg.gggg.gg...", "...gggggggggg...",
+    "....gggwwggg....", "..ggggw..wgggg..", "..gggw....wggg..", "...ggw....wgg...",
+    "..gggw....wggg..", "..ggggw..wgggg..", "....gggwwggg....", "...gggggggggg...",
+    "...gg.gggg.gg...", ".......gg.......", "................", "................",
+};
+
+uint16_t IconColor(char c, uint32_t liquid) {
+    switch (c) {
+        case 'W': return Rgb(0xFFFFFF);
+        case 'w': return Rgb(0xC8D4E8);
+        case 'g': return Rgb(0xB8C0D0);
+        case 'c': return Rgb(0x7FE8FF);
+        case 'y': return Rgb(0xFFD23F);
+        case 'k': return Rgb(0x8D5A2B);
+        case 'L': return Rgb(liquid);
+        default: return kKey;
+    }
+}
+
+}  // namespace
+
+const char* const* UiIconRows(UiIcon icon) {
+    switch (icon) {
+        case UiIcon::kArrowLeft:
+        case UiIcon::kArrowRight:
+        case UiIcon::kArrowUp:
+        case UiIcon::kArrowDown: return kIconArrow;
+        case UiIcon::kJump: return kIconJump;
+        case UiIcon::kEvade: return kIconEvade;
+        case UiIcon::kSword: return kIconSword;
+        case UiIcon::kSkill: return kIconSkill;
+        case UiIcon::kPotionHp:
+        case UiIcon::kPotionMp: return kIconPotion;
+        case UiIcon::kMenu:
+        default: return kIconMenu;
+    }
+}
+
+void DrawUiIcon(uint16_t* out, UiIcon icon) {
+    const char* const* rows = UiIconRows(icon);
+    const uint32_t liquid = icon == UiIcon::kPotionMp ? 0x3FA9FF : 0xFF4A4A;
+    for (int y = 0; y < kUiIcon; y++) {
+        for (int x = 0; x < kUiIcon; x++) {
+            // Source pixel of the right-pointing arrow for the rotated keys.
+            int sx = x, sy = y;
+            if (icon == UiIcon::kArrowLeft) {
+                sx = kUiIcon - 1 - x;
+            } else if (icon == UiIcon::kArrowDown) {
+                sx = y;
+                sy = x;
+            } else if (icon == UiIcon::kArrowUp) {
+                sx = kUiIcon - 1 - y;
+                sy = x;
+            }
+            out[y * kUiIcon + x] = IconColor(rows[sy][sx], liquid);
+        }
+    }
 }
 
 }  // namespace rpg::art

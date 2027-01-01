@@ -309,6 +309,7 @@ void Engine::StepPlayer(uint8_t presses) {
     evade_cd_ = Dec(evade_cd_);
     hurt_ms_ = Dec(hurt_ms_);
     attack_cd_ = Dec(attack_cd_);
+    attack_buf_ms_ = Dec(attack_buf_ms_);
     attack_anim_ = Dec(attack_anim_);
     skill_cd_ = Dec(skill_cd_);
     const bool left = (hold_ & kHoldLeft) != 0, right = (hold_ & kHoldRight) != 0;
@@ -375,6 +376,15 @@ void Engine::StepPlayer(uint8_t presses) {
     if (hurt_ms_ > kHurtIframeMs - 150) target = knock_dir_ * kKnockback;
     vx_ = target;
 
+    // ---- PR C: the page's quick DOWN tap drops through a one-way ledge
+    if (pressed(Press::kDrop) && on_ground_ && plat_ > 0 && map_.plat[plat_].one_way) {
+        drop_ms_ = kDropThroughMs;
+        on_ground_ = false;
+        py_ += 1000;
+        vy_ = 0;
+        jump_buf_ms_ = 0;
+    }
+
     // ---- jump, drop-through, double jump
     if (jump_buf_ms_ > 0) {
         if (on_ground_ || coyote_ms_ > 0) {
@@ -434,7 +444,11 @@ void Engine::StepPlayer(uint8_t presses) {
     }
 
     // ---- actions
-    if (pressed(Press::kAttack) && attack_cd_ == 0) {
+    // PR C: a tap during the cooldown is buffered (never a silent tap); a held
+    // ATTACK re-presses every step, so it keeps swinging.
+    if (pressed(Press::kAttack)) attack_buf_ms_ = kAttackBufferMs;
+    if (attack_buf_ms_ > 0 && attack_cd_ == 0) {
+        attack_buf_ms_ = 0;
         attack_cd_ = kAttackCooldownMs;
         attack_anim_ = kAttackAnimMs;
         Attack(100, reach(), false, false);
@@ -459,26 +473,37 @@ void Engine::StepPlayer(uint8_t presses) {
 // ------------------------------------------------------------------ combat
 
 void Engine::Attack(int mult_pct, int range, bool aoe, bool skill) {
-    if (!v2::CanSpawnMob(zone_def())) return;  // nothing to hit in a safe zone
-    const int hx = px_ / 1000, hy = py_ / 1000, dir = Sign(facing_);
-    int best = -1, best_d = 1 << 20;
-    for (int i = 0; i < kMaxMobs; i++) {
-        const Mob& m = mobs_[i];
-        if (!m.active || !m.alive) continue;
-        const MobInfo& info = kMobTable[zone_def().region_id - 1][m.kind];
-        const int dx = m.x / 1000 - hx;
-        if (dx * dir < -8 || std::abs(dx) > range + info.half_w) continue;
-        if (std::abs(m.y - hy) > 24) continue;
-        if (aoe) {
-            const int base = atk() * mult_pct / 100;
-            const bool crit = static_cast<int>(Rand() % 100) < crit_pct();
-            const int dmg = std::max(1, base * RandRange(90, 110) / 100 * (crit ? 3 : 2) / 2);
-            DamageMob(i, dmg, crit);
-        } else if (std::abs(dx) < best_d) {
-            best_d = std::abs(dx);
-            best = i;
-        }
+    if (!v2::CanSpawnMob(zone_def())) {  // nothing to hit in a safe zone
+        Push(EventType::kMiss);
+        return;
     }
+    const int hx = px_ / 1000, hy = py_ / 1000;
+    int best = -1, best_d = 1 << 20, hits = 0;
+    // PR C: the facing side first; if nothing is there, a mob in reach behind
+    // the hero turns it around (a slight facing mismatch never wastes a tap).
+    for (int pass = 0; pass < 2 && best < 0 && hits == 0; pass++) {
+        const int dir = Sign(facing_) * (pass == 0 ? 1 : -1);
+        for (int i = 0; i < kMaxMobs; i++) {
+            const Mob& m = mobs_[i];
+            if (!m.active || !m.alive) continue;
+            const MobInfo& info = kMobTable[zone_def().region_id - 1][m.kind];
+            const int dx = m.x / 1000 - hx;
+            if (dx * dir < -8 || std::abs(dx) > range + info.half_w) continue;
+            if (std::abs(m.y - hy) > 24) continue;
+            if (aoe) {
+                const int base = atk() * mult_pct / 100;
+                const bool crit = static_cast<int>(Rand() % 100) < crit_pct();
+                const int dmg = std::max(1, base * RandRange(90, 110) / 100 * (crit ? 3 : 2) / 2);
+                DamageMob(i, dmg, crit);
+                hits++;
+            } else if (std::abs(dx) < best_d) {
+                best_d = std::abs(dx);
+                best = i;
+            }
+        }
+        if (pass == 1 && (best >= 0 || hits > 0)) facing_ = facing_ == Facing::kLeft ? Facing::kRight : Facing::kLeft;
+    }
+    if (best < 0 && hits == 0) Push(EventType::kMiss);
     if (best >= 0) {
         const int base = atk() * mult_pct / 100;
         const bool crit = static_cast<int>(Rand() % 100) < crit_pct();
@@ -1107,6 +1132,32 @@ bool Engine::Unequip() {
     Push(EventType::kEquip, -1);
     save_wanted_ = true;
     return true;
+}
+
+int Engine::QuickPotion(bool mp) const {
+    int best = -1, best_num = 1000;
+    for (int i = 0; i < kInvSlots; i++) {
+        const InvSlot& it = s_.inv[i];
+        if (it.key == kNoItem || it.count == 0) continue;
+        const v2::ItemId id = v2::ItemFromKey(it.key);
+        if (!v2::ItemValid(id) || id.cls != v2::ItemClass::kConsumable || RestoresMp(id.num) != mp) continue;
+        if (id.num < best_num) {
+            best_num = id.num;
+            best = i;
+        }
+    }
+    return best;
+}
+
+int Engine::PotionCount(bool mp) const {
+    int n = 0;
+    for (int i = 0; i < kInvSlots; i++) {
+        const InvSlot& it = s_.inv[i];
+        if (it.key == kNoItem) continue;
+        const v2::ItemId id = v2::ItemFromKey(it.key);
+        if (v2::ItemValid(id) && id.cls == v2::ItemClass::kConsumable && RestoresMp(id.num) == mp) n += it.count;
+    }
+    return n;
 }
 
 bool Engine::UseItem(int slot) {

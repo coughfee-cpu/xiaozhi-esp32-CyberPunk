@@ -26,6 +26,7 @@ constexpr int kEvadeIframeMs = 350;   // mob contact damage is ignored inside
 constexpr int kEvadeDashMs = 200;     // the burst of speed inside the i-frames
 constexpr int kHurtIframeMs = 800;    // after a hit (knock-back, blink)
 constexpr int kCoyoteMs = 100;        // a jump still counts this long after a ledge
+constexpr int kAttackBufferMs = 200;  // PR C: an ATTACK tapped during the cooldown fires when it ends
 constexpr int kJumpBufferMs = 100;    // a jump pressed this early fires on landing
 constexpr int kDropThroughMs = 250;   // one-way platforms ignored after DOWN + JUMP
 constexpr int kMobRespawnMinMs = 4000;
@@ -39,7 +40,7 @@ constexpr int kLootDespawnMs = 30000; // a drop left on the ground (bag full)
 // ------------------------------------------------------------------ physics
 // Positions are milli-pixels (int32), velocities milli-pixels per second.
 // Screen-style y: down is +, the feet line of the ground is kGroundY.
-constexpr int kGroundY = 134;         // == rpg::art::kFeetY
+constexpr int kGroundY = 112;         // == rpg::art::kFeetY (PR C: the HUD band below it)
 constexpr int kViewW = 430;           // the visible lane (page)
 constexpr int kWalkSpeed = 96000;
 constexpr int kAirControlPct = 85;
@@ -240,7 +241,7 @@ constexpr PlayerClass ClassForWeapon(v2::ItemClass w) {
 }
 
 static_assert(kTierLevel[1] == 10 && kTierLevel[2] == 30 && kTierLevel[3] == 60, "advancement levels");
-static_assert(kGroundY == 134, "feet line shared with rpg_art.h kFeetY");
+static_assert(kGroundY == 112, "feet line shared with rpg_art.h kFeetY");
 
 }  // namespace rpg
 

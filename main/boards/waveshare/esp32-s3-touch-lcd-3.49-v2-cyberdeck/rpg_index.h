@@ -2,7 +2,9 @@
 #define CYBERDECK_RPG_INDEX_H
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "rpg_asset_paths.h"
 #include "rpg_data.h"
@@ -69,6 +71,55 @@ inline bool NpcSpritePath(int role_index, char* buf, size_t cap) {
 
 // Square frames of a strip (1 for a single frame or an odd shape).
 constexpr int FramesOf(int w, int h) { return h > 0 && w >= h && w % h == 0 ? w / h : 1; }
+
+// PR C size caps per folder (RpgCache treats a bigger file as missing, so a
+// stray oversized sheet can't eat the 320 KB sprite budget):
+//   hero/  square frames <= 48 x 48, at most 8 in a strip (<= 384 x 48)
+//   mobs/  square frames <= 64 x 64, at most 3 (idle | step | attack)
+//   items/ 24 x 24 max (weapon / consumable icons)
+//   npcs/  one frame, <= 32 wide x 48 tall
+struct SpriteCap {
+    int max_w, max_h, max_frames;
+};
+constexpr SpriteCap kHeroCap{48, 48, 8};
+constexpr SpriteCap kMobCap{64, 64, 3};
+constexpr SpriteCap kItemCap{24, 24, 1};
+constexpr SpriteCap kNpcCap{32, 48, 1};
+enum class AssetKind : uint8_t { kHero = 0, kMob, kItem, kNpc, kOther };
+inline AssetKind KindOfPath(const char* path) {
+    if (path == nullptr) return AssetKind::kOther;
+    if (strstr(path, "/hero/") != nullptr) return AssetKind::kHero;
+    if (strstr(path, "/mobs/") != nullptr) return AssetKind::kMob;
+    if (strstr(path, "/items/") != nullptr) return AssetKind::kItem;
+    if (strstr(path, "/npcs/") != nullptr) return AssetKind::kNpc;
+    return AssetKind::kOther;
+}
+constexpr bool FitsCap(const SpriteCap& c, int w, int h) {
+    if (w <= 0 || h <= 0 || h > c.max_h) return false;
+    const int frames = FramesOf(w, h);
+    if (frames > 1) return frames <= c.max_frames && h <= c.max_w;  // square frames of h x h
+    return w <= c.max_w;
+}
+inline bool SpriteCapOk(const char* path, int w, int h) {
+    switch (KindOfPath(path)) {
+        case AssetKind::kHero: return FitsCap(kHeroCap, w, h);
+        case AssetKind::kMob: return FitsCap(kMobCap, w, h);
+        case AssetKind::kItem: return FitsCap(kItemCap, w, h);
+        case AssetKind::kNpc: return FitsCap(kNpcCap, w, h);
+        default: return true;
+    }
+}
+// Worst case PSRAM per map (cache keeps RGB565 only: w x h x 2 bytes): the
+// hero strip + the weapon + a region's 3 mob strips, or + the 10 NPCs of a
+// safe zone. Both stay under kMapSpriteBudget, itself inside the 320 KB cache.
+constexpr size_t CapBytes(const SpriteCap& c) {
+    return static_cast<size_t>(c.max_w) * c.max_frames * c.max_h * 2;
+}
+constexpr size_t kMapSpriteBudget = 200 * 1024;
+constexpr size_t kWorstHuntMapBytes = CapBytes(kHeroCap) + CapBytes(kItemCap) + kMobsPerRegion * CapBytes(kMobCap);
+constexpr size_t kWorstSafeMapBytes = CapBytes(kHeroCap) + CapBytes(kItemCap) + kNpcRoles * CapBytes(kNpcCap);
+static_assert(kWorstHuntMapBytes <= kMapSpriteBudget && kWorstSafeMapBytes <= kMapSpriteBudget,
+              "per-map sprites fit 200 KB");
 
 }  // namespace rpg::index
 

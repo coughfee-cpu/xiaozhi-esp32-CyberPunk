@@ -409,6 +409,7 @@ struct UiDiag {
     uint32_t free_sram = 0;
     uint32_t min_sram = 0;
     uint32_t free_psram = 0;
+    uint32_t largest_psram = 0;  // PR C: largest free PSRAM block (fragmentation for the RPG cache)
     const char* device_state = "?";
     bool i2s_out_open = false;
     bool i2s_in_open = false;
@@ -428,12 +429,13 @@ struct UiDiag {
 
 inline int FormatUiDiag(char* buf, size_t n, const UiDiag& d) {
     return snprintf(buf, n,
-                    "UI diag (%s): tab %s, %u.%u fps, tick gap %u ms, sram %u free / %u min, psram %u KB, "
+                    "UI diag (%s): tab %s, %u.%u fps, tick gap %u ms, sram %u free / %u min, psram %u KB (largest %u KB), "
                     "state %s, i2s in %s out %s, sfx %d queued %u played %u dropped (expired %u full %u "
                     "blocked %u) worst %u ms, input throttled %u errors %u, habitat skipped %u, afe_behind %u",
                     d.reason, d.tab, static_cast<unsigned>(d.fps_x10 / 10), static_cast<unsigned>(d.fps_x10 % 10),
                     static_cast<unsigned>(d.max_tick_gap_ms), static_cast<unsigned>(d.free_sram),
-                    static_cast<unsigned>(d.min_sram), static_cast<unsigned>(d.free_psram / 1024), d.device_state,
+                    static_cast<unsigned>(d.min_sram), static_cast<unsigned>(d.free_psram / 1024),
+                    static_cast<unsigned>(d.largest_psram / 1024), d.device_state,
                     d.i2s_in_open ? "open" : "closed", d.i2s_out_open ? "open" : "closed", d.sfx_queued,
                     static_cast<unsigned>(d.sfx_played), static_cast<unsigned>(d.sfx_dropped),
                     static_cast<unsigned>(d.sfx_expired), static_cast<unsigned>(d.sfx_full),

@@ -9,16 +9,15 @@
 
 #include "audio_guard.h"
 #include "frame_policy.h"
+#include "rpg_controls.h"
 #include "rpg_render.h"
 
-// [ RPG ] tab (RPG v2, PR B adapter; PR D redesigns the UI): the platformer
-// view on the left (kLaneW x 150, composed into a PSRAM RGB565 image on the
-// page timer) and a 210 px control panel on the right: HUD (zone, HP, Lv /
-// EXP, shared wallet, care-buff dot), a MENU drawer button and 4 thumb
-// buttons (ATK, JUMP, SKILL, EVADE; 100 x 44, never overlapping, no gesture
-// bubble / scroll chain). View touches: hold a 56 px edge to walk; the upper
-// middle talks / takes a portal and climbs up, the lower middle climbs down
-// (held DOWN + JUMP drops through a ledge). The drawer (GEAR / ZONE / JOB /
+// [ RPG ] tab (RPG v2; PR C view + controls, PR D redesigns the drawer): one
+// 640 x 150 PSRAM RGB565 image composed on the page timer: the platformer
+// world (render::ComposeLane) with the HUD and touch controls drawn over its
+// bottom band (render::ComposeHud, layout and input rules in rpg_controls.h:
+// D-pad with hold-to-walk, JUMP / EVADE / ATTACK, quick bar SKILL / HP / MP /
+// MENU, all >= 44 px hit boxes, none overlapping). The drawer (GEAR / ZONE / JOB /
 // STATS) covers the view and pauses the simulation; it is rebuilt from
 // Tick() via dirty_, never inside the tapped row (CLAUDE.md rule 24).
 // Everything runs on the LVGL task; the engine is reached through RpgGame::Run
@@ -64,8 +63,6 @@ private:
     };
 
     static void OnLaneEvent(lv_event_t* e);
-    static void OnButton(lv_event_t* e);
-    static void OnMenu(lv_event_t* e);
     static void OnDrawer(lv_event_t* e);
 
     lv_obj_t* MakeButton(lv_obj_t* parent, int x, int y, int w, int h, const char* text, uint32_t color);
@@ -77,27 +74,15 @@ private:
     void BuildJob();
     void BuildStats();
     lv_obj_t* DrawerRow(const char* text, uint32_t color, uint8_t action, int arg, bool enabled);
-    void UpdateHud();
     void SetDrawer(bool open, Tab tab);
-    void ApplyHold();
+    void ApplyInput();
     const lv_image_dsc_t* IconFor(uint16_t key) const;
 
     lv_obj_t* page_ = nullptr;
     lv_obj_t* lane_ = nullptr;
     lv_obj_t* msg_ = nullptr;
-    lv_obj_t* zone_label_ = nullptr;
-    lv_obj_t* hp_fill_ = nullptr;
-    lv_obj_t* hp_label_ = nullptr;
-    lv_obj_t* exp_fill_ = nullptr;
-    lv_obj_t* lv_label_ = nullptr;
-    lv_obj_t* wallet_label_ = nullptr;
-    lv_obj_t* buff_dot_ = nullptr;
-    lv_obj_t* btn_[4] = {};
-    lv_obj_t* btn_label_[4] = {};
-    lv_obj_t* cd_fill_[3] = {};  // JUMP (unused), SKILL, EVADE cooldown bars
     lv_obj_t* drawer_ = nullptr;
     lv_obj_t* drawer_list_ = nullptr;
-    lv_obj_t* ap_badge_ = nullptr;  // on MENU: AP to spend / advancement ready (not clickable)
 
     uint16_t* frame_ = nullptr;     // kLaneW x kLaneH (PSRAM)
     bool wake_ok_ = false;
@@ -118,14 +103,15 @@ private:
     uint32_t wallet_ = 0;
     uint32_t tick_ = 0;
     int64_t last_us_ = 0;
-    int held_dir_ = 0;          // finger held on a view edge: keep walking
-    int held_vert_ = 0;         // finger held in the middle: -1 up (climb), +1 down
+    rpg::controls::Mapper input_;   // PR C: touch -> holds / presses (rpg_controls.h)
+    rpg::render::WeaponSwing swing_;  // the equipped weapon's 4 swing frames
+    uint16_t* swing_buf_ = nullptr;   // their pixels (PSRAM, render::kSwingPixels)
+    rpg::render::MapFade map_fade_;   // dark hold <= 300 ms while a map streams in
+    bool potion_fail_ = false;
     bool drawer_open_ = false;
     bool combat_ = false;  // last Tick: lane combat on screen (drawer closed)
     bool dirty_ = false;
     bool loading_drawn_ = false;  // PR #46: dark LOADING lane until RpgCache is ready
-    bool yen_ = false;          // the theme font has the yen glyph
-    uint32_t hud_wallet_ = UINT32_MAX;
     Tab tab_ = Tab::kGear;
     int sel_ = -1;               // GEAR: selected inventory slot
     int art_zone_ = -1, art_cls_ = -1, art_tier_ = -1, art_wpn_ = -2;
@@ -136,12 +122,8 @@ private:
     char held_npc_[rpg::kNpcRoles][rpg::v2::kPathMax] = {};
     int held_zone_ = -1;
     uint32_t accent_ = 0;
-    int hud_badge_ = -1;
     uint32_t msg_seq_ = 0;
     int64_t msg_until_us_ = 0;
-    // HUD cache (labels only change when the value does).
-    int hud_hp_ = -1, hud_max_ = -1, hud_lv_ = -1, hud_exp_ = -1, hud_zone_ = -1;
-    int hud_buff_ = -1, hud_cd_[3] = {-1, -1, -1}, hud_cls_ = -1;
 };
 
 #endif  // CYBERDECK_RPG_PAGE_H

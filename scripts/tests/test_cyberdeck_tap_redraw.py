@@ -112,11 +112,12 @@ class RpgTapTest(unittest.TestCase):
     def test_scene_touches(self):
         r = board("rpg_page.cc")
         lane = body(r, "void RpgPage::OnLaneEvent(lv_event_t* e)")
-        self.assertIn("self->scene_touch_ms_ = lv_tick_get();", lane)
-        btn = body(r, "void RpgPage::OnButton(lv_event_t* e)")
-        self.assertIn("self->scene_touch_ms_ = lv_tick_get();", btn)
-        # Drawer open: the thumb buttons return before counting a touch.
-        self.assertLess(btn.index("if (self->drawer_open_) return;"), btn.index("scene_touch_ms_"))
+        # PR C: the controls live in the view; a press on any of them but MENU
+        # counts (MENU waits for its release and never starts full rate).
+        self.assertIn("self->scene_touch_ms_ = now;", lane)
+        self.assertIn("if (self->input_.active() != controls::Control::kMenu)", lane)
+        # Drawer open: the view returns before counting a touch.
+        self.assertLess(lane.index("if (self->drawer_open_) return;"), lane.index("scene_touch_ms_"))
 
     def test_drawer_close_kicks_compose(self):
         b = body(board("rpg_page.cc"), "void RpgPage::SetDrawer(bool open, Tab tab)")

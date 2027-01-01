@@ -255,6 +255,10 @@ public:
     bool Equip(int slot);    // weapon: swap into the hand; consumable: use it
     bool Unequip();          // the hand's weapon back into the bag
     bool UseItem(int slot);  // consumable: HP / MP
+    // PR C quick bar: the bag slot of the HP (mp = false) or MP potion to drink
+    // first (the lowest rarity, saving the strong ones), -1 none; and how many.
+    int QuickPotion(bool mp) const;
+    int PotionCount(bool mp) const;
     bool GiveAnya(int slot); // consumable: +kGiftAffection (pending_affection)
     int SalvageAll();        // Salvageable() bag weapons -> scrap + coins
     int AddItem(uint16_t key, int count = 1);  // slot, or -1 when the bag is full
@@ -367,6 +371,7 @@ private:
     int hurt_ms_ = 0;
     int knock_dir_ = 0;
     int attack_cd_ = 0;
+    int attack_buf_ms_ = 0;  // PR C: ATTACK pressed during the cooldown (kAttackBufferMs)
     int attack_anim_ = 0;
     int skill_cd_ = 0;
     int hp_ = 1;

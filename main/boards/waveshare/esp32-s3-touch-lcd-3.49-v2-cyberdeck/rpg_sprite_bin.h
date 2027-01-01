@@ -26,7 +26,9 @@ constexpr char kSpriteMagic[4] = {'R', 'P', 'G', 'S'};
 constexpr uint8_t kSpriteVersion = 1;
 constexpr uint8_t kSpriteFlags = 0;  // reserved: anything else is rejected
 constexpr size_t kSpriteHeaderBytes = 10;
-constexpr int kSpriteMaxDim = 128;
+constexpr int kSpriteMaxDim = 128;  // height limit
+// PR C: a hero strip holds 8 frames of up to 48 x 48 px side by side.
+constexpr int kSpriteMaxW = 384;
 
 constexpr int kMapW = 640;
 constexpr int kMapH = 150;
@@ -40,7 +42,7 @@ enum class BinError : uint8_t {
     kBadMagic,     // not "RPGS"
     kBadVersion,   // version != 1
     kBadFlags,     // flags != 0
-    kBadSize,      // width / height 0 or > kSpriteMaxDim, bad map row / width
+    kBadSize,      // width 0 or > kSpriteMaxW, height 0 or > kSpriteMaxDim, bad map row / width
     kTruncated,    // fewer bytes than the header promises
     kTrailing,     // more bytes than the header promises
     kBufferSmall,  // the caller's pixel / mask buffer can't hold the sprite
@@ -62,7 +64,7 @@ constexpr size_t SpriteMaskBytes(int w, int h) { return (SpritePixelCount(w, h) 
 constexpr size_t SpriteFileBytes(int w, int h) {
     return kSpriteHeaderBytes + SpritePixelCount(w, h) * 2 + SpriteMaskBytes(w, h);
 }
-constexpr size_t kSpriteMaxFileBytes = SpriteFileBytes(kSpriteMaxDim, kSpriteMaxDim);
+constexpr size_t kSpriteMaxFileBytes = SpriteFileBytes(kSpriteMaxW, kSpriteMaxDim);
 
 // 1 = opaque. idx = y * width + x.
 inline bool MaskOpaque(const uint8_t* mask, size_t idx) { return (mask[idx >> 3] & (0x80u >> (idx & 7))) != 0; }

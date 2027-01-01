@@ -985,15 +985,28 @@ Each event picks the `_master` or `_coughfee` variant at random. A plain
 
 A side-view platformer RPG on the `[ RPG ]` tab (640 × 150). All names are original; every
 consumable is halal. PR B replaced the Phase 4 lane RPG (Metro zones, jobs 1-3, life skills,
-weather, chests, Safehouse) with the v2 engine; the screens are interim until PR C (maps / travel
-art) and PR D (equipment UI). Asset contract: [`docs/RPG_V2_ASSET_SPEC.md`](../../../../docs/RPG_V2_ASSET_SPEC.md).
+weather, chests, Safehouse) with the v2 engine; PR C drew the full-width view and touch controls,
+and PR D redoes the drawer (equipment UI). Asset contract: [`docs/RPG_V2_ASSET_SPEC.md`](../../../../docs/RPG_V2_ASSET_SPEC.md).
 
-**Screen.** The left 430 px is the map. Hold the left / right edge to walk, tap the upper middle
-to climb up / talk to an NPC / take a portal, the lower middle to climb down. The right panel
-shows the map, HP / MP, the shared `¥` wallet, level / EXP, a green care-buff dot and four
-buttons: **ATK**, **JUMP**, **SKILL**, **EVADE**. DOWN + JUMP on a ledge drops through it.
-MENU opens the drawer (GEAR / ZONE / JOB / STATS; a yellow dot = stat points to spend); the map
-pauses while it is open.
+**Screen (PR C).** The whole 640 × 150 view is the map; the hero's feet line is y 112 and the
+controls are drawn in the band below and at the sides (every hit box is at least 44 × 44 px, none
+overlap, none touch the `< HUB` corner):
+
+| Control | Hit box (x, y, w, h) | Skin | Use |
+|---------|----------------------|------|-----|
+| D-pad | 0, 52, 124, 98 | four 28 px keys | hold LEFT / RIGHT to walk (slide your thumb to turn), UP climbs / talks / takes a portal, a quick DOWN tap (< 250 ms) drops through a ledge, a held DOWN climbs down |
+| SKILL | 226, 100, 46, 50 | 34 px square | the class skill (cooldown wipe, MP cost) |
+| HP / MP | 272 / 318, 100, 46, 50 | 34 px square | drink the smallest HP / MP potion (on release; `xN` count) |
+| MENU | 364, 100, 46, 50 | 34 px square | the drawer (on release; yellow dot = stat points / advancement) |
+| JUMP | 412, 60, 76, 90 | 42 px round | jump, again in the air from tier 1 (glows while the double jump is left) |
+| EVADE | 488, 60, 76, 90 | 42 px round | 0.35 s invulnerable, 1.8 s cooldown wipe |
+| ATTACK | 564, 60, 76, 90 | 52 px round | swing; hold to keep swinging; hits a mob just behind you too |
+
+Anywhere else on the map = talk / portal. Top left: the map name; top right: level, the shared
+wallet and a green care-buff dot; bottom middle: HP / MP / EXP bars. The panel reads one finger at
+a time, so each control acts on press-down (JUMP, EVADE, ATTACK, SKILL) or on release (potions,
+MENU; slide off to cancel), and a tapped skin stays lit 140 ms. The drawer (GEAR / ZONE / JOB /
+STATS) pauses the map while it is open.
 
 **World.** `hub_city` and `camp_1..6` are safe zones: NPCs only (trainer, merchant, blacksmith,
 medic, gatekeeper, ...), no mobs, no loot. `map_1_1 .. map_6_3` (23 maps) have mobs and loot
@@ -1020,8 +1033,11 @@ can equip every rarity of that class's weapons only:
 Each level gives 5 AP (STATS tab) and 1 SP. The hero sprite comes from
 `rpg_assets/hero/h_novice.bin` (fallbacks `h_van_0`, `h_str_0`, `h_cip_0`, `h_gho_0`) or
 `h_<van|str|cip|gho>_<1..3>.bin`; the equipped weapon from `items/w_<cls>_<001..100>.bin`,
-anchored to the hand per class and tier and mirrored with the facing. Missing files = procedural
-art.
+anchored to the hand per class and tier and mirrored with the facing (turned to 4 swing angles
+once per equip). Missing files = procedural art. Size caps (a bigger file is ignored): hero
+strips up to 8 square frames of 48 × 48 (384 × 48), mobs up to 3 frames of 64 × 64, item icons
+24 × 24, NPCs 32 × 48. Draw map art with the ground at y 112. While a map streams in the view
+stays dark for at most 0.3 s, then the map fades in (or the built-in backdrop shows).
 
 **Loot.** 35 % of kills drop something (45 % with the pet-care buff): a consumable (55 %), scrap
 (20 %) or a weapon (25 %). 6 rarities by item number (Common 1-30 ... Mythic 97-100), weighted by

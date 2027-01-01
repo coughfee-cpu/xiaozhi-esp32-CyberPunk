@@ -126,7 +126,10 @@ class RpgWiringTest(unittest.TestCase):
     def test_idle_conditions(self):
         tick = body(board("rpg_page.cc"), "void RpgPage::Tick()")
         self.assertIn("framepolicy::IdleBlockOf(wake_ok_, false, since_touch_ms_, combat_,", tick)
-        self.assertIn("walking || held_dir_ != 0 || held_vert_ != 0 || fx_.Busy(), drawer_open_);", tick)
+        # PR C: a held D-pad direction / ATTACK, a pressed-skin echo, effects or
+        # a map fade-in keep the lane at full rate.
+        self.assertIn("walking || input_.hold() != 0 || input_.attack_held() || flashing ||", tick)
+        self.assertIn("fx_.Busy() || map_fade_.Dim() > 0,", tick)
         # The throttle sits after the drawer early-return: drawer open = no compose anyway.
         self.assertLess(tick.index("if (drawer_open_) return;"), tick.index("compose_.Due(idle_redraw())"))
         self.assertIn("rpg_page_.SetIdleInputs(WakeWordListening(), lv_tick_elaps(rpg_page_.scene_touch_ms()));",

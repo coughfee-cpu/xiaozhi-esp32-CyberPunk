@@ -24,7 +24,8 @@ void FixLe(uint16_t* px, size_t n) {
 #endif
 }
 
-bool DimOk(int v) { return v >= 1 && v <= kSpriteMaxDim; }
+bool WidthOk(int v) { return v >= 1 && v <= kSpriteMaxW; }
+bool HeightOk(int v) { return v >= 1 && v <= kSpriteMaxDim; }
 
 // File length without moving the read position for the caller.
 long FileLength(FILE* f) {
@@ -65,7 +66,7 @@ BinError ParseSpriteHeader(const uint8_t* data, size_t len, SpriteHeader* out) {
     h.height = Le16(data + 8);
     if (h.version != kSpriteVersion) return BinError::kBadVersion;
     if (h.flags != kSpriteFlags) return BinError::kBadFlags;
-    if (!DimOk(h.width) || !DimOk(h.height)) return BinError::kBadSize;
+    if (!WidthOk(h.width) || !HeightOk(h.height)) return BinError::kBadSize;
     *out = h;
     return BinError::kOk;
 }
@@ -90,7 +91,7 @@ BinError DecodeSprite(const uint8_t* data, size_t len, SpriteHeader* hdr, uint16
 }
 
 size_t EncodeSprite(int width, int height, const uint16_t* pixels, const uint8_t* mask, uint8_t* out, size_t cap) {
-    if (!DimOk(width) || !DimOk(height) || pixels == nullptr || mask == nullptr || out == nullptr) return 0;
+    if (!WidthOk(width) || !HeightOk(height) || pixels == nullptr || mask == nullptr || out == nullptr) return 0;
     const size_t n = SpritePixelCount(width, height);
     const size_t mbytes = SpriteMaskBytes(width, height);
     const size_t total = SpriteFileBytes(width, height);
