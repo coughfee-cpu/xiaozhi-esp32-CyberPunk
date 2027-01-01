@@ -2046,6 +2046,43 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       the bottom row, maps cropped to 640:150 (no stretch), `index.txt` with the mob / NPC picks
       (never the tankard innkeeper `n_033`). Outputs stay off the repository.
 
+60. **RPG v2 board fixes (PR #72)**, from the PR #71 COM3 log (art loading fine; map flash, LEFT
+    "moving right", dropped ATTACK taps, backwards weapon, render 24-30 ms / `slowest cb rpg` 21-35
+    ms / touch gap 70-83 ms). rpg.sav v3, tama.sav v8, NVS keys, hardware, power, audio, pinning and
+    the control layout (rule 58) untouched. Host-tested by `test_cyberdeck_pr72.py`.
+    - **Map flash:** the map loaded after every mob / NPC sprite, so the 300 ms dark hold ran out
+      and the procedural backdrop showed first. Now the saved zone's map is Tier 1, a wanted map
+      loads before every non-priority sprite, and `RpgCache::MapFound()` (file opened, rows
+      streaming) keeps `MapFade` dark up to `kHoldFoundMaxMs` 1500; missing / bad / no card = the
+      built-in backdrop at once (unchanged). `RpgCache::busy()` (Tier 1 or a map stream) makes
+      `SaveMirror::Task` wait in 50 ms polls, at most `save_guard::kDeferCapMs` 2 s (`DeferMs`,
+      pure); `FlushNow` (power-off) never waits.
+    - **"LEFT moves right":** `CameraX` jumped 128 px on every turn (look-ahead 2/5 vs 3/5 of the
+      view), so the hero and world lurched right in one frame. The engine now eases the camera
+      (`Engine::StepCamera`, 1/6 of the gap per 20 ms step, never slower than the hero walks, snapped
+      on `EnterZone`); `camera_x()` feeds the renderer. Input: `OnShown` cancels a press left over
+      from another view, `ReleaseIfLifted` releases the mapper when LVGL's pointer reads released
+      (a lost RELEASED; counted as `lost releases` in `UI frame`), and a LEFT / RIGHT tap shorter
+      than `kMinWalkMs` 60 still walks that long (`Mapper::HoldAt`).
+    - **ATTACK taps:** a tap early in the 420 ms cooldown expired with the 200 ms buffer; now
+      `attack_buf_ms_ = max(kAttackBufferMs, attack_cd_ + step)`. A press + release between two
+      engine steps was already latched (`TakePresses` after `Up`; host-tested).
+    - **Weapon:** `index::DefaultFacesLeft(kItem)` was true, so the swing builder flipped the
+      up-right icons backwards; items now default right (`kOther` stays left). The swing frame's
+      grip (`kGripX/Y` -7, +7 from the centre, turned per frame by `GripOf`) lands on the hand;
+      anchors scale with the drawn hero height (`PlaceWeapon(..., hero_h)`, 32 px authored); 8-frame
+      strips use `kStripHand[frame]` (measured on the weaponless strips: idle (8,-20), strike
+      (18,-28)) via `StripHand` / `PlaceWeaponAtHand`. Guns / bows aim level at `kRangedLevelDeg` 45.
+    - **Frame cost:** the 192 KB frame hash is skipped while anything animates (walking, hold,
+      attack, pressed skin, FX, fade, combat: the frame changes anyway); `rpg_profile.h`
+      `TickProfile` adds ` rpg ms upd a/m lane a/m hud a/m hash a/m (hash skip n/ticks), lost
+      releases N` to `UI frame` on the RPG tab (averages / worst since the previous line).
+    - **Slicer:** `HERO_STRIPS` (`hero_strip_<novice|van|str|cip|gho>.png` -> 384 x 48, 8 frames of
+      48 x 48, shared crop / scale / palette, feet on row 47) and `SAFE_MAPS` (`map_hub_city.png`,
+      `map_camp_1..4.png` -> `maps/<zone>.bin`, walkway row per map on y 112 via `fit_ground`, no
+      stretch); `index.txt` points those zones at their own files, `camp_5` / `camp_6` keep the
+      hunting-map rename.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2362,6 +2399,13 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   `h_novice` below Lv 10, RPGS-framed maps, missing / oversized / corrupt asset logs, and a crisp
   sheet slicer. On-device check pending.
 
+- **RPG v2 board fixes (rule 60, PR #72):** no built-in map flash (map in Tier 1 / before mobs,
+  dark until it streams in, SaveMirror waits), eased camera on turns, lost-release and short-tap
+  handling, ATTACK taps buffered to the end of the cooldown, weapons point the way the hero faces
+  with the handle in the hand, the hash skipped while animating + per-stage tick times in
+  `UI frame`, 8-frame hero strips and dedicated hub / camp 1-4 maps from the slicer. On-device
+  check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2428,9 +2472,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - PR C (rule 58) is host-tested only: tap comfort on the real panel, the compose time of the full
     640 px view + HUD (estimated ~6-9 ms at 25 fps), the swing angles' look with SD weapon icons,
     and the map fade timing need a board run; single touch means no walking while attacking
-  - rule 59 is host-tested only; the user's hero art is single-frame (attacks show as a lean /
-    lunge until 8-frame strips exist) with a weapon baked into the hand (shows twice with the
-    overlay); `hub_city` / camps reuse hunting maps through `index.txt` until they get art
+  - rule 59 / 60 are host-tested only; tier 1-3 heroes (`h_<cls>_1..3`) are still single frames
+    from the tier sheets (only Novice + tier 0 have 8-frame strips); `camp_5` / `camp_6` reuse
+    hunting maps; the frame-time gain of rule 60 is an estimate until the `rpg ms` line is read
+    on the board
   - Phase 4 life skills, weather, events, aging, chests, cooking and the Safehouse are gone
     (`self.rpg.claim_chests` says so); old Phase 4 SD art is ignored
 - **microSD save mirror:**

@@ -147,6 +147,16 @@ point right too). Override per file with `left` / `right` after the
 `npcs/facing.txt` (one word). The hero body and the weapon overlay use the same
 rule, so they always turn together.
 
+**Weapon icons** point **up-right** (handle bottom-left, tip top-right), the way
+the weapon sheets draw them. The deck turns the icon to 4 angles (-45 up, 0 as
+drawn, +45 level, +90 down) and puts the icon's **handle** (about 7 px left and
+7 px down from its centre, turned with it) on the hero's hand: the class
+anchor scaled to the hero's height, or, for an 8-frame strip, the hand of the
+frame on screen (idle at the hip, wind-up raised, strike thrust forward). Guns
+and bows aim level (+45). Facing left mirrors the whole thing around the feet.
+(Before PR #72 item icons defaulted to "faces left", which flipped every weapon
+backwards.)
+
 ### Hero strips
 
 Frames are square and laid side by side (w = n x h, n <= 8, h <= 48):
@@ -165,6 +175,12 @@ lean on the wind-up and a 3 px lunge on the strike so attacks still read);
 pose uses the strike. Draw the hero **without** a weapon in hand: the deck
 draws the equipped weapon from `items/` over the hand (a baked-in weapon shows
 twice). Feet on the bottom row.
+
+`slice_rpg_sheets.py` turns `hero_strip_<novice|van|str|cip|gho>.png` (8 poses
+in a row, facing right) into `h_novice.bin` / `h_<cls>_0.bin` strips of
+384 x 48 (8 frames of 48 x 48): one crop box, scale and palette for all 8
+frames, the lowest foot on the bottom row, content inside 40 x 48 centred, so
+the body never jitters or changes size between frames.
 
 **Class looks start at Lv 10.** Below Lv 10 every character uses
 `h_novice.bin` (even after advancing); from Lv 10 with a class, `h_<cls>_<tier>`
@@ -187,6 +203,18 @@ row. Output sizes: hero 40 x 48, mobs 36 x 36 (bosses 56 x 56), NPCs 32 x 48,
 items 24 x 24, maps 640 x 150 cropped to the aspect (`--map-fit stretch` keeps
 the whole strip, squashed). Left-facing mobs are mirrored to face right. Copy
 the output folder's contents to `<card>/rpg_assets/`.
+
+Safe zones with a panorama of their own (`map_hub_city.png`,
+`map_camp_1.png` .. `map_camp_4.png`) become `maps/hub_city.bin` /
+`maps/camp_<n>.bin`: the largest 640:150 window that puts the walkway (a
+per-map row, `SAFE_MAPS` in the script) on the feet line **y 112**, centred,
+never stretched. `index.txt` then points those zones at their own files;
+zones without art (`camp_5`, `camp_6`) keep a hunting-map rename.
+
+While an indexed map streams in the view stays dark (the file was found: up to
+1.5 s on a stalled card, normally ~0.1 s); it falls back to the built-in
+backdrop at once only if the file is missing or bad, or there is no card. The
+saved zone's map loads with Tier 1 and any wanted map goes before mobs / NPCs.
 
 - **Everything is optional.** An empty or missing `/sdcard/rpg_assets/` just
   means procedural art and plain backdrops.

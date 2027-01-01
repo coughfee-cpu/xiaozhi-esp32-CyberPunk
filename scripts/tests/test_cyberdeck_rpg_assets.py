@@ -301,7 +301,7 @@ class RpgAssetNativeTest(unittest.TestCase):
 class RpgAssetWiringTest(unittest.TestCase):
     def test_render_uses_hero_frames_and_matching_flip(self):
         render = read("rpg_render.cc")
-        self.assertIn("index::HeroFrameFor(frames, desc.hero_act, desc.walk_step)", render)
+        self.assertIn("index::HeroFrameFor(strip_frames, desc.hero_act, desc.walk_step)", render)
         self.assertIn("tama::MirrorFor(desc.facing_left, img.faces_left)", render)
         self.assertNotIn("desc.walk_frame % frames", render)
 

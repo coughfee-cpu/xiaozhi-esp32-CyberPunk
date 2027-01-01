@@ -142,6 +142,19 @@ constexpr int kGripX = -7, kGripY = 7;
 WeaponPlacement PlaceWeapon(const HeroRenderDesc& d, int feet_x, int feet_y, int hero_h = art::kCell);
 // The grip of swing frame `f` after rotation (px from the cell centre).
 void GripOf(int f, int* gx, int* gy);
+// PR #72: the front hand of an 8-frame hero strip (index::HeroFrameFor
+// order, 48 px frames, facing right, px from the bottom-centre), measured on
+// the weaponless strips: idle / walk at the hip, wind-up raised, strike
+// thrust forward, hurt pulled back. Strips with real frames hold the weapon
+// there instead of the class anchor, so it moves with the arm.
+constexpr int kStripHandFrames = 8;
+constexpr int8_t kStripHand[kStripHandFrames][2] = {{8, -20}, {9, -20}, {7, -19}, {7, -20},
+                                                    {7, -21}, {13, -27}, {18, -28}, {9, -25}};
+// Placement from a hand point already in view orientation (x mirrored for
+// facing left, y up negative), relative to the feet.
+WeaponPlacement PlaceWeaponAtHand(const HeroRenderDesc& d, int feet_x, int feet_y, int hand_x, int hand_y);
+// The hand for strip frame `f` of a hero drawn `hero_h` px tall, facing as d.
+void StripHand(const HeroRenderDesc& d, int f, int hero_h, int* hx, int* hy);
 
 // ---- assets -----------------------------------------------------------------
 struct LaneAssets {
