@@ -19,7 +19,6 @@ import os
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -272,13 +271,27 @@ def read(name):
     return (BOARD / name).read_text(encoding="utf-8")
 
 
+def slicer_tables():
+    """MOB_SLOTS / NPC_SLOTS / NPC_EXCLUDED straight from the slicer's source
+    (no import: the slicer needs Pillow, which CI doesn't install)."""
+    import ast
+    tree = ast.parse((ROOT / "scripts" / "slice_rpg_sheets.py").read_text(encoding="utf-8"))
+    out = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in ("MOB_SLOTS", "NPC_SLOTS", "NPC_EXCLUDED"):
+                out[name] = ast.literal_eval(node.value)
+    return out
+
+
 def index_txt():
-    sys.path.insert(0, str(ROOT / "scripts"))
-    try:
-        import slice_rpg_sheets
-    except ImportError as e:  # Pillow missing
-        raise unittest.SkipTest(f"slicer import failed: {e}")
-    return slice_rpg_sheets.index_txt({"hub_city", "camp_1", "camp_2", "camp_3", "camp_4"})
+    """The NPC / mob part of what slice_rpg_sheets.index_txt() writes."""
+    t = slicer_tables()
+    lines = ["# test copy of the slicer's renames"]
+    lines += [f"{k}=mobs/m_{v:03d}.bin" for k, v in t["MOB_SLOTS"].items()]
+    lines += [f"{k}=npcs/n_{v:03d}.bin" for k, v in t["NPC_SLOTS"].items()]
+    return "\n".join(lines) + "\n"
 
 
 def c_string(text):
@@ -307,9 +320,14 @@ class Pr74NativeTest(unittest.TestCase):
 
 class Pr74WiringTest(unittest.TestCase):
     def test_slicer_gatekeeper_not_excluded(self):
-        text = index_txt()
-        self.assertIn("npc_gatekeeper=npcs/n_009.bin", text)
-        self.assertNotIn("n_033", text)
+        t = slicer_tables()
+        self.assertEqual(t["NPC_SLOTS"]["npc_gatekeeper"], 9)
+        self.assertIn(33, t["NPC_EXCLUDED"])
+        self.assertNotIn(33, t["NPC_SLOTS"].values())
+        self.assertIn("npc_gatekeeper=npcs/n_009.bin", index_txt())
+        # The slicer writes its index lines with the same format.
+        src = (ROOT / "scripts" / "slice_rpg_sheets.py").read_text(encoding="utf-8")
+        self.assertIn('lines += [f"{k}=npcs/n_{v:03d}.bin" for k, v in NPC_SLOTS.items()]', src)
 
     def test_carry_rules(self):
         eng = read("rpg_engine.cc")
