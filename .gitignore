@@ -26,6 +26,12 @@ sdcard/
 sd_staging/
 tama_sprites/
 rpg_assets/
+# RPG v2 (PR A): RPGS sprites, loot manifests and raw sheet / slicer dumps.
+*.rpgs
+loot_manifest.json
+rpg_sheets/
+sprite_dumps/
+slice_out/
 names.txt
 evo_rules.txt
 battle_stats.txt

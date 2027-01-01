@@ -342,6 +342,13 @@ ES7210 reference channel. The Cyberdeck differences are:
   `--filter` tune a new picture (defaults = the built-in art). TAMA slots egg1_04, egg1_12,
   egg2_04 and egg2_12 are retired: nothing evolves into them or fights as them, and a pet on
   one of them moves to the next slot of the same stage (04 -> 03, 12 -> 11) with nothing lost.
+- **RPG v2 asset format (PR A, nothing changes on screen yet):** the card layout for the coming
+  RPG rewrite is fixed: `/sdcard/rpg_assets/mobs/`, `npcs/`, `items/` (`w_van_001.bin` ..
+  `w_gho_100.bin`, `c_001.bin` .. `c_100.bin`) as RPGS v1 sprites, and `maps/` with 23 hunting
+  maps (`map_1_1.bin` .. `map_6_3.bin`) plus `hub_city.bin` / `camp_1..6.bin` as raw 640 x 150
+  RGB565 (192,000 bytes). `scripts/rpg_v2_format.py` writes both formats; see
+  `docs/RPG_V2_ASSET_SPEC.md`. Keep converted files on the card, never in the repo. Your
+  current `[ RPG ]` tab and its save keep working until the later PRs replace them.
 
 ### Boot and voice sessions
 
