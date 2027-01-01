@@ -12,7 +12,7 @@ namespace rpg {
 
 namespace {
 
-constexpr int Dt(int32_t per_s) { return static_cast<int>(static_cast<int64_t>(per_s) * kStepMs / 1000); }
+constexpr int Dt(int per_s) { return static_cast<int>(static_cast<int64_t>(per_s) * kStepMs / 1000); }
 inline int Dec(int v) { return v > kStepMs ? v - kStepMs : 0; }
 constexpr int Sign(Facing f) { return f == Facing::kLeft ? -1 : 1; }
 
@@ -266,7 +266,7 @@ int Engine::SurfaceBelow(int x, int y_from, int y_to, bool skip_one_way) const {
         const Platform& p = map_.plat[i];
         if (i > 0 && (x < p.x0 || x > p.x1)) continue;
         if (i > 0 && skip_one_way && p.one_way) continue;
-        const int32_t surf = p.y * 1000;
+        const int surf = p.y * 1000;
         if (y_from > surf || y_to < surf) continue;  // must cross it going down
         if (best < 0 || p.y < map_.plat[best].y) best = i;
     }
@@ -327,7 +327,7 @@ void Engine::StepPlayer(uint8_t presses) {
             if (up) py_ -= Dt(kClimbSpeed);
             if (down) py_ += Dt(kClimbSpeed);
             if (py_ <= l.top * 1000 || py_ >= l.bottom * 1000) {
-                py_ = std::clamp<int32_t>(py_, l.top * 1000, l.bottom * 1000);
+                py_ = std::clamp<int>(py_, l.top * 1000, l.bottom * 1000);
                 climbing_ = false;
                 ladder_ = -1;
                 on_ground_ = true;
@@ -342,7 +342,7 @@ void Engine::StepPlayer(uint8_t presses) {
     // ---- horizontal intent
     const int dir = (right ? 1 : 0) - (left ? 1 : 0);
     if (dir != 0) facing_ = dir > 0 ? Facing::kRight : Facing::kLeft;
-    int32_t target = dir * kWalkSpeed;
+    int target = dir * kWalkSpeed;
     if (!on_ground_) target = target * kAirControlPct / 100;
     if (evade_ms_ > kEvadeIframeMs - kEvadeDashMs) target = Sign(facing_) * kEvadeSpeed;
     if (hurt_ms_ > kHurtIframeMs - 150) target = knock_dir_ * kKnockback;
@@ -377,7 +377,7 @@ void Engine::StepPlayer(uint8_t presses) {
     // ---- vertical
     if (!on_ground_) {
         vy_ = std::min(vy_ + Dt(kGravity), kMaxFall);
-        const int32_t old_y = py_;
+        const int old_y = py_;
         py_ += Dt(vy_);
         if (vy_ >= 0) {
             const int p = SurfaceBelow(px_ / 1000, old_y, py_, drop_ms_ > 0);
@@ -399,7 +399,7 @@ void Engine::StepPlayer(uint8_t presses) {
     }
 
     // ---- horizontal
-    px_ = std::clamp<int32_t>(px_ + Dt(vx_), kMapMargin * 1000, (map_.width - kMapMargin) * 1000);
+    px_ = std::clamp<int>(px_ + Dt(vx_), kMapMargin * 1000, (map_.width - kMapMargin) * 1000);
     if (on_ground_ && !Supports(plat_, px_ / 1000)) {  // walked off a ledge
         on_ground_ = false;
         coyote_ms_ = kCoyoteMs;
@@ -503,7 +503,7 @@ void Engine::SpawnDrop(uint16_t key, int x, int y) {
         if (!drops_[i].active) slot = i;
     }
     if (slot < 0) {  // full: replace the oldest drop lying on the ground
-        int32_t oldest = -1;
+        int oldest = -1;
         for (int i = 0; i < kMaxDrops; i++) {
             if (drops_[i].state != kDropFly && drops_[i].age_ms > oldest) {
                 oldest = drops_[i].age_ms;
@@ -626,7 +626,7 @@ void Engine::StepMobs() {
             m.facing = Facing::kLeft;
         }
         if (!touching && m.anim.hit_flash_ms == 0) {
-            m.x = std::clamp<int32_t>(m.x + Sign(m.facing) * Dt(info.speed * 1000), sp.x0 * 1000, sp.x1 * 1000);
+            m.x = std::clamp<int>(m.x + Sign(m.facing) * Dt(info.speed * 1000), sp.x0 * 1000, sp.x1 * 1000);
         }
         if (touching && m.attack_cd == 0) {
             m.attack_cd = kMobAttackCdMs;
@@ -644,15 +644,15 @@ void Engine::StepMobs() {
 // ------------------------------------------------------------------ loot
 
 void Engine::StepDrops() {
-    const int32_t hx = px_, hy = py_ - 12000;  // the hero's middle
+    const int hx = px_, hy = py_ - 12000;  // the hero's middle
     for (Drop& d : drops_) {
         if (!d.active) continue;
         d.age_ms += kStepMs;
         if (d.state == kDropBounce) {
             d.vy = std::min(d.vy + Dt(kGravity), kMaxFall);
-            const int32_t old_y = d.y;
+            const int old_y = d.y;
             d.y += Dt(d.vy);
-            d.x = std::clamp<int32_t>(d.x + Dt(d.vx), kMapMargin * 1000, (map_.width - kMapMargin) * 1000);
+            d.x = std::clamp<int>(d.x + Dt(d.vx), kMapMargin * 1000, (map_.width - kMapMargin) * 1000);
             if (d.vy >= 0) {
                 const int p = SurfaceBelow(d.x / 1000, old_y, d.y, false);
                 if (p >= 0) {
@@ -705,8 +705,8 @@ void Engine::StepDrops() {
             Say("+ %s", ItemName(d.key, name, sizeof(name)));
             if (rarity >= static_cast<int>(v2::Rarity::kRare)) save_wanted_ = true;
         } else {
-            d.x += static_cast<int32_t>(dx * step / l1);
-            d.y += static_cast<int32_t>(dy * step / l1);
+            d.x += static_cast<int>(dx * step / l1);
+            d.y += static_cast<int>(dy * step / l1);
         }
     }
 }
@@ -1140,7 +1140,7 @@ bool Engine::Rest() {
 
 // ------------------------------------------------------------------ outside
 
-int Engine::FeedSteps(uint32_t daily_steps, int32_t day) {
+int Engine::FeedSteps(uint32_t daily_steps, int day) {
     if (day != s_.steps_day) {
         s_.steps_day = day;
         s_.last_rpg_steps = 0;

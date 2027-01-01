@@ -144,15 +144,15 @@ struct Mob {
     uint8_t level = 1;
     uint8_t slot = 0;          // MapLayout::spawn index
     Facing facing = Facing::kLeft;
-    int32_t x = 0;             // milli-px
+    int x = 0;             // milli-px
     int16_t y = kGroundY;      // feet
-    int32_t hp = 0, max_hp = 1;
+    int hp = 0, max_hp = 1;
     int16_t atk = 1;
     uint16_t exp = 0;
     uint8_t coins = 0;
     int16_t attack_cd = 0;
     int16_t death_ms = 0;
-    int32_t respawn_ms = 0;    // counting down while dead
+    int respawn_ms = 0;    // counting down while dead
     Anim anim;
 };
 constexpr int kMaxMobs = kMaxSpawns;
@@ -171,9 +171,9 @@ struct Drop {
     uint16_t key = kNoItem;
     uint8_t state = 0;         // kDropBounce / kDropRest / kDropFly
     uint8_t bounces = 0;
-    int32_t x = 0, y = 0;      // milli-px (y = bottom)
-    int32_t vx = 0, vy = 0;
-    int32_t age_ms = 0;
+    int x = 0, y = 0;      // milli-px (y = bottom)
+    int vx = 0, vy = 0;
+    int age_ms = 0;
     bool full_noted = false;
 };
 enum : uint8_t { kDropBounce = 0, kDropRest, kDropFly };
@@ -246,7 +246,7 @@ public:
     bool care_buff() const { return care_buff_; }
     // Pedometer: +10 Athletics XP per 100 steps of today's count, paid once
     // (last_rpg_steps), restarting when `day` changes. Returns the XP added.
-    int FeedSteps(uint32_t daily_steps, int32_t day);
+    int FeedSteps(uint32_t daily_steps, int day);
     int TakePendingCoins();
     void NoteCoinsPaid(int n) { s_.coins_earned += static_cast<uint32_t>(n > 0 ? n : 0); }
     int TakePendingAffection();
@@ -261,8 +261,8 @@ public:
     // ---- read-only view (page / status / render)
     int player_x() const { return px_ / 1000; }
     int player_y() const { return py_ / 1000; }
-    int32_t vx() const { return vx_; }
-    int32_t vy() const { return vy_; }
+    int vx() const { return vx_; }
+    int vy() const { return vy_; }
     Facing facing() const { return facing_; }
     bool on_ground() const { return on_ground_; }
     bool climbing() const { return climbing_; }
@@ -329,8 +329,8 @@ private:
     NpcActor npcs_[kMaxNpcSpots];
     Drop drops_[kMaxDrops];
     // Player (runtime; persistent state lives in s_).
-    int32_t px_ = 0, py_ = kGroundY * 1000;
-    int32_t vx_ = 0, vy_ = 0;
+    int px_ = 0, py_ = kGroundY * 1000;
+    int vx_ = 0, vy_ = 0;
     Facing facing_ = Facing::kRight;
     bool on_ground_ = true;
     int plat_ = 0;
