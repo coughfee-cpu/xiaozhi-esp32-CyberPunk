@@ -67,8 +67,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
    - the `[ RPG ]` save (Phase 4A, rule 33; v2 Phase 4B, rule 34) is its own namespace **`rpg`**,
      one blob `save` (`rpg::SaveData`, magic "RPG1", `rpg::kSaveVersion` 2, 256 bytes; v1 = the
      frozen 184-byte `SaveDataV1`, migrated on load), mirrored to
-     `/sdcard/save/rpg.sav` ("RPSV" frame, same CRC format). Restored from the card only when
-     NVS has none (`RpgGame::SetSdFallback`). Never inside `tama.sav`.
+     `/sdcard/save/rpg.sav` ("RPSV" frame, same CRC format). Restored from the card when NVS has
+     none or only a brand-new Lv 1 character while the card holds progress (rule 55;
+     `RpgGame::SetSdFallback`). Never inside `tama.sav`.
    - NVS keys are persistent API: do not rename them without a migration
 4. **Ghost speech triggers:**
    - `ES7210` mic gain is `24 dB` (`AUDIO_INPUT_GAIN_DB`), not the 30 dB default.
