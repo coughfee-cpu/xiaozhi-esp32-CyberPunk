@@ -110,14 +110,35 @@ public:
     MapReader(const MapReader&) = delete;
     MapReader& operator=(const MapReader&) = delete;
 
+    // Audit fix: also accepts an RPGS-framed 640 x 150 file ("RPGS" header,
+    // pixels, mask; the mask is ignored: maps are opaque). file_bytes() /
+    // framed() say what Open saw (for the "UI diag: RPG map ..." log).
     BinError Open(const char* path);
     BinError ReadRow(int row_y, uint16_t* out, int width);
     void Close();
     bool is_open() const { return f_ != nullptr; }
+    long file_bytes() const { return bytes_; }
+    bool framed() const { return offset_ != 0; }
+    const uint8_t* head() const { return head_; }
+    size_t head_len() const { return head_len_; }
 
 private:
     FILE* f_ = nullptr;
+    long offset_ = 0;
+    long bytes_ = -1;
+    uint8_t head_[kSpriteHeaderBytes] = {};
+    size_t head_len_ = 0;
 };
+
+// Size of an RPGS-framed map (header + 640 x 150 pixels + mask).
+constexpr size_t kFramedMapBytes = kSpriteHeaderBytes + kMapBytes + (static_cast<size_t>(kMapW) * kMapH + 7) / 8;
+
+// Log text for a file that failed to load: what its first bytes and length
+// say vs the RPGS v1 rule, e.g. `magic "TMA1" (not RPGS), 4104 bytes` or
+// `RPGS 48x48, 4906 bytes (expected 5194)`. `len` < 0 = unknown.
+void DescribeBinHead(const uint8_t* head, size_t got, long len, char* out, size_t cap);
+// Opens `path` and describes it (missing file -> "missing").
+void DescribeBinFile(const char* path, char* out, size_t cap);
 
 // One-shot convenience: open, read row_y, close.
 BinError ReadMapRow(const char* path, int row_y, uint16_t* out, int width);

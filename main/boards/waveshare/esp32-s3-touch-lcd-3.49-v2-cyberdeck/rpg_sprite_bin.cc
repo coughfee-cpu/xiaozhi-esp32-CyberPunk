@@ -160,15 +160,26 @@ BinError LoadSpriteFile(const char* path, SpriteHeader* hdr, uint16_t* pixels, s
 
 BinError MapReader::Open(const char* path) {
     Close();
+    offset_ = 0;
+    bytes_ = -1;
+    head_len_ = 0;
     if (path == nullptr) return BinError::kNullBuffer;
     FILE* f = fopen(path, "rb");
     if (f == nullptr) return BinError::kMissingFile;
     const long len = FileLength(f);
+    bytes_ = len;
     if (len < 0) {
         fclose(f);
         return BinError::kIoError;
     }
-    if (static_cast<size_t>(len) != kMapBytes) {
+    head_len_ = fread(head_, 1, sizeof(head_), f);
+    if (static_cast<size_t>(len) == kMapBytes) {
+        offset_ = 0;
+    } else if (static_cast<size_t>(len) == kFramedMapBytes && head_len_ == kSpriteHeaderBytes &&
+               memcmp(head_, kSpriteMagic, 4) == 0 && head_[4] == kSpriteVersion && head_[5] == kSpriteFlags &&
+               Le16(head_ + 6) == kMapW && Le16(head_ + 8) == kMapH) {
+        offset_ = static_cast<long>(kSpriteHeaderBytes);
+    } else {
         fclose(f);
         return static_cast<size_t>(len) < kMapBytes ? BinError::kTruncated : BinError::kTrailing;
     }
@@ -179,7 +190,7 @@ BinError MapReader::Open(const char* path) {
 BinError MapReader::ReadRow(int row_y, uint16_t* out, int width) {
     if (out == nullptr || f_ == nullptr) return BinError::kNullBuffer;
     if (row_y < 0 || row_y >= kMapH || width < 1 || width > kMapW) return BinError::kBadSize;
-    if (fseek(f_, static_cast<long>(row_y) * static_cast<long>(kMapRowBytes), SEEK_SET) != 0) {
+    if (fseek(f_, offset_ + static_cast<long>(row_y) * static_cast<long>(kMapRowBytes), SEEK_SET) != 0) {
         return BinError::kIoError;
     }
     const size_t n = static_cast<size_t>(width);
@@ -202,6 +213,60 @@ BinError ReadMapRow(const char* path, int row_y, uint16_t* out, int width) {
     const BinError e = r.Open(path);
     if (e != BinError::kOk) return e;
     return r.ReadRow(row_y, out, width);
+}
+
+}  // namespace rpg::v2
+
+namespace rpg::v2 {
+
+void DescribeBinHead(const uint8_t* head, size_t got, long len, char* out, size_t cap) {
+    if (out == nullptr || cap == 0) return;
+    out[0] = 0;
+    char bytes[32];
+    if (len >= 0) {
+        snprintf(bytes, sizeof(bytes), "%ld bytes", len);
+    } else {
+        snprintf(bytes, sizeof(bytes), "size unknown");
+    }
+    if (head == nullptr || got < 4) {
+        snprintf(out, cap, "too short for a header, %s", bytes);
+        return;
+    }
+    if (memcmp(head, kSpriteMagic, 4) != 0) {
+        char m[5] = {};
+        for (int i = 0; i < 4; i++) m[i] = head[i] >= 0x20 && head[i] < 0x7F ? static_cast<char>(head[i]) : '.';
+        snprintf(out, cap, "magic \"%s\" (not RPGS; raw 640x150 maps are %u bytes), %s", m,
+                 static_cast<unsigned>(kMapBytes), bytes);
+        return;
+    }
+    if (got < kSpriteHeaderBytes) {
+        snprintf(out, cap, "RPGS header cut short, %s", bytes);
+        return;
+    }
+    const int w = Le16(head + 6), h = Le16(head + 8);
+    if (head[4] != kSpriteVersion || head[5] != kSpriteFlags) {
+        snprintf(out, cap, "RPGS version %u flags %u (need 1 / 0), %dx%d, %s", head[4], head[5], w, h, bytes);
+        return;
+    }
+    if (w < 1 || h < 1 || w > kSpriteMaxW || h > kSpriteMaxDim) {
+        snprintf(out, cap, "RPGS %dx%d (limit %dx%d), %s", w, h, kSpriteMaxW, kSpriteMaxDim, bytes);
+        return;
+    }
+    snprintf(out, cap, "RPGS %dx%d, %s (expected %u)", w, h, bytes, static_cast<unsigned>(SpriteFileBytes(w, h)));
+}
+
+void DescribeBinFile(const char* path, char* out, size_t cap) {
+    if (out == nullptr || cap == 0) return;
+    FILE* f = path != nullptr ? fopen(path, "rb") : nullptr;
+    if (f == nullptr) {
+        snprintf(out, cap, "missing");
+        return;
+    }
+    uint8_t head[kSpriteHeaderBytes] = {};
+    const size_t got = fread(head, 1, sizeof(head), f);
+    const long len = FileLength(f);
+    fclose(f);
+    DescribeBinHead(head, got, len, out, cap);
 }
 
 }  // namespace rpg::v2

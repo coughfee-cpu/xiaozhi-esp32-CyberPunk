@@ -218,7 +218,7 @@ void RpgPage::FillSdArt(const Engine& eng) {
     }
     // Hero: the first candidate that isn't missing (Novice fallbacks in order).
     bool hero_found = false;
-    for (int n = 0; index::HeroCandidate(eng.cls(), eng.tier(), n, path, sizeof(path)); n++) {
+    for (int n = 0; index::HeroCandidate(eng.cls(), eng.tier(), eng.level(), n, path, sizeof(path)); n++) {
         if (c.Sprite(path, true, nullptr) != assets::LoadState::kMissing) {
             hero_found = true;
             break;

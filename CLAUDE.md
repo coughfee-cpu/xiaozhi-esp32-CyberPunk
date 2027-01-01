@@ -2017,6 +2017,35 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       are unchanged; a held control, a pressed-skin echo, FX or a fade-in keep full rate.
     - **Diag:** `UI diag` adds `psram N KB (largest M KB)` (`heap_caps_get_largest_free_block`).
 
+59. **RPG v2 SD asset fixes (PR C follow-up)**, from the user's card audit (mobs / NPCs named
+    `m_NNN` / `n_NNN` never loaded, the hero faced the wrong way and never animated an attack, no
+    `hub_city` / camp maps, blurry slices). Saves / NVS / hardware untouched. Host-tested by
+    `test_cyberdeck_rpg_assets.py`. Spec: `docs/RPG_V2_ASSET_SPEC.md` (SD layout, index.txt, facing).
+    - **Names** (`rpg_index.h`, pure): `FileCandidate` = `index.txt` alias -> canonical
+      (`mob_<r>_<n>`, `npc_<role>`) -> numbered (`mobs/m_%03d` = (r-1) x 3 + n, `npcs/n_%03d` = role
+      + 1). `RpgCache::LoadIndex()` reads `/sdcard/rpg_assets/index.txt` once (<= 16 KB, <= 160
+      entries, PSRAM, loader task) before Tier 1; maps look up the alias too (`hub_city=maps/...`).
+    - **Facing:** hero / mob / NPC art faces **right** by default (items too); `left` / `right`
+      after an index entry or `<folder>/facing.txt` overrides. `Image::faces_left` defaults to false
+      (it was true, so right-facing art mirrored opposite to the weapon). The body keeps
+      `MirrorFor(facing_left, faces_left)`; never assume left-native RPG art again.
+    - **Hero frames** (`HeroFrameFor`, `HeroAct` in `HeroRenderDesc`): 0 idle, 1-4 walk, 5 wind-up,
+      6 strike, 7 hurt (`PlayerState::hurt` = the first 250 ms of the hurt i-frames); short strips
+      fall back (attack -> frame 1, hurt -> strike); <= 5 frames get `HeroNudgeFor` (-1 px lean,
+      +3 px / -1 px lunge). The weapon swing (rule 58) is unchanged.
+    - **Lv 10 look:** `NoviceLook` = tier 0, Novice or level < `kTierLevel[1]`: only
+      `hero/h_novice.bin` (the old `h_<cls>_0` Novice fallbacks are gone); Lv 10+ `h_<cls>_<tier>`
+      then `h_<cls>_0`.
+    - **Maps:** raw 192,000 bytes or RPGS-framed 640 x 150 (204,010; mask ignored).
+    - **Diag:** `UI diag: RPG asset missing | too big | bad ...` (names tried, `DescribeCap`,
+      `DescribeBinFile`), `UI diag: RPG map <zone> loaded | missing | bad`, and `UI frame` on the
+      RPG tab ends with `rpg art N ok M missing B bad, map ..., index N` (noinline helper, tail
+      buffer unchanged).
+    - **`scripts/slice_rpg_sheets.py`** (Pillow only, runs on the user's PC): border-colour
+      background, speck / neighbour removal, median + area reduce + unsharp + palette snap, feet on
+      the bottom row, maps cropped to 640:150 (no stretch), `index.txt` with the mob / NPC picks
+      (never the tankard innkeeper `n_033`). Outputs stay off the repository.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2328,6 +2357,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   EXP bars, a live equipped-weapon overlay (4 pre-built swing angles), particles, a <= 300 ms dark
   map fade, SD sprite size caps and the largest PSRAM block in `UI diag`. On-device check pending.
 
+- **RPG v2 SD asset fixes (rule 59):** index.txt renames + numbered `m_NNN` / `n_NNN` names,
+  right-facing art by default (body and weapon turn together), hero attack / walk / hurt frames,
+  `h_novice` below Lv 10, RPGS-framed maps, missing / oversized / corrupt asset logs, and a crisp
+  sheet slicer. On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2394,6 +2428,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - PR C (rule 58) is host-tested only: tap comfort on the real panel, the compose time of the full
     640 px view + HUD (estimated ~6-9 ms at 25 fps), the swing angles' look with SD weapon icons,
     and the map fade timing need a board run; single touch means no walking while attacking
+  - rule 59 is host-tested only; the user's hero art is single-frame (attacks show as a lean /
+    lunge until 8-frame strips exist) with a weapon baked into the hand (shows twice with the
+    overlay); `hub_city` / camps reuse hunting maps through `index.txt` until they get art
   - Phase 4 life skills, weather, events, aging, chests, cooking and the Safehouse are gone
     (`self.rpg.claim_chests` says so); old Phase 4 SD art is ignored
 - **microSD save mirror:**

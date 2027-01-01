@@ -55,14 +55,18 @@ All multi-byte values are little-endian. RGB565 is the plain 16-bit value
 
 ### Map backdrop (hunting maps and safe zones)
 
-- Raw 640 x 150 RGB565, row-major, no header: exactly **192,000** bytes.
+- Raw 640 x 150 RGB565, row-major, no header: exactly **192,000** bytes. An RPGS
+  v1 file of exactly 640 x 150 (204,010 bytes) is also accepted; its mask is
+  ignored (maps are opaque).
 - `MapReader` opens the file once and checks the size. `ReadRow(y, out,
   width)` then seeks and reads one row (at most 640 pixels), so rendering never
   needs a 192 KB buffer. `ReadMapRow(path, y, out, width)` is the one-shot
   form.
-- A missing file returns `kMissingFile`, and the UI draws a solid colour or
-  gradient instead. A file of the wrong size returns `kTruncated` or
-  `kTrailing`.
+- A missing file returns `kMissingFile`, and the UI draws the procedural
+  backdrop after at most 300 ms of dark view. A file of the wrong size returns
+  `kTruncated` or `kTrailing`. The log line says which:
+  `UI diag: RPG map hub_city missing (tried maps/hub_city.bin) -> procedural backdrop`, or
+  `... bad: 191,040 bytes (needs 192,000 raw or 204,010 RPGS)`.
 
 ### Size caps per folder (PR C)
 
@@ -71,7 +75,7 @@ cap is treated as missing (procedural art):
 
 | Folder | Cap | Frames |
 |--------|-----|--------|
-| `hero/` | 48 x 48 per frame, <= 384 x 48 | up to 8 square frames (idle, walk ...) |
+| `hero/` | 48 x 48 per frame, <= 384 x 48 | up to 8 square frames (see Hero strips) |
 | `mobs/` | 64 x 64 per frame, <= 192 x 64 | up to 3 (idle, step, attack) |
 | `items/` | 24 x 24 | 1 (the weapon swing turns it to 4 angles on the deck) |
 | `npcs/` | 32 wide x 48 tall | 1 |
@@ -85,17 +89,20 @@ over the band below it and at the sides, so keep detail in y 0..111.
 
 ```
 /sdcard/rpg_assets/
-  hero/    RPGS v1 hero strips (n square frames side by side)
-           h_novice.bin                     Novice (tier 0)
-           h_van_0.bin h_str_0.bin h_cip_0.bin h_gho_0.bin   Novice fallbacks, in this order
+  index.txt  optional renames (below)
+  hero/    RPGS v1 hero strips (n square frames side by side) or one frame
+           h_novice.bin                     every character below Lv 10
            h_van_1.bin .. h_van_3.bin       Vanguard / Ironclad / Aegis Lord
            h_str_1.bin .. h_str_3.bin       Striker / Deadeye / Storm Ranger
            h_cip_1.bin .. h_cip_3.bin       Cipher / Arcanist / Grand Oracle
            h_gho_1.bin .. h_gho_3.bin       Ghost / Nightblade / Phantom Reaper
-  mobs/    RPGS v1 mob sprites: mob_<region 1-6>_<1-3>.bin
-  npcs/    RPGS v1 NPC sprites: npc_<role>.bin (merchant, blacksmith,
-           alchemist, trainer, elder, storage, guard, gatekeeper, medic,
-           merchant_r)
+           h_<cls>_0.bin                    fallback for that class (Lv 10+)
+           facing.txt                       optional: left | right (default right)
+  mobs/    mob_<region 1-6>_<1-3>.bin, or numbered m_001.bin .. m_NNN.bin
+           (m_NNN = (region - 1) x 3 + slot) and any name through index.txt
+  npcs/    npc_<role>.bin (merchant, blacksmith, alchemist, trainer, elder,
+           storage, guard, gatekeeper, medic, merchant_r), or numbered
+           n_001.bin .. n_010.bin in that order, or any name through index.txt
   items/   RPGS v1 item icons
            w_van_001.bin .. w_van_100.bin   Vanguard weapons
            w_str_001.bin .. w_str_100.bin   Striker weapons
@@ -105,17 +112,88 @@ over the band below it and at the sides, so keep detail in y 0..111.
            loot_manifest.json               optional metadata
   maps/    640 x 150 RGB565 backdrops
            map_1_1.bin .. map_6_3.bin       23 hunting maps
-           hub_city.bin, camp_1.bin .. camp_6.bin   safe zones
+           hub_city.bin, camp_1.bin .. camp_6.bin   safe zones (the game starts in hub_city)
   ui/      reserved for later PRs
 ```
 
+**Lookup order for one image:** the `index.txt` rename, then the canonical
+name above, then the numbered name. Every miss, oversized or corrupt file is
+logged once with the names tried:
+`UI diag: RPG asset missing: mobs/mob_1_1.bin (tried mobs/mob_1_1.bin, mobs/m_001.bin) -> built-in art`,
+`UI diag: RPG asset too big: mobs/m_099.bin: 384x96 = 4 frames of 96x96, mobs max 3 frame(s) of 64x64`,
+`UI diag: RPG asset bad: hero/h_novice.bin (kTruncated): RPGS 48x48, 110 bytes (expected 4906)`.
+On the RPG tab the `UI frame` line ends with `rpg art N ok M missing B bad, map <result>, index <n>`.
+
+### index.txt
+
+```
+# comment
+mob_1_1=mobs/m_013.bin left      # canonical key = path under rpg_assets [left|right]
+npc_merchant=npcs/n_001.bin
+hub_city=maps/map_1_1.bin         # a safe zone without its own art
+```
+
+Keys may include their folder and `.bin` (`mobs/mob_1_1.bin=...`); a value may
+start with `/sdcard/rpg_assets/`; `..` is refused; later lines win; a UTF-8 BOM
+and CR line ends are fine; up to 160 entries, 16 KB. Phase 4 lines
+(`wpn_NN=...`) do nothing.
+
+### Facing
+
+The deck draws a sprite mirrored when the way it should face differs from the
+way the art faces. Art is assumed to face **right** (hero, mobs, NPCs; items
+point right too). Override per file with `left` / `right` after the
+`index.txt` entry, or per folder with `hero/facing.txt`, `mobs/facing.txt`,
+`npcs/facing.txt` (one word). The hero body and the weapon overlay use the same
+rule, so they always turn together.
+
+### Hero strips
+
+Frames are square and laid side by side (w = n x h, n <= 8, h <= 48):
+
+| Frame | Pose |
+|-------|------|
+| 0 | idle |
+| 1-4 | walk cycle |
+| 5 | attack wind-up |
+| 6 | attack strike |
+| 7 | hurt |
+
+Shorter strips still work: 1 frame = that frame always (the deck adds a 1 px
+lean on the wind-up and a 3 px lunge on the strike so attacks still read);
+2-5 frames = idle + walk, and the attack uses frame 1; no frame 7 = the hurt
+pose uses the strike. Draw the hero **without** a weapon in hand: the deck
+draws the equipped weapon from `items/` over the hand (a baked-in weapon shows
+twice). Feet on the bottom row.
+
+**Class looks start at Lv 10.** Below Lv 10 every character uses
+`h_novice.bin` (even after advancing); from Lv 10 with a class, `h_<cls>_<tier>`
+then `h_<cls>_0`.
+
+### Slicing your own sheets
+
+`scripts/slice_rpg_sheets.py` (Python 3.9+, Pillow only) turns the raw sheets
+(`hero_<cls>_tiers.jpg`, `mobs_0N_*.jpg`, `npcs_0N_*.jpg`, `weapons_<cls>_0N.jpg`,
+`items_con_0N.jpg`, `maps_0N_*.jpg`) into this tree plus an `index.txt`:
+
+```
+py scripts\slice_rpg_sheets.py --raw D:\rpg_sprites\raw --out D:\rpg_assets_v2 --preview
+```
+
+It removes the background from each cell's border colour, drops specks and
+fragments of neighbouring cells, median-filters JPEG noise, area-reduces,
+sharpens and snaps to a small palette (no dithering), with feet on the bottom
+row. Output sizes: hero 40 x 48, mobs 36 x 36 (bosses 56 x 56), NPCs 32 x 48,
+items 24 x 24, maps 640 x 150 cropped to the aspect (`--map-fit stretch` keeps
+the whole strip, squashed). Left-facing mobs are mirrored to face right. Copy
+the output folder's contents to `<card>/rpg_assets/`.
+
 - **Everything is optional.** An empty or missing `/sdcard/rpg_assets/` just
   means procedural art and plain backdrops.
-- **Old assets can stay on the card.** Since PR B the firmware reads only the
-  fixed RPGS names above; Phase 4's `index.txt`, TMA1 sheets (`weapons/`,
-  `enemies/`, `hero_NN.bin`) and `/sdcard/maps/zone_N.bin` strips are ignored.
-  A file with a v2 name that isn't valid RPGS (wrong magic, size or length) is
-  marked missing and drawn procedurally.
+- **Old assets can stay on the card.** Phase 4 TMA1 sheets (`weapons/`,
+  `enemies/`, `hero_NN.bin`, `npcs/bird_00.bin`) and `/sdcard/maps/zone_N.bin`
+  strips are ignored (a TMA1 file at a v2 name is logged as bad and drawn
+  procedurally).
 - **Converted files stay off the repository.** `.gitignore` blocks
   `rpg_assets/`, `*.bin`, `*.rpgs`, `loot_manifest.json`, and the slicer
   folders `rpg_sheets/`, `sprite_dumps/` and `slice_out/`. A host test fails if

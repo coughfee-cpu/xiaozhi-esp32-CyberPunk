@@ -28,7 +28,8 @@ public:
     struct Image {
         const uint16_t* px = nullptr;
         int w = 0, h = 0;
-        bool faces_left = true;   // PR #46: SD sheets face left unless converted otherwise
+        bool faces_left = false;  // audit fix: per file (index.txt), per folder (facing.txt), else
+                                  // hero / mobs / npcs right, items left (index::FacesLeft)
         bool ok() const { return px != nullptr; }
     };
 
@@ -57,12 +58,21 @@ public:
     int failed() const { return failed_.load(); }
     int used_kb() const { return used_kb_.load(); }
     bool sd() const { return sd_; }
+    // Audit fix: SD art outcome since boot (UI frame line on the RPG tab):
+    // files missing under every name, files rejected (bad header / size cap),
+    // the current map's state and index.txt entries.
+    int missing() const { return missing_.load(); }
+    int rejected() const { return rejected_.load(); }
+    int aliases() const { return alias_count_; }
+    // "sd", "framed", "missing", "bad", "loading", "none"
+    const char* map_text() const;
 
 private:
     RpgCache();
     void LoaderTask();
     void LoadSlot(int slot, const char* path);
     void LoadMap(int zone);
+    void LoadIndex();   // index.txt + <folder>/facing.txt, once, on the loader task
     void Wake();
     uint32_t NowMs() const;
 
@@ -76,6 +86,15 @@ private:
     std::atomic<int> loaded_{0};
     std::atomic<int> failed_{0};
     std::atomic<int> used_kb_{0};
+    std::atomic<int> missing_{0};
+    std::atomic<int> rejected_{0};
+    std::atomic<int> map_result_{0};   // MapResult
+    // index.txt renames (PSRAM, written once by the loader before any slot
+    // loads, then read-only) and the folders' facing.txt tags.
+    void* alias_storage_ = nullptr;     // rpg::index::Alias[kMaxAliases]
+    void* alias_table_ = nullptr;       // rpg::index::AliasTable
+    int alias_count_ = 0;
+    int8_t folder_facing_[5] = {-1, -1, -1, -1, -1};   // by rpg::index::AssetKind
     // Map backdrop: one buffer, re-used for every zone.
     uint16_t* map_px_ = nullptr;
     int map_zone_ = -1;             // zone whose pixels map_px_ holds

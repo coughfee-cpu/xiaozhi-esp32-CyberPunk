@@ -1064,10 +1064,17 @@ cyberware / materials as scrap); the character becomes a Novice in `hub_city` wi
 level. A brand-new Lv 1 Novice counts as "fresh" for the card restore (rule 55), so a full flash
 never overwrites the card's progress. `tama.sav` is not touched.
 
-**Optional art** (RPGS v1, see the spec): make the files with your own tools and check a card
-folder with `python3 scripts/rpg_v2_format.py check out_sd/rpg_assets`. The old Phase 4
-converter (`scripts/convert_rpg_sprites.py`, TMA1 + `index.txt`) is retired; old files on the card
-are ignored.
+**Optional art** (RPGS v1, see `docs/RPG_V2_ASSET_SPEC.md` for the exact tree): slice your own
+sheets with `py scripts\slice_rpg_sheets.py --raw <sheets> --out <folder> --preview` (Pillow only;
+crisp area-reduce + palette snap, feet on the bottom row) and copy the folder's contents to
+`<card>/rpg_assets/`; check a card folder with `python3 scripts/rpg_v2_format.py check <folder>`.
+Mobs / NPCs may use numbered names (`mobs/m_001.bin`, `npcs/n_001.bin`) or any name through
+`rpg_assets/index.txt` (`mob_1_1=mobs/m_013.bin left`, `hub_city=maps/map_1_1.bin`). Art faces
+right unless tagged `left` (or `<folder>/facing.txt`). Hero strips: 0 idle, 1-4 walk, 5-6 attack,
+7 hurt; a single frame leans / lunges on attacks. Below Lv 10 the hero always uses
+`hero/h_novice.bin`. Every missing, oversized or corrupt file prints one `UI diag: RPG asset ...`
+line with the names tried; the RPG tab's `UI frame` line ends with the art counts and the map
+result. The old Phase 4 TMA1 files on the card are ignored.
 
 **MCP.** `self.cyberdeck.get_status` has an `rpg` summary (map, class / tier title, level, HP,
 weapon, care buff, SD art counts, credits today / 250); `self.rpg.get_status` returns the full

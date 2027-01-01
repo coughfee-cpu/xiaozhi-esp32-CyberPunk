@@ -34,6 +34,7 @@
 #include "hub_ribbon.h"
 #include "lvgl_theme.h"
 #include "music_player.h"
+#include "rpg_cache.h"
 #include "rpg_game.h"
 #include "tama_game.h"
 #include "sd_voice.h"
@@ -1147,6 +1148,17 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
 // lag and SFX: render rate, UI tick lateness, internal SRAM, device state, the
 // codec, the SFX queue, input pacing. Formatted here (cheap), printed on the
 // main task (console writes on the LVGL task held up frames, PR #47).
+// Audit fix: on the RPG tab, how the SD art went: loaded, missing under every
+// name, rejected (header / size cap), the map and the index.txt renames. Each
+// failure also has its own "UI diag: RPG asset|map ..." line from RpgCache.
+static std::string __attribute__((noinline)) RpgArtDiag() {
+    const RpgCache& rc = RpgCache::GetInstance();
+    char buf[112];
+    snprintf(buf, sizeof(buf), ", rpg art %d ok %d missing %d bad, map %s, index %d", rc.loaded(), rc.missing(),
+             rc.rejected(), rc.map_text(), rc.aliases());
+    return std::string(buf);
+}
+
 void CyberdeckDisplay::LogUiDiag(const char* reason) {
     const int64_t now = esp_timer_get_time();
     const uint32_t frames = g_frames_flushed.load(std::memory_order_relaxed);
@@ -1213,6 +1225,7 @@ void CyberdeckDisplay::LogUiDiag(const char* reason) {
     snprintf(tail, sizeof(tail), "UI frame (%s): %s, wake word %s, redraw idle %s", reason, frame,
              framepolicy::ParkText(CyberdeckPower::GetInstance().park_reasons(), why, sizeof(why)), redraw);
     std::string frame_text(tail);
+    if (active_tab_ == kTabRpg) frame_text += RpgArtDiag();  // audit fix
     app.Schedule([text, frame_text]() {
         ESP_LOGI(TAG, "%s", text.c_str());
         char tasks[360];

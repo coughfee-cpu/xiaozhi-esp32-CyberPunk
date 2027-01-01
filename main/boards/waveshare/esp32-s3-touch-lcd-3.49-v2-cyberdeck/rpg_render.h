@@ -173,6 +173,12 @@ void RebuildWeapon(uint16_t* pool, uint16_t weapon, LaneAssets& out);
 constexpr bool RangedClass(PlayerClass c) { return ClassOf(c).ranged; }
 // Pose shown this frame (pure: tests check the choice). `tick` = page ticks.
 art::HeroPose PickHeroPose(const Engine& e, uint32_t tick);
+// Audit fix: an SD hero without attack frames (< 6 in its strip) leans back on
+// the wind-up and steps 3 px in on the strike, so the body moves with the swing.
+struct HeroNudge {
+    int dx = 0, dy = 0;
+};
+HeroNudge HeroNudgeFor(int frames, const HeroRenderDesc& d);
 
 // ---- effects ----------------------------------------------------------------
 // Particles: sparks, dust, swishes. Integer physics in 1/16 px, aged on page

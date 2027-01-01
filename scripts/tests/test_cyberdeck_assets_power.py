@@ -406,8 +406,10 @@ class WiringTest(unittest.TestCase):
         self.assertIn("ProjectileFlip(kShotArtFacesLeft", page)
         self.assertNotRegex(page, r"Blit\([^;]*shot[^;]*!mine")
         self.assertIn("tama::ProjectileFlip(img.faces_left", read("rpg_render.cc"))
-        # RPG v2: RPGS sprites carry their facing in RpgCache::Image (left by default).
-        self.assertIn("bool faces_left = true;", read("rpg_cache.h"))
+        # RPG v2 audit fix: RPGS sprites carry their facing in RpgCache::Image, set per
+        # file (index.txt) / folder (facing.txt); hero / mobs / npcs default right.
+        self.assertIn("bool faces_left = false;", read("rpg_cache.h"))
+        self.assertIn("rpg::index::FacesLeft(", read("rpg_cache.cc"))
 
     def test_asset_gating_wiring(self):
         page = read("tama_page.cc")
@@ -422,7 +424,10 @@ class WiringTest(unittest.TestCase):
         rpg = read("rpg_cache.cc")
         self.assertIn("assets::Tier1Step", rpg)
         self.assertIn("table_.Request(path, NowMs(), true);", rpg)  # Tier 1: hero + weapon first
-        self.assertNotIn("index.txt", rpg)  # RPG v2: fixed names, no index
+        # Audit fix: index.txt is back as an optional rename / facing table, read once
+        # on the loader task (never TMA1: the RPGS probe still rejects other formats).
+        self.assertIn("LoadIndex();", rpg)
+        self.assertIn("rpg::index::FileCandidate(", rpg)
         self.assertIn("LOADING", read("rpg_page.cc"))
         board = read("cyberdeck_board.cc")
         self.assertIn("TamaCache::GetInstance().StartPreload(sd);", board)

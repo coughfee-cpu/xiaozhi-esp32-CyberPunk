@@ -123,9 +123,36 @@ def map_path(zone_id):
     return "%s/maps/%s.bin" % (ASSET_ROOT, zone_id)
 
 
-def check_tree(root):
-    """Validate every file under an rpg_assets/ copy. Returns (ok, problems)."""
+def read_index(root):
+    """index.txt renames -> set of paths under rpg_assets they point at."""
+    targets = set()
+    try:
+        with open(os.path.join(root, "index.txt"), "r", encoding="utf-8-sig") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return targets
+    for line in lines:
+        line = line.split("#", 1)[0].strip()
+        if "=" not in line:
+            continue
+        value = line.split("=", 1)[1].split()
+        if value:
+            rel = value[0].replace("\\", "/")
+            if rel.startswith("/sdcard/rpg_assets/"):
+                rel = rel[len("/sdcard/rpg_assets/"):]
+            targets.add(rel.lstrip("/"))
+    return targets
+
+
+NUMBERED_MOBS = {"m_%03d.bin" % n for n in range(1, len(MOB_FILES) + 1)}
+NUMBERED_NPCS = {"n_%03d.bin" % n for n in range(1, len(NPC_KEYS) + 1)}
+
+
+def check_tree(root, notes=None):
+    """Validate every file under an rpg_assets/ copy. Returns (ok, problems);
+    valid files no name or index.txt line reaches go to `notes` (unused art)."""
     ok, problems = 0, []
+    linked = read_index(root)
     for dirpath, _dirs, files in os.walk(root):
         for name in sorted(files):
             if not name.endswith(".bin"):
@@ -136,18 +163,26 @@ def check_tree(root):
                 data = f.read()
             try:
                 if rel.startswith("maps/"):
-                    if len(data) != MAP_BYTES:
+                    if len(data) == MAP_BYTES + SPRITE_HEADER + mask_bytes(MAP_W, MAP_H):
+                        w, h = struct.unpack_from("<HH", data, 6)
+                        if data[:6] != SPRITE_MAGIC + bytes([SPRITE_VERSION, 0]) or (w, h) != (MAP_W, MAP_H):
+                            raise FormatError("an RPGS map must be %dx%d" % (MAP_W, MAP_H))
+                    elif len(data) != MAP_BYTES:
                         raise FormatError("a map must be exactly %d bytes" % MAP_BYTES)
-                    if name[:-4] not in HUNT_MAP_IDS and name[:-4] not in SAFE_ZONE_IDS:
-                        raise FormatError("unknown zone id")
+                    if name[:-4] not in HUNT_MAP_IDS and name[:-4] not in SAFE_ZONE_IDS \
+                            and rel not in linked and notes is not None:
+                        notes.append("%s: not a zone id and no index.txt line uses it" % rel)
                 else:
                     decode_sprite(data)
                     known = ((rel.startswith("hero/") and name in HERO_FILES) or
-                             (rel.startswith("mobs/") and name in MOB_FILES) or
-                             (rel.startswith("npcs/") and name[4:-4] in NPC_KEYS) or
-                             rel.startswith("items/") or rel.startswith("ui/"))
+                             (rel.startswith("mobs/") and (name in MOB_FILES or name in NUMBERED_MOBS)) or
+                             (rel.startswith("npcs/") and (name[4:-4] in NPC_KEYS or name in NUMBERED_NPCS)) or
+                             rel.startswith("items/") or rel.startswith("ui/") or rel in linked)
                     if not known:
-                        raise FormatError("valid RPGS, but the firmware never loads this name")
+                        if rel.startswith(("mobs/", "npcs/")) and notes is not None:
+                            notes.append("%s: unused (no index.txt line points at it)" % rel)
+                        elif not rel.startswith(("mobs/", "npcs/")):
+                            raise FormatError("valid RPGS, but the firmware never loads this name")
                 ok += 1
             except FormatError as e:
                 problems.append("%s: %s" % (rel, e))
@@ -158,9 +193,12 @@ def main(argv):
     if len(argv) != 3 or argv[1] != "check":
         print("usage: python3 scripts/rpg_v2_format.py check <path/to/rpg_assets>")
         return 2
-    ok, problems = check_tree(argv[2])
+    notes = []
+    ok, problems = check_tree(argv[2], notes)
     for p in problems:
         print("BAD  " + p)
+    if notes:
+        print("note: %d valid file(s) nothing loads (spare art), e.g. %s" % (len(notes), notes[0]))
     print("%d file(s) ok, %d problem(s)" % (ok, len(problems)))
     return 1 if problems else 0
 
