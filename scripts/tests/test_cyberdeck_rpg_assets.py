@@ -320,5 +320,71 @@ class RpgAssetWiringTest(unittest.TestCase):
         self.assertIn("index::HeroCandidate(eng.cls(), eng.tier(), eng.level(), n", read("rpg_page.cc"))
 
 
+class TestSlicer(unittest.TestCase):
+    """scripts/slice_rpg_sheets.py writes what the firmware reads."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("Pillow not installed")
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import rpg_v2_format
+        import slice_rpg_sheets
+        cls.fmt, cls.sl = rpg_v2_format, slice_rpg_sheets
+
+    def test_sprite_round_trip_and_caps(self):
+        from PIL import Image
+        sl, fmt = self.sl, self.fmt
+        im = Image.new("RGBA", (5, 3), (0, 0, 0, 0))
+        im.putpixel((2, 1), (255, 128, 0, 255))
+        w, h, px, op = fmt.decode_sprite(sl.encode_rpgs(im))
+        self.assertEqual((w, h), (5, 3))
+        self.assertEqual(sum(op), 1)
+        self.assertEqual(px[7], fmt.rgb565(255, 128, 0))
+        # Export sizes stay inside the firmware's per-folder caps (rpg_index.h).
+        self.assertLessEqual(max(sl.HERO_SIZE), 48)
+        self.assertLessEqual(max(sl.BOSS_SIZE), 64)
+        self.assertLessEqual(max(sl.MOB_SIZE), 64)
+        self.assertLessEqual(sl.NPC_SIZE[0], 32)
+        self.assertLessEqual(sl.NPC_SIZE[1], 48)
+        self.assertEqual(sl.ITEM_SIZE, (24, 24))
+
+    def test_map_and_crisp_fit(self):
+        from PIL import Image
+        sl = self.sl
+        strip = Image.new("RGB", (2600, 330), (30, 60, 90))
+        m = sl.fit_map(strip)
+        self.assertEqual(m.size, (640, 150))
+        self.assertEqual(len(sl.encode_map(m)), 192000)
+        # A figure on a flat background: no halo pixels, feet on the last row,
+        # at most the palette's colours.
+        cell = Image.new("RGB", (400, 600), (26, 28, 44))
+        cell.paste((200, 60, 60), (150, 100, 250, 560))
+        cell.paste((240, 220, 90), (170, 140, 230, 200))
+        cell.paste((200, 60, 60), (3, 300, 9, 306))   # a speck near the edge
+        spr = sl.slice_cell(cell, sl.HERO_SIZE, 26, 40, "bottom")
+        self.assertEqual(spr.size, sl.HERO_SIZE)
+        alpha = spr.getchannel("A")
+        self.assertEqual(alpha.getbbox()[3], sl.HERO_SIZE[1])
+        self.assertEqual(set(alpha.tobytes()) - {0, 255}, set())
+        raw = spr.tobytes()
+        opaque = [raw[i:i + 3] for i in range(0, len(raw), 4) if raw[i + 3]]
+        self.assertTrue(all(abs(c[0] - 26) > 40 or abs(c[2] - 44) > 40 for c in opaque))
+        self.assertLessEqual(alpha.getbbox()[2] - alpha.getbbox()[0], 30)  # speck dropped
+
+    def test_index_uses_live_names(self):
+        sl = self.sl
+        text = sl.index_txt()
+        data = read("rpg_data.h")
+        for key in sl.NPC_SLOTS:
+            self.assertIn('"' + key[4:] + '"', data, key)
+        self.assertEqual(len(sl.MOB_SLOTS), 18)
+        self.assertNotIn("n_033", text)   # the tankard innkeeper: no alcohol
+        for zone in ("hub_city", "camp_1", "camp_6"):
+            self.assertIn(zone + "=maps/", text)
+
+
 if __name__ == "__main__":
     unittest.main()
