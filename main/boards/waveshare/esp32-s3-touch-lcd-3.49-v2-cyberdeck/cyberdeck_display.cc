@@ -31,6 +31,7 @@
 #include "cyberdeck_settings.h"
 #include "hub_art.h"
 #include "hub_layout.h"
+#include "hub_ribbon.h"
 #include "lvgl_theme.h"
 #include "music_player.h"
 #include "rpg_game.h"
@@ -55,6 +56,8 @@ constexpr uint32_t kColorText = 0xE8F7FF;
 constexpr uint32_t kColorDim = 0x5A6A8A;
 constexpr uint32_t kColorRed = 0xFF3B3B;
 constexpr uint32_t kColorGreen = 0x39FF14;
+constexpr uint32_t kColorBarSeam = 0x100F1A;  // PR #65 top bar: bottom seam
+constexpr uint32_t kColorBarDim = 0xA49EC8;   // PR #65 top bar: secondary text (steps)
 constexpr uint32_t kMp3TickMs = 66;  // MP3 page + visualizer: 15 FPS
 constexpr int64_t kVolumePreviewUs = 66 * 1000;  // live volume while dragging: <= 15 Hz
 
@@ -767,11 +770,17 @@ void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
         (theme != nullptr && theme->icon_font() != nullptr) ? theme->icon_font()->font() : nullptr;
 
     top_bar_ = lv_obj_create(screen);
+#if CYBERDECK_HUB_UI
+    // PR #65: dark slate-purple bar with a 1 px darker seam instead of the cyan
+    // line, so the bar reads as part of the city scene under it.
+    StylePlain(top_bar_, hub::kBarColor);
+#else
     StylePlain(top_bar_, 0x0A0D1C);
+#endif
     lv_obj_set_size(top_bar_, CYBERDECK_UI_WIDTH, CYBERDECK_STATUS_HEIGHT);
     lv_obj_set_pos(top_bar_, 0, 0);
     lv_obj_set_style_border_side(top_bar_, LV_BORDER_SIDE_BOTTOM, 0);
-    lv_obj_set_style_border_color(top_bar_, lv_color_hex(kColorCyan), 0);
+    lv_obj_set_style_border_color(top_bar_, lv_color_hex(CYBERDECK_HUB_UI ? kColorBarSeam : kColorCyan), 0);
     lv_obj_set_style_border_width(top_bar_, 1, 0);
     lv_obj_add_flag(top_bar_, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
 
@@ -806,8 +815,10 @@ void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
     lv_obj_set_size(right, LV_SIZE_CONTENT, CYBERDECK_STATUS_HEIGHT - 1);
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(right, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(right, 5, 0);
-    lv_obj_set_style_pad_right(right, 4, 0);
+    // Same order as always (DND, Wi-Fi, BT, mute, battery, temperature, clock,
+    // steps); PR #65 evens the gaps and lifts the dim labels off the bar.
+    lv_obj_set_style_pad_column(right, CYBERDECK_HUB_UI ? 6 : 5, 0);
+    lv_obj_set_style_pad_right(right, CYBERDECK_HUB_UI ? 6 : 4, 0);
     lv_obj_align(right, LV_ALIGN_RIGHT_MID, 0, 0);
 
     dnd_badge_ = MakeLabel(right, "DND", kColorBg);
@@ -851,7 +862,7 @@ void CyberdeckDisplay::BuildStatusBar(lv_obj_t* screen) {
     lv_obj_add_flag(notification_label_, LV_OBJ_FLAG_HIDDEN);
 
     // Steps: QMI8658 pedometer (AnyaBehaviorManager), daily, saved in NVS.
-    steps_label_ = MakeLabel(right, "0 stp", kColorDim);
+    steps_label_ = MakeLabel(right, "0 stp", CYBERDECK_HUB_UI ? kColorBarDim : kColorDim);
 #if CYBERDECK_HUB_UI
     BuildHubBackButton();  // last child of the bar: hit-tested before the pages
 #endif
@@ -2450,9 +2461,36 @@ void CyberdeckDisplay::BuildHubPage(lv_obj_t* page) {
 // "< HUB": the sign sits inside the top bar (the old tab slot, nothing drawn
 // over a page); its transparent hitbox reaches hub::BackDepth() px into the
 // view below the bar (hub_layout.h).
+// The ribbon picture (hub_ribbon.h) is a const RGB565 table in flash, shared by
+// the hub banner and the back sign: no RAM, nothing drawn at boot.
+
+// A red ribbon with a centred white label (PR #65), at the sign's old spot.
+lv_obj_t* CyberdeckDisplay::MakeRibbon(lv_obj_t* parent, const char* text, lv_obj_t** label) {
+    if (ribbon_dsc_.data == nullptr) {  // the header only; the pixels stay in flash
+        ribbon_dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
+        ribbon_dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
+        ribbon_dsc_.header.w = hub::kRibbonW;
+        ribbon_dsc_.header.h = hub::kRibbonH;
+        ribbon_dsc_.header.stride = hub::kRibbonW * 2;
+        ribbon_dsc_.data_size = sizeof(hub::kRibbonPx);
+        ribbon_dsc_.data = reinterpret_cast<const uint8_t*>(hub::kRibbonPx.data());
+    }
+    lv_obj_t* img = lv_image_create(parent);
+    lv_image_set_src(img, &ribbon_dsc_);
+    lv_obj_set_pos(img, hub::kBackSignX, hub::kBackSignY);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(img, LV_OBJ_FLAG_OVERFLOW_VISIBLE);  // a tall font never clips the label
+    lv_obj_t* l = MakeLabel(img, text, kColorText);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, hub::kRibbonLabelDy);
+    if (label != nullptr) {
+        *label = l;
+    }
+    return img;
+}
+
 void CyberdeckDisplay::BuildHubBackButton() {
-    hub_title_ = MakeLabel(top_bar_, "CITY HUB", kColorCyan);
-    lv_obj_set_pos(hub_title_, 8, 3);
+    static_assert(hub::kRibbonW == hub::kBackSignW && hub::kRibbonH == hub::kBackSignH, "ribbon = sign size");
+    hub_title_ = MakeRibbon(top_bar_, "HUB", nullptr);  // hub only: a banner, not a button
 
     hub_back_ = lv_obj_create(top_bar_);
     lv_obj_remove_style_all(hub_back_);
@@ -2464,17 +2502,8 @@ void CyberdeckDisplay::BuildHubBackButton() {
                                                              LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN));
     lv_obj_add_event_cb(hub_back_, OnHubBackClicked, LV_EVENT_CLICKED, this);
 
-    hub_back_sign_ = MakeLabel(hub_back_, "< HUB", kColorText);
-    lv_obj_set_pos(hub_back_sign_, hub::kBackSignX, hub::kBackSignY);
-    lv_obj_set_size(hub_back_sign_, hub::kBackSignW, hub::kBackSignH);
-    lv_obj_set_style_text_align(hub_back_sign_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_pad_top(hub_back_sign_, 1, 0);
-    lv_obj_set_style_bg_color(hub_back_sign_, lv_color_hex(0x2A0A2A), 0);
-    lv_obj_set_style_bg_opa(hub_back_sign_, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(hub_back_sign_, lv_color_hex(kColorMagenta), 0);
-    lv_obj_set_style_border_width(hub_back_sign_, 1, 0);
-    lv_obj_set_style_radius(hub_back_sign_, 3, 0);
-    lv_obj_remove_flag(hub_back_sign_, LV_OBJ_FLAG_CLICKABLE);
+    // The same ribbon, "< HUB": the 76 px hitbox (hub_layout.h) is unchanged.
+    hub_back_sign_ = MakeRibbon(hub_back_, "< HUB", &hub_back_label_);
 
     hub_view_title_ = MakeLabel(top_bar_, "", kColorYellow);
     lv_obj_set_pos(hub_view_title_, hub::kTitleX, 3);
@@ -2514,10 +2543,10 @@ void CyberdeckDisplay::UpdateHubAlertLocked(bool alert) {
     } else {
         lv_obj_add_flag(hub_alert_, LV_OBJ_FLAG_HIDDEN);
     }
-    // Seen from the other views too: the back sign turns red.
-    if (hub_back_sign_ != nullptr) {
-        lv_obj_set_style_border_color(hub_back_sign_, lv_color_hex(alert ? kColorRed : kColorMagenta), 0);
-        lv_obj_set_style_text_color(hub_back_sign_, lv_color_hex(alert ? kColorRed : kColorText), 0);
+    // Seen from the other views too: the ribbon's label turns yellow (the
+    // ribbon itself is already red).
+    if (hub_back_label_ != nullptr) {
+        lv_obj_set_style_text_color(hub_back_label_, lv_color_hex(alert ? kColorYellow : kColorText), 0);
     }
 }
 

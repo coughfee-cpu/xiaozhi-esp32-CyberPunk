@@ -299,6 +299,7 @@ bool Engine::Load(const void* blob, uint32_t size) {
     if (in.pending_foe >= kSpeciesTotal || in.pending_foe < -1) {
         in.pending_foe = -1;
     }
+    MigrateRetired(in);
     // PR #59: a farewell only makes sense while the egg picker is up. A pet
     // from before PR #59 starts counting from its current care mistakes.
     if (in.passed > static_cast<uint8_t>(life::Cause::kSickness) || !in.choosing_egg) {
@@ -323,6 +324,32 @@ bool Engine::Load(const void* blob, uint32_t size) {
     }
     s_ = in;
     return true;
+}
+
+// PR #65: a save from before the roster change may hold a retired slot (the
+// pet itself, a waiting wild foe, Field Guide bits). Move each to the nearest
+// live slot of the same stage; nothing else changes (same v8 layout, same size).
+void Engine::MigrateRetired(PetState& in) {
+    if (SlotRetired(in.egg, in.local)) {
+        in.local = static_cast<uint8_t>(LiveLocal(in.egg, in.local));
+    }
+    if (in.pending_foe >= 0) {
+        in.pending_foe = static_cast<int16_t>(LiveSpecies(in.pending_foe));
+    }
+    for (int egg = 0; egg < kEggTypes; egg++) {
+        for (int local = 0; local < kLocalSpecies; local++) {
+            if (!SlotRetired(egg, local)) {
+                continue;
+            }
+            const int from = egg * kLocalSpecies + local, to = LiveSpecies(from);
+            for (uint8_t* bits : {in.guide_seen, in.guide_beaten}) {
+                if ((bits[from / 8] >> (from % 8)) & 1u) {
+                    bits[to / 8] = static_cast<uint8_t>(bits[to / 8] | (1u << (to % 8)));
+                    bits[from / 8] = static_cast<uint8_t>(bits[from / 8] & ~(1u << (from % 8)));
+                }
+            }
+        }
+    }
 }
 
 uint32_t Engine::Rand(uint32_t n) {
@@ -704,6 +731,10 @@ const EvoRule* Engine::matched_rule() const {
 // The species this pet becomes at the end of its stage (same local at the end).
 // An SD rule that matches wins; otherwise the built-in branches by care score.
 int Engine::NextLocal() const {
+    return LiveLocal(s_.egg, RawNextLocal());  // never a retired slot (PR #65)
+}
+
+int Engine::RawNextLocal() const {
     if (const EvoRule* r = matched_rule()) {
         return r->to_local;
     }
@@ -1633,10 +1664,9 @@ Result Engine::WakeUp() {
 // ============================================================== training & battles
 
 int Engine::RandomOfStage(Stage st) {
-    int first = 0, count = 1;
-    StageSlots(st, first, count);
     const int egg = static_cast<int>(Rand(kEggTypes));
-    return egg * kLocalSpecies + first + static_cast<int>(Rand(static_cast<uint32_t>(count)));
+    const int live = LiveCountOfStage(egg, st);
+    return egg * kLocalSpecies + LiveSlotOfStage(egg, st, Rand(static_cast<uint32_t>(live)));
 }
 
 int Engine::WildFoe() {
@@ -1657,6 +1687,7 @@ void Engine::MarkGuide(int foe, bool beaten) {
     if (foe < 0 || foe >= kSpeciesTotal) {
         return;
     }
+    foe = LiveSpecies(foe);
     s_.guide_seen[foe / 8] = static_cast<uint8_t>(s_.guide_seen[foe / 8] | (1u << (foe % 8)));
     if (beaten) {
         s_.guide_beaten[foe / 8] = static_cast<uint8_t>(s_.guide_beaten[foe / 8] | (1u << (foe % 8)));
@@ -1762,7 +1793,8 @@ battle::Fighter Engine::FoeFighter(int species) const {
 
 int Engine::tag_ally() const {
     // The same slot (so the same stage) of the next egg line.
-    return ((s_.egg + 1) % kEggTypes) * kLocalSpecies + s_.local;
+    const int egg = (s_.egg + 1) % kEggTypes;
+    return egg * kLocalSpecies + LiveLocal(egg, s_.local);
 }
 
 // ============================================================== colosseum
@@ -1770,7 +1802,12 @@ int Engine::tag_ally() const {
 CupRound Engine::CupRoundOf(int cup, int round) const {
     if (tables_ != nullptr && tables_->colosseum.rounds(cup) > 0) {
         if (const CupRound* r = tables_->colosseum.Find(cup, round)) {
-            return *r;
+            CupRound c = *r;  // an SD row may still name a retired slot (PR #65)
+            c.local1 = static_cast<uint8_t>(LiveLocal(c.egg1 - 1, c.local1));
+            if (c.mode == 2) {
+                c.local2 = static_cast<uint8_t>(LiveLocal(c.egg2 - 1, c.local2));
+            }
+            return c;
         }
     }
     return BuiltinCupRound(cup, round);
@@ -1862,7 +1899,9 @@ Result Engine::QuitCup() {
 AdventureFoe Engine::AdventureFoeOf(int area, int wave) const {
     if (tables_ != nullptr && tables_->adventure.waves(area) > 0) {
         if (const AdventureFoe* f = tables_->adventure.Find(area, wave)) {
-            return *f;
+            AdventureFoe a = *f;  // an SD row may still name a retired slot (PR #65)
+            a.local = static_cast<uint8_t>(LiveLocal(a.egg - 1, a.local));
+            return a;
         }
     }
     return BuiltinAdventureFoe(area, wave);

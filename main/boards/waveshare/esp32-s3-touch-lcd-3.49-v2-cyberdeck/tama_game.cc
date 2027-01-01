@@ -919,7 +919,7 @@ __attribute__((noinline)) void TamaGame::AddBattleJson(cJSON* root, const tama::
     cJSON* guide = cJSON_AddObjectToObject(root, "field_guide");
     cJSON_AddNumberToObject(guide, "seen", seen);
     cJSON_AddNumberToObject(guide, "beaten", beaten);
-    cJSON_AddNumberToObject(guide, "total", tama::kSpeciesTotal);
+    cJSON_AddNumberToObject(guide, "total", tama::kSpeciesLive);  // PR #65: retired slots excluded
 }
 
 tama::Result TamaGame::Train(bool fight) {
@@ -1098,7 +1098,7 @@ cJSON* TamaGame::StatusJson() const {
         if (const tama::EvoRules* rules = e.evo_rules(); rules != nullptr) {
             cJSON_AddNumberToObject(evo, "custom_rules", rules->size());
             if (const tama::EvoRule* r = e.matched_rule(); r != nullptr) {
-                cJSON_AddStringToObject(evo, "custom_rule_next", e.NameOf(s.egg * tama::kLocalSpecies + r->to_local));
+                cJSON_AddStringToObject(evo, "custom_rule_next", e.NameOf(s.egg * tama::kLocalSpecies + tama::LiveLocal(s.egg, r->to_local)));
             }
         }
     }

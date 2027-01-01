@@ -331,10 +331,17 @@ ES7210 reference channel. The Cyberdeck differences are:
   house, RPG arena, MP3 boombox, SET workshop; each about 17 x 19 mm) to open it, and tap
   `< HUB` at the top left of any view to come back. The old top-bar tabs, which were easy to
   mistap, are gone. During a TAMA fight or RPG combat only the sign itself in the top bar
-  returns (so fight taps never leave the game). A red `!` on the pet house (and a red `< HUB`)
+  returns (so fight taps never leave the game). A red `!` on the pet house (and a yellow `< HUB` label)
   means the pet needs care. To use your own city picture (640 x 150 after cropping, one
   building per 128 px column), run `tools/hub_art.py your.png --crop x0,y0,x1,y1 --out
   main/boards/waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck/hub_art_data.cc` and rebuild.
+- **Ribbon bar, sharper art, roster (PR #65):** the top bar is a dark slate purple with a red
+  pixel ribbon (`HUB` on the city, `< HUB` in the views; same tap area as before). The city art
+  is darker, more saturated and sharper, and no longer squeezed 4 % across. The crop must now
+  match 640:150, and `--black`, `--gamma`, `--contrast`, `--saturation`, `--sharpen` and
+  `--filter` tune a new picture (defaults = the built-in art). TAMA slots egg1_04, egg1_12,
+  egg2_04 and egg2_12 are retired: nothing evolves into them or fights as them, and a pet on
+  one of them moves to the next slot of the same stage (04 -> 03, 12 -> 11) with nothing lost.
 
 ### Boot and voice sessions
 

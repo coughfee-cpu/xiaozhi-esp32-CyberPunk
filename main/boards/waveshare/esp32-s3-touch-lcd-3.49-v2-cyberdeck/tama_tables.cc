@@ -97,10 +97,9 @@ bool ParseAttr(const Field& f, Attr* out) {
 }
 
 // Species of `stage` in line `egg` (0-based), the `pick`-th slot of the stage.
-void PickOfStage(Stage st, int pick, uint8_t* local) {
-    int first = 0, count = 1;
-    StageSlots(st, first, count);
-    *local = static_cast<uint8_t>(first + pick % count);
+// A live slot of stage `st` in line `egg` (0-based; retired slots skipped, PR #65).
+void PickOfStage(Stage st, int egg, int pick, uint8_t* local) {
+    *local = static_cast<uint8_t>(LiveSlotOfStage(egg, st, static_cast<uint32_t>(pick)));
 }
 
 struct TagCupInfo {
@@ -246,7 +245,7 @@ AdventureFoe BuiltinAdventureFoe(int area, int wave) {
     f.area = static_cast<uint8_t>(area);
     f.wave = static_cast<uint8_t>(wave);
     f.egg = static_cast<uint8_t>((area * 3 + wave) % kEggTypes + 1);
-    PickOfStage(kStages[area - 1][wave - 1], area + wave, &f.local);
+    PickOfStage(kStages[area - 1][wave - 1], f.egg - 1, area + wave, &f.local);
     f.is_boss = wave == kAreaWaves ? 1 : 0;
     const int meter = 30 + area * 8 + wave * 3 + (f.is_boss ? 10 : 0);
     f.ai_meter = static_cast<uint8_t>(meter > 100 ? 100 : meter);
@@ -283,12 +282,12 @@ CupRound BuiltinCupRound(int cup, int round) {
     r.mode = static_cast<uint8_t>(BuiltinCupMode(cup));
     r.round = static_cast<uint8_t>(round);
     r.egg1 = static_cast<uint8_t>((cup * 3 + round * 5) % kEggTypes + 1);
-    PickOfStage(st, cup + round, &r.local1);
+    PickOfStage(st, r.egg1 - 1, cup + round, &r.local1);
     const int meter = 35 + cup * 6 + round * 6;
     r.ai_meter1 = static_cast<uint8_t>(meter > 100 ? 100 : meter);
     if (r.mode == 2) {
         r.egg2 = static_cast<uint8_t>((r.egg1 + 2) % kEggTypes + 1);
-        PickOfStage(st, cup + round + 1, &r.local2);
+        PickOfStage(st, r.egg2 - 1, cup + round + 1, &r.local2);
         r.ai_meter2 = static_cast<uint8_t>(meter > 95 ? 100 : meter + 5);
     }
     r.trophy_id = static_cast<uint8_t>(cup);  // Mega Masters (cup 4) = trophy 4
