@@ -1,5 +1,6 @@
 #include "save_mirror.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -15,9 +16,11 @@
 
 #include "config.h"
 #include "cyberdeck_settings.h"
+#include "rpg_cache.h"
 #include "rpg_game.h"
 #include "save_file_io.h"
 #include "save_format.h"
+#include "save_guard.h"
 #include "tama_game.h"
 
 #define TAG "SaveMirror"
@@ -153,6 +156,17 @@ void SaveMirror::Task() {
     for (;;) {
         // Wake on a request, or after a minute to retry a rate-limited pet write.
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(60 * 1000));
+        // PR #72: while the RPG loads the art it shows next (Tier 1, a zone's
+        // map), wait so the two don't share the SD bus; bounded, so a mirror
+        // write is late by at most kDeferCapMs, never dropped. FlushNow (PWR
+        // power-off) never waits.
+        const int64_t t0 = esp_timer_get_time();
+        for (;;) {
+            const int wait = save_guard::DeferMs(RpgCache::GetInstance().busy(),
+                                                 static_cast<int>((esp_timer_get_time() - t0) / 1000));
+            if (wait <= 0) break;
+            vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(wait)));
+        }
         WritePending(false);
     }
 }

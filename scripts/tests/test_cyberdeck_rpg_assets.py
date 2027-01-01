@@ -117,11 +117,13 @@ static void TestNoviceRule() {
 static void TestFacing() {
     using index::AssetKind;
     using index::FacingTag;
-    // Defaults: hero / mobs / npcs face right, item icons left (PR C swing builder).
+    // Defaults: hero / mobs / npcs and (PR #72) item icons face right; item
+    // art points up-right, so the swing frames never flip it backwards.
     assert(!index::FacesLeft(FacingTag::kUnset, FacingTag::kUnset, AssetKind::kHero));
     assert(!index::FacesLeft(FacingTag::kUnset, FacingTag::kUnset, AssetKind::kMob));
     assert(!index::FacesLeft(FacingTag::kUnset, FacingTag::kUnset, AssetKind::kNpc));
-    assert(index::FacesLeft(FacingTag::kUnset, FacingTag::kUnset, AssetKind::kItem));
+    assert(!index::FacesLeft(FacingTag::kUnset, FacingTag::kUnset, AssetKind::kItem));
+    assert(index::FacesLeft(FacingTag::kLeft, FacingTag::kUnset, AssetKind::kItem));
     // facing.txt beats the default, an index.txt flag beats facing.txt.
     assert(index::FacesLeft(FacingTag::kUnset, FacingTag::kLeft, AssetKind::kHero));
     assert(!index::FacesLeft(FacingTag::kRight, FacingTag::kLeft, AssetKind::kHero));
@@ -299,7 +301,7 @@ class RpgAssetNativeTest(unittest.TestCase):
 class RpgAssetWiringTest(unittest.TestCase):
     def test_render_uses_hero_frames_and_matching_flip(self):
         render = read("rpg_render.cc")
-        self.assertIn("index::HeroFrameFor(frames, desc.hero_act, desc.walk_step)", render)
+        self.assertIn("index::HeroFrameFor(strip_frames, desc.hero_act, desc.walk_step)", render)
         self.assertIn("tama::MirrorFor(desc.facing_left, img.faces_left)", render)
         self.assertNotIn("desc.walk_frame % frames", render)
 
@@ -314,7 +316,7 @@ class RpgAssetWiringTest(unittest.TestCase):
         # index.txt is read on the loader task, never in an LVGL callback.
         self.assertIn("LoadIndex();", cache.split("void RpgCache::LoaderTask()")[1])
         self.assertNotIn("index.txt", read("rpg_page.cc"))
-        self.assertIn("RpgArtDiag()", read("cyberdeck_display.cc"))
+        self.assertIn("RpgArtDiag(rpg_page_)", read("cyberdeck_display.cc"))
 
     def test_page_passes_level(self):
         self.assertIn("index::HeroCandidate(eng.cls(), eng.tier(), eng.level(), n", read("rpg_page.cc"))

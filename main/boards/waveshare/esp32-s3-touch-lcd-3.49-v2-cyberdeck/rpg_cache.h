@@ -51,6 +51,13 @@ public:
     bool SpriteHeld(const char* path, bool priority, char* held, size_t held_size, Image* out);
     // The active map backdrop (zone index); under Hold().
     assets::LoadState Map(int zone, Image* out);
+    // Under Hold(). PR #72: the wanted zone's map file was found on the card
+    // and is streaming in (the page keeps the view dark, no procedural flash).
+    bool MapFound() const { return map_found_; }
+    // PR #72: the card is busy with RPG art that is on screen next (Tier 1 or
+    // a map stream): SaveMirror waits (bounded) so its writes don't share
+    // the SD bus with it. Any task.
+    bool busy() const { return busy_.load(std::memory_order_relaxed); }
 
     // Status (any task).
     int tier1_ms() const { return tier1_ms_; }
@@ -100,6 +107,8 @@ private:
     int map_zone_ = -1;             // zone whose pixels map_px_ holds
     int map_want_ = -1;             // zone the page asks for
     assets::LoadState map_state_ = assets::LoadState::kUnloaded;
+    bool map_found_ = false;        // map_want_'s file opened, rows streaming
+    std::atomic<bool> busy_{false};
 };
 
 #endif  // CYBERDECK_RPG_CACHE_H

@@ -165,7 +165,10 @@ inline bool CanonicalKey(const char* rel, char* out, size_t cap) {
 // default (like the procedural art and the weapon swing frames); item icons
 // keep PR C's left default (the swing builder flips them to point right).
 enum class FacingTag : int8_t { kUnset = -1, kRight = 0, kLeft = 1 };
-inline bool DefaultFacesLeft(AssetKind k) { return k == AssetKind::kItem || k == AssetKind::kOther; }
+// PR #72: item icons (weapons) point up-right like the user's sheets (handle
+// bottom-left, tip top-right); they used to default left, so the swing frames
+// flipped every weapon to point backwards.
+inline bool DefaultFacesLeft(AssetKind k) { return k == AssetKind::kOther; }
 inline bool FacesLeft(FacingTag file, FacingTag folder, AssetKind k) {
     if (file != FacingTag::kUnset) return file == FacingTag::kLeft;
     if (folder != FacingTag::kUnset) return folder == FacingTag::kLeft;

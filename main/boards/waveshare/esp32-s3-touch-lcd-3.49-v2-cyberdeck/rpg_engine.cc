@@ -62,6 +62,9 @@ const char* AdvanceWhyText(AdvanceWhy why) {
     return "?";
 }
 
+// PR #72: weapon art points up-right (45 degrees up); +45 levels a gun / bow.
+constexpr int kRangedLevelDeg = 45;
+
 HeroRenderDesc GetHeroRenderDesc(const PlayerState& p) {
     HeroRenderDesc d;
     // A class look needs tier >= 1 AND level >= 10 (a save with a class byte
@@ -98,14 +101,16 @@ HeroRenderDesc GetHeroRenderDesc(const PlayerState& p) {
         // 0 at the start of the swing, 1000 at its end.
         const int t = 1000 - std::clamp(p.attack_ms, 0, kAttackAnimMs) * 1000 / kAttackAnimMs;
         if (ranged) {
-            d.weapon_swing_deg = 0;
+            d.weapon_swing_deg = kRangedLevelDeg;
             d.weapon_offset_x = static_cast<int16_t>(-3 * (1000 - t) / 1000 * mirror);  // recoil, easing back
         } else {
             d.weapon_swing_deg = static_cast<int16_t>(-70 + 150 * t / 1000);
             d.weapon_offset_x = static_cast<int16_t>((t < 500 ? 3 * t / 500 : 3 * (1000 - t) / 500) * mirror);
         }
     } else {
-        d.weapon_swing_deg = ranged ? 0 : -20;  // a blade rests tilted, a gun level
+        // A blade rests tilted up-forward (the art's own 45 degrees), a gun
+        // level: PR #72 turns the up-right icon +45 degrees to point ahead.
+        d.weapon_swing_deg = ranged ? kRangedLevelDeg : -20;
         d.weapon_offset_y = static_cast<int16_t>(!p.walking && !p.airborne && (p.tick_ms / 400) % 2 ? -1 : 0);
         if (p.evade_ms > 0) d.weapon_offset_x = static_cast<int16_t>(-2 * mirror);
     }
@@ -268,11 +273,35 @@ void Engine::Update(uint32_t ms) {
     }
 }
 
+// PR #72: the camera keeps the look-ahead (more room in front of the hero)
+// but eases toward it: 1/kCamEase of the gap per 20 ms step (~0.35 s for a
+// turn), at least 1 px while off target, and never slower than the hero walks,
+// so the hero never leaves the view. Facing changes no longer jump the view.
+constexpr int kCamEase = 6;
+constexpr int kCamLookAheadLeft = 640 * 3 / 5, kCamLookAheadRight = 640 * 2 / 5;
+int Engine::CameraTarget() const {
+    const int ahead = facing_ == Facing::kLeft ? kCamLookAheadLeft : kCamLookAheadRight;
+    return std::clamp(px_ / 1000 - ahead, 0, std::max(0, map_.width - 640)) * 1000;
+}
+void Engine::StepCamera(bool snap) {
+    const int target = CameraTarget();
+    const int gap = target - cam_mpx_;
+    if (snap || std::abs(gap) <= 1000) {
+        cam_mpx_ = target;
+        return;
+    }
+    int step = gap / kCamEase;
+    const int min_step = std::max(1000, Dt(std::abs(vx_)));  // keep up with the hero
+    if (std::abs(step) < min_step) step = gap > 0 ? std::min(gap, min_step) : std::max(gap, -min_step);
+    cam_mpx_ += step;
+}
+
 void Engine::Step() {
     tick_ms_ += kStepMs;
     const uint8_t presses = presses_;
     presses_ = 0;
     StepPlayer(presses);
+    StepCamera(false);
     StepMobs();
     StepDrops();
     StepAnims();
@@ -458,7 +487,9 @@ void Engine::StepPlayer(uint8_t presses) {
     // ---- actions
     // PR C: a tap during the cooldown is buffered (never a silent tap); a held
     // ATTACK re-presses every step, so it keeps swinging.
-    if (pressed(Press::kAttack)) attack_buf_ms_ = kAttackBufferMs;
+    // PR #72: a tap early in the 420 ms cooldown used to expire (200 ms
+    // buffer) before the cooldown ended: it now waits for the cooldown.
+    if (pressed(Press::kAttack)) attack_buf_ms_ = std::max(kAttackBufferMs, attack_cd_ + kStepMs);
     if (attack_buf_ms_ > 0 && attack_cd_ == 0) {
         attack_buf_ms_ = 0;
         attack_cd_ = kAttackCooldownMs;
@@ -848,6 +879,7 @@ void Engine::EnterZone(int zone, int spawn_x) {
     ladder_ = -1;
     double_used_ = false;
     coyote_ms_ = jump_buf_ms_ = drop_ms_ = 0;
+    StepCamera(true);
     memset(s_.map_id, 0, sizeof(s_.map_id));
     strncpy(s_.map_id, z.id, sizeof(s_.map_id) - 1);
     Push(EventType::kZone, zone_);

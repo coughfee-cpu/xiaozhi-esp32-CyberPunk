@@ -1057,11 +1057,16 @@ RPG_TEST = textwrap.dedent(
         hd.weapon_layer_behind = true;
         render::WeaponPlacement wp = render::PlaceWeapon(hd, 100, 112);
         assert(wp.visible && !wp.mirror && wp.behind && wp.frame == 2);
-        assert(wp.x == 100 + 6 - 12 && wp.y == 112 - 14 - 12);
+        // PR #72: the frame's grip (handle end), not its centre, sits on the
+        // hand. Frame 2 (45 deg) points right: the grip is left-centre.
+        int gx = 0, gy = 0;
+        render::GripOf(2, &gx, &gy);
+        assert(gx == -10 && gy == 0);
+        assert(wp.x == 100 + 6 - 12 - gx && wp.y == 112 - 14 - 12 - gy);
         hd.facing_left = true;
         hd.weapon_anchor_x = -6;  // the engine mirrors x for facing left
         wp = render::PlaceWeapon(hd, 100, 112);
-        assert(wp.mirror && wp.x == 100 - 6 - 12);
+        assert(wp.mirror && wp.x == 100 - 6 - 12 + gx);
         hd.armed = false;
         hd.weapon_sprite_path[0] = 0;
         assert(!render::PlaceWeapon(hd, 100, 112).visible);
@@ -1367,7 +1372,7 @@ class RpgWiringTest(unittest.TestCase):
         self.assertIn("swing_.Clear();", fill)
         self.assertIn("if (swing_.Needs(key)) swing_.Build(assets_.sd_weapon, key);", fill)
         self.assertIn("assets_.swing[f] = swing_.Frame(f);", fill)
-        self.assertIn("assets_.backdrop = map_fade_.Pick(", fill)
+        self.assertIn("map_fade_.Pick(ms == assets::LoadState::kReady, ms == assets::LoadState::kMissing, c.MapFound())", fill)
         # Input: one Mapper, drawer open cancels it, no 56 px edge zones left.
         self.assertIn("input_.Cancel();", _body(self.page, "void RpgPage::ApplyInput() {", "\n}\n"))
         self.assertNotIn("kEdgeTap", self.page)

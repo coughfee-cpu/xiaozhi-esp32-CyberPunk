@@ -297,6 +297,11 @@ public:
     int vx() const { return vx_; }
     int vy() const { return vy_; }
     Facing facing() const { return facing_; }
+    // PR #72: the view's left edge in map px, eased toward CameraTarget() a
+    // little every step (turning used to jump the whole view 128 px, which
+    // read as the hero lurching the wrong way).
+    int camera_x() const { return cam_mpx_ / 1000; }
+    int CameraTarget() const;
     bool on_ground() const { return on_ground_; }
     bool climbing() const { return climbing_; }
     int standing_platform() const { return on_ground_ ? plat_ : -1; }
@@ -388,6 +393,8 @@ private:
     uint8_t hold_ = 0;
     uint8_t presses_ = 0;
     int acc_ms_ = 0;
+    int cam_mpx_ = 0;   // PR #72: eased camera (milli-px)
+    void StepCamera(bool snap);
     uint32_t tick_ms_ = 0;
     bool care_buff_ = false;
     bool save_wanted_ = false;    // urgent
