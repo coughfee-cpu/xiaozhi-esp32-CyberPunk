@@ -49,6 +49,11 @@ public:
     // art. The pixels are valid only until Hold() is released: fetch again
     // every compose, never keep `out` across frames.
     bool SpriteHeld(const char* path, bool priority, char* held, size_t held_size, Image* out);
+    // Under Hold(). PR #74: the load state of `path` without touching it
+    // (kMissing with no card).
+    assets::LoadState StateOf(const char* path) const {
+        return sd_ ? table_.StateOf(path) : assets::LoadState::kMissing;
+    }
     // The active map backdrop (zone index); under Hold().
     assets::LoadState Map(int zone, Image* out);
     // Under Hold(). PR #72: the wanted zone's map file was found on the card

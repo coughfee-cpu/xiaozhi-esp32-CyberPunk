@@ -2114,6 +2114,31 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       still ticks (`NeedHash(idle_redraw, still_ticks)`), never during play; `Blit` has a scale-1
       fast path (clip once per blit, no per-pixel bounds / scale loops; host-checked pixel-identical).
 
+62. **RPG v2 no-direction drift, NPC fallback, hash back-off (PR #74)**, from the PR #73 board log
+    (`against vx 14 screen 14`, hero moving with no direction held, the Gatekeeper on the built-in
+    figure, `hash skip 307/591` while parked). rpg.sav v3, tama.sav v8, NVS keys, hardware, power,
+    audio, pinning, the control layout (rule 58) and the caps (12 FX / 16 particles / 4 shots)
+    untouched. Host-tested by `test_cyberdeck_pr74.py`.
+    - **Carry latch:** a hit's knock-back hops the hero (airborne ~200 ms), and PR #73 copied any key
+      held in the air into `air_carry_`, so lifting the finger after a knock-back kept it sliding
+      (often back into the mob). Now only a jump's take-off (held / just-released key) or walking off a
+      ledge sets the carry; a key held in the air steers only while held (the other way cancels the
+      carry); `HurtPlayer` and grabbing a ladder clear it. Landing still ends it.
+    - **Counters:** knock-back / EVADE steps no longer count as `screen` against (`knock N` instead);
+      every step with vx != 0 and no direction held is counted by source: `no-dir vx carry / knock /
+      evade / tap (the 60 ms short-tap walk, page side) / other` in `UI frame` (`other` must stay 0),
+      and `RPG move: vx N px/s with no direction held (source ...)` is logged (at most every 2 s) for
+      anything but a carry.
+    - **NPC art:** the slicer's alias `npc_gatekeeper=npcs/n_009.bin` resolves first (host test parses
+      `index_txt()`; n_033 never used). An NPC whose file may still load draws nothing
+      (`LaneAssets::npc_wait`, rule 35: no built-in flash on entering a camp); a confirmed missing /
+      rejected file logs `UI diag: RPG asset npc_<key> (<name>) -> built-in NPC art` once per role per
+      zone (`RpgCache::StateOf`, no touch).
+    - **Hash:** PR #73's still path (>= 25 still ticks, wake word parked) hashed every tick while mobs /
+      NPC bobs kept changing the frame. `profile::HashPolicy` backs off 25 ticks after 3 changed
+      frames in a row outside the idle throttle; unchanged frames keep skipping flushes. `UI frame`
+      adds `same N` (hashes that saved a flush).
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2441,6 +2466,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   a dead-zone camera ends "LEFT keeps going right", running jumps and slide-to-jump on the
   single-touch panel, no frame hash during play, a faster sprite blit. On-device check pending.
 
+- **RPG v2 drift / NPC / hash (rule 62, PR #74):** no carried slide after a knock-back, per-source
+  no-direction motion counters, no built-in NPC flash while SD art loads + a fallback log, hash
+  back-off on animated still views. On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2507,6 +2536,7 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - PR C (rule 58) is host-tested only: tap comfort on the real panel, the compose time of the full
     640 px view + HUD (estimated ~6-9 ms at 25 fps), the swing angles' look with SD weapon icons,
     and the map fade timing need a board run; single touch means no walking while attacking
+  - rule 62 is host-tested only (read `no-dir vx ... other 0` and `same N` on the board);
   - rule 61 is host-tested only (shot speed / range feel, the dead-zone window, the jump carry
     window and the lane ms saved need a board run);
   - rule 59 / 60 are host-tested only; tier 1-3 heroes (`h_<cls>_1..3`) are still single frames

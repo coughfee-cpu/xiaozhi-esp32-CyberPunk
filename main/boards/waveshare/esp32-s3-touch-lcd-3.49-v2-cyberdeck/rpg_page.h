@@ -85,6 +85,8 @@ private:
     void SetDrawer(bool open, Tab tab);
     void ApplyInput();
     void ReleaseIfLifted(uint32_t now);
+    void AddIdleMotion(const rpg::MoveStats& m);
+    void LogNpcFallback(int role, int state);
     const lv_image_dsc_t* IconFor(uint16_t key) const;
 
     lv_obj_t* page_ = nullptr;
@@ -109,6 +111,7 @@ private:
     rpg::render::FxList fx_{};
 
     rpg::MoveStats move_stats_;   // PR #73: summed from the engine each tick
+    rpg::profile::HashPolicy hash_policy_;  // PR #74
     int still_ticks_ = 0;         // PR #73: ticks in a row with nothing moving
     std::function<void(Sfx)> sfx_;
     uint32_t wallet_ = 0;
@@ -118,6 +121,8 @@ private:
     rpg::render::WeaponSwing swing_;  // the equipped weapon's 4 swing frames
     uint16_t* swing_buf_ = nullptr;   // their pixels (PSRAM, render::kSwingPixels)
     int stuck_releases_ = 0;
+    uint32_t idle_log_ms_ = 0;    // PR #74: last "RPG move" log
+    int8_t npc_logged_[rpg::kNpcRoles] = {};  // PR #74: fallback state logged per role this zone
     rpg::profile::TickProfile profile_;
     rpg::render::MapFade map_fade_;   // dark hold <= 300 ms while a map streams in
     bool potion_fail_ = false;

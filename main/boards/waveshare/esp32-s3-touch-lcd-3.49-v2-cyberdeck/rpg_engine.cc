@@ -312,7 +312,9 @@ void Engine::Step() {
         // PR #73 diagnostics: the hero's screen x must follow the held key.
         const int hd = ((hold_ & kHoldRight) ? 1 : 0) - ((hold_ & kHoldLeft) ? 1 : 0);
         const int sx = px_ / 1000 - cam_mpx_ / 1000;
-        if (prev_sx_ > -100000 && hd != 0 && (sx - prev_sx_) * hd < 0) move_.screen_against++;
+        // PR #74: knock-back / the EVADE dash move the hero on purpose; only
+        // steps driven by the walk (or a carry) count.
+        if (prev_sx_ > -100000 && hd != 0 && !forced_move_ && (sx - prev_sx_) * hd < 0) move_.screen_against++;
         prev_sx_ = sx;
     }
     StepShots();
@@ -389,6 +391,7 @@ void Engine::StepPlayer(uint8_t presses) {
                 climbing_ = true;
                 ladder_ = i;
                 on_ground_ = false;
+                air_carry_ = 0;  // PR #74: a jump's carry ends on the ladder
                 px_ = l.x * 1000;
                 vx_ = vy_ = 0;
                 if (down && on_top) py_ += 1000;
@@ -437,15 +440,31 @@ void Engine::StepPlayer(uint8_t presses) {
     // the direction held at take-off, or one released at most kJumpCarryMs
     // before it, for the whole arc (air_carry_); pressing the other way in the
     // air takes over. Landing ends it.
+    // PR #74: the carry is set only by a jump's take-off or walking off a
+    // ledge. A key held in the air steers only while held: pressing the other
+    // way cancels the carry, so a release in the air stops (PR #73 latched
+    // any key held in the air, so the hop after a hit kept sliding the hero
+    // after the finger lifted: "moves with no direction held").
     if (on_ground_) air_carry_ = 0;
-    else if (dir != 0) air_carry_ = dir;
+    else if (dir != 0 && dir != air_carry_) air_carry_ = 0;
     const int move_dir = dir != 0 ? dir : (on_ground_ ? 0 : air_carry_);
     int target = move_dir * kWalkSpeed;
     if (!on_ground_) target = target * kAirControlPct / 100;
-    if (evade_ms_ > kEvadeIframeMs - kEvadeDashMs) target = Sign(facing_) * kEvadeSpeed;
-    if (hurt_ms_ > kHurtIframeMs - 150) target = knock_dir_ * kKnockback;
+    const bool evading = evade_ms_ > kEvadeIframeMs - kEvadeDashMs;
+    const bool knocked = hurt_ms_ > kHurtIframeMs - 150;
+    if (evading) target = Sign(facing_) * kEvadeSpeed;
+    if (knocked) target = knock_dir_ * kKnockback;
     vx_ = target;
+    forced_move_ = evading || knocked;
+    if (knocked) move_.knock_steps++;
     if (dir != 0 && vx_ * dir < 0) move_.vx_against++;
+    if (dir == 0 && vx_ != 0) {
+        if (knocked) move_.idle_knock++;
+        else if (evading) move_.idle_evade++;
+        else if (!on_ground_ && air_carry_ != 0) move_.idle_carry++;
+        else move_.idle_other++;
+        move_.last_idle_vx = static_cast<int16_t>(vx_ / 1000);
+    }
 
     // ---- PR C: the page's quick DOWN tap drops through a one-way ledge
     if (pressed(Press::kDrop) && on_ground_ && plat_ > 0 && map_.plat[plat_].one_way) {
@@ -760,6 +779,7 @@ void Engine::HurtPlayer(int dmg, int from_x) {
     hp_ -= dmg;
     hurt_ms_ = kHurtIframeMs;
     knock_dir_ = px_ / 1000 < from_x ? -1 : 1;
+    air_carry_ = 0;  // PR #74: the hit's hop is not a jump: it never carries a direction
     if (!climbing_) {
         vy_ = -150000;
         on_ground_ = false;

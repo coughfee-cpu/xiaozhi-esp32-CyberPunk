@@ -1153,7 +1153,7 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
 // failure also has its own "UI diag: RPG asset|map ..." line from RpgCache.
 static std::string __attribute__((noinline)) RpgArtDiag(RpgPage& page) {
     const RpgCache& rc = RpgCache::GetInstance();
-    char buf[320];
+    char buf[448];
     int n = snprintf(buf, sizeof(buf), ", rpg art %d ok %d missing %d bad, map %s, index %d", rc.loaded(),
                      rc.missing(), rc.rejected(), rc.map_text(), rc.aliases());
     // PR #72: stage times of the page tick + recovered lost releases.
@@ -1163,9 +1163,16 @@ static std::string __attribute__((noinline)) RpgArtDiag(RpgPage& page) {
     // 0: the hero never slides against the held key; vx-against = knockback).
     const rpg::MoveStats m = page.TakeMoveStats();
     if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) {
-        snprintf(buf + n, sizeof(buf) - n, ", move L %u R %u turns %u against vx %u screen %u, carried jumps %u",
-                 unsigned(m.left_steps), unsigned(m.right_steps), unsigned(m.turns), unsigned(m.vx_against),
-                 unsigned(m.screen_against), unsigned(m.carried_jumps));
+        n += snprintf(buf + n, sizeof(buf) - n, ", move L %u R %u turns %u against vx %u screen %u, carried jumps %u",
+                      unsigned(m.left_steps), unsigned(m.right_steps), unsigned(m.turns), unsigned(m.vx_against),
+                      unsigned(m.screen_against), unsigned(m.carried_jumps));
+    }
+    // PR #74: steps moving with no direction held, by source (other must
+    // stay 0), and knock-back steps (no longer counted as screen-against).
+    if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) {
+        snprintf(buf + n, sizeof(buf) - n, ", no-dir vx carry %u knock %u evade %u tap %u other %u, knock %u",
+                 unsigned(m.idle_carry), unsigned(m.idle_knock), unsigned(m.idle_evade), unsigned(m.idle_tap),
+                 unsigned(m.idle_other), unsigned(m.knock_steps));
     }
     return std::string(buf);
 }

@@ -207,6 +207,14 @@ struct MoveStats {
     uint16_t vx_against = 0;                    // vx opposite to the held key (knockback / evade only)
     uint16_t screen_against = 0;                // hero moved on screen against the held key
     uint16_t carried_jumps = 0;                 // jumps that kept a just-released direction
+    // PR #74: steps with vx != 0 while no direction is held, by source.
+    uint16_t idle_carry = 0;                    // jump / ledge carry (air only)
+    uint16_t idle_knock = 0;                    // hit knock-back
+    uint16_t idle_evade = 0;                    // EVADE dash
+    uint16_t idle_other = 0;                    // none of the above: must stay 0
+    uint16_t idle_tap = 0;                      // page ticks walking a short tap (kMinWalkMs, finger up)
+    uint16_t knock_steps = 0;                   // knock-back steps (kept out of screen_against)
+    int16_t last_idle_vx = 0;                   // vx of the last idle-motion step (mpx/s / 1000)
 };
 
 struct NpcActor {
@@ -448,6 +456,7 @@ private:
     int since_dir_ms_ = 100000; // ms since it was released
     int air_carry_ = 0;         // direction kept through this jump
     int prev_sx_ = -100000;     // hero screen x last step (diagnostics)
+    bool forced_move_ = false;  // PR #74: this step's vx came from knock-back / EVADE
     MoveStats move_;
     void StepCamera(bool snap);
     uint32_t tick_ms_ = 0;

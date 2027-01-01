@@ -174,6 +174,7 @@ struct LaneAssets {
     Img sd_weapon;                   // the equipped weapon icon (the swing source)
     Img sd_mob[kMobsPerRegion];      // this region's mob strips
     Img sd_npc[kNpcRoles];
+    bool npc_wait[kNpcRoles] = {};   // PR #74: SD art still loading: draw nothing (no built-in flash)
     // Set by the page each compose.
     Img swing[kSwingFrames];         // WeaponSwing frames (empty: unarmed)
     Backdrop backdrop = Backdrop::kProcedural;
