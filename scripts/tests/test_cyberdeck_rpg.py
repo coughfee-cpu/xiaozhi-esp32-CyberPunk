@@ -181,15 +181,20 @@ RPG_TEST = textwrap.dedent(
     // ---- 3. hero render descriptor
     static void TestHeroDesc() {
         char path[64];
-        assert(index::HeroCandidate(PlayerClass::kNovice, 0, 0, path, sizeof(path)) &&
+        assert(index::HeroCandidate(PlayerClass::kNovice, 0, 1, 0, path, sizeof(path)) &&
                strcmp(path, "/sdcard/rpg_assets/hero/h_novice.bin") == 0);
-        const char* fb[4] = {"h_van_0", "h_str_0", "h_cip_0", "h_gho_0"};
-        for (int n = 1; n <= 4; n++) {
-            assert(index::HeroCandidate(PlayerClass::kGhost, 0, n, path, sizeof(path)));  // tier 0 = Novice chain
-            assert(strstr(path, fb[n - 1]) != nullptr);
+        // Audit fix: a Novice look only ever uses h_novice.bin (no class fallbacks).
+        assert(!index::HeroCandidate(PlayerClass::kGhost, 0, 12, 1, path, sizeof(path)) && path[0] == 0);
+        // Below Lv 10 the hero is a Novice whatever the class / tier bytes say.
+        for (int lv = 1; lv < 10; lv++) {
+            assert(index::HeroCandidate(PlayerClass::kCipher, 2, lv, 0, path, sizeof(path)));
+            assert(strcmp(path, "/sdcard/rpg_assets/hero/h_novice.bin") == 0);
         }
-        assert(!index::HeroCandidate(PlayerClass::kNovice, 0, 5, path, sizeof(path)) && path[0] == 0);
-        assert(!index::HeroCandidate(PlayerClass::kCipher, 2, 1, path, sizeof(path)));
+        assert(index::HeroCandidate(PlayerClass::kCipher, 1, 10, 0, path, sizeof(path)) &&
+               strcmp(path, "/sdcard/rpg_assets/hero/h_cip_1.bin") == 0);
+        assert(index::HeroCandidate(PlayerClass::kCipher, 2, 35, 1, path, sizeof(path)) &&
+               strcmp(path, "/sdcard/rpg_assets/hero/h_cip_0.bin") == 0);  // class base look fallback
+        assert(!index::HeroCandidate(PlayerClass::kCipher, 2, 35, 2, path, sizeof(path)));
         Engine e;
         e.Seed(3);
         HeroRenderDesc d = GetHeroRenderDesc(e.player_state());
@@ -218,6 +223,7 @@ RPG_TEST = textwrap.dedent(
         PlayerState cip;
         cip.cls = PlayerClass::kCipher;
         cip.tier = 2;
+        cip.level = 35;  // a tier 2 Cipher is Lv 30+ (below Lv 10 the look is the Novice)
         cip.weapon = Key(v2::ItemClass::kCipher, 80);
         const HeroRenderDesc dc = GetHeroRenderDesc(cip);
         assert(dc.weapon_layer_behind && strstr(dc.weapon_sprite_path, "/items/w_cip_080.bin") != nullptr);
@@ -1252,7 +1258,8 @@ def _compile_and_run(test, source, marker):
             + [str(BOARD / f) for f in PURE] + ["-o", str(exe)],
             check=True,
         )
-        out = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+        out = subprocess.run([str(exe)], check=False, capture_output=True, text=True)
+        assert out.returncode == 0, out.stdout[-1500:] + out.stderr[-1500:]
         test.assertIn(marker, out.stdout)
 
 
@@ -1301,8 +1308,8 @@ class RpgPureTest(unittest.TestCase):
         cache = read("rpg_cache.cc")
         self.assertIn("heap_caps_malloc(rpg::v2::kMapBytes, MALLOC_CAP_SPIRAM)", cache)
         self.assertIn("reader.ReadRow(y, map_px_ + y * rpg::v2::kMapW, rpg::v2::kMapW)", cache)
-        self.assertIn("rpg::v2::ProbeSpriteFile(path, &hdr)", cache)
-        self.assertIn("rpg::v2::LoadSpriteFile(path, &hdr, px, n, mask, m)", cache)
+        self.assertIn("rpg::v2::ProbeSpriteFile(file, &hdr)", cache)
+        self.assertIn("rpg::v2::LoadSpriteFile(file, &hdr, px, n, mask, m)", cache)
         self.assertIn("constexpr size_t kBudgetBytes = 320 * 1024;", read("rpg_sprite_cache.h"))
 
     def test_save_layout(self):

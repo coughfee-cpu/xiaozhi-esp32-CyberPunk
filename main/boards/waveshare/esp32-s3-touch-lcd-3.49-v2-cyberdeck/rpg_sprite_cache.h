@@ -37,6 +37,7 @@ struct Slot {
     assets::LoadState state = assets::LoadState::kUnloaded;
     bool priority = false;        // Tier 1 (hero, equipped weapon): loaded first
     uint16_t w = 0, h = 0;
+    bool faces_left = false;      // art direction (index.txt / facing.txt / folder default)
     uint16_t* px = nullptr;       // owned by the wrapper (PSRAM)
     uint32_t bytes = 0;
     uint32_t last_use = 0;
@@ -133,7 +134,7 @@ public:
     }
     // Loader finished reading slot i into px (w x h RGB565). False: it didn't
     // fit the budget (the caller frees px; the slot reads missing).
-    bool Commit(int i, uint16_t* px, int w, int h, uint32_t now) {
+    bool Commit(int i, uint16_t* px, int w, int h, uint32_t now, bool faces_left = false) {
         if (i < 0 || i >= kSlots || !slots_[i].used()) return false;
         const uint32_t bytes = static_cast<uint32_t>(w) * static_cast<uint32_t>(h) * 2u;
         while (used_ + bytes > kBudgetBytes) {
@@ -150,6 +151,7 @@ public:
         s.px = px;
         s.w = static_cast<uint16_t>(w);
         s.h = static_cast<uint16_t>(h);
+        s.faces_left = faces_left;
         s.bytes = bytes;
         s.state = assets::LoadState::kReady;
         used_ += bytes;

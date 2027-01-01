@@ -256,6 +256,18 @@ Img WeaponSwing::Frame(int i) const {
     return Make(buf_ + i * kSwingCell * kSwingCell, kSwingCell, kSwingCell);
 }
 
+HeroNudge HeroNudgeFor(int frames, const HeroRenderDesc& d) {
+    HeroNudge n;
+    const bool attack = d.hero_act == index::HeroAct::kAttackWindup || d.hero_act == index::HeroAct::kAttackStrike;
+    if (!attack || frames > index::kHeroAttack0) return n;  // the strip has real attack frames
+    // No attack frames: a lean back on the wind-up, a 3 px step in on the
+    // strike, so a one-frame hero still moves with its swing.
+    const int dir = d.facing_left ? -1 : 1;
+    n.dx = d.hero_act == index::HeroAct::kAttackWindup ? -dir : 3 * dir;
+    n.dy = d.hero_act == index::HeroAct::kAttackStrike ? -1 : 0;
+    return n;
+}
+
 art::HeroPose PickHeroPose(const Engine& e, uint32_t tick) {
     using art::HeroPose;
     if (e.hurt_iframes() > kHurtIframeMs - 250) return HeroPose::kHurt;
@@ -754,10 +766,15 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
             };
             if (wp.behind) weapon();
             if (a.sd_hero.ok()) {
+                // Audit fix: the strip's own attack / hurt frames play with the
+                // weapon swing (index::HeroFrameFor), and the body flips exactly
+                // like the weapon: MirrorFor(facing left, art faces left).
                 const int frames = index::FramesOf(a.sd_hero.w, a.sd_hero.h);
-                const Img img = FrameOf(a.sd_hero, frames > 1 ? desc.walk_frame % frames : 0);
+                const Img img = FrameOf(a.sd_hero, index::HeroFrameFor(frames, desc.hero_act, desc.walk_step));
                 const bool mirror = tama::MirrorFor(desc.facing_left, img.faces_left);
-                Blit(frame, kLaneW, kLaneH, img, feet_x - img.w / 2, feet_y - img.h, 1, mirror, flash);
+                const HeroNudge nudge = HeroNudgeFor(frames, desc);
+                Blit(frame, kLaneW, kLaneH, img, feet_x - img.w / 2 + nudge.dx, feet_y - img.h + nudge.dy, 1, mirror,
+                     flash);
             } else {
                 const art::HeroPose pose = PickHeroPose(e, tick);
                 const Img& img = a.hero[static_cast<int>(pose)];

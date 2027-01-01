@@ -64,14 +64,26 @@ const char* AdvanceWhyText(AdvanceWhy why) {
 
 HeroRenderDesc GetHeroRenderDesc(const PlayerState& p) {
     HeroRenderDesc d;
-    const PlayerClass cls = p.tier == 0 ? PlayerClass::kNovice : p.cls;
-    const int tier = std::clamp<int>(p.tier, 0, kJobTiers - 1);
-    index::HeroSpritePath(cls, tier, d.hero_sprite_path, sizeof(d.hero_sprite_path));
+    // A class look needs tier >= 1 AND level >= 10 (a save with a class byte
+    // below Lv 10 still draws the Novice, h_novice.bin).
+    d.novice_look = index::NoviceLook(p.cls, p.tier, p.level);
+    const PlayerClass cls = d.novice_look ? PlayerClass::kNovice : p.cls;
+    const int tier = d.novice_look ? 0 : std::clamp<int>(p.tier, 0, kJobTiers - 1);
+    index::HeroSpritePath(cls, tier, p.level, d.hero_sprite_path, sizeof(d.hero_sprite_path));
     d.facing_left = p.facing == Facing::kLeft;
     const v2::ItemId w = v2::ItemFromKey(p.weapon);
     d.armed = p.weapon != kNoItem && v2::ItemValid(w) && v2::IsWeapon(w.cls);
     d.attacking = p.attack_ms > 0;
     d.walk_frame = p.walking && !p.airborne ? static_cast<uint8_t>(1 + (p.tick_ms / 120) % 4) : 0;
+    d.walk_step = d.walk_frame > 0 ? static_cast<uint8_t>(d.walk_frame - 1) : 0;
+    if (p.hurt) {
+        d.hero_act = index::HeroAct::kHurt;
+    } else if (d.attacking) {
+        d.hero_act = p.attack_ms > kAttackAnimMs / 2 ? index::HeroAct::kAttackWindup : index::HeroAct::kAttackStrike;
+    } else if (d.walk_frame > 0 || p.climbing) {
+        d.hero_act = index::HeroAct::kWalk;
+        if (p.climbing) d.walk_step = static_cast<uint8_t>((p.tick_ms / 160) % 4);
+    }
     const ClassInfo& ci = ClassOf(cls);
     const Anchor a = ci.anchor[tier];
     const int mirror = d.facing_left ? -1 : 1;
@@ -1057,6 +1069,7 @@ PlayerState Engine::player_state() const {
     p.walking = walking();
     p.airborne = !on_ground_ && !climbing_;
     p.climbing = climbing_;
+    p.hurt = hurt_ms_ > kHurtIframeMs - 250;
     p.tick_ms = tick_ms_;
     return p;
 }

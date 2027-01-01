@@ -6,6 +6,7 @@
 
 #include "rpg_asset_paths.h"
 #include "rpg_data.h"
+#include "rpg_index.h"
 #include "rpg_loot_types.h"
 #include "rpg_save.h"
 #include "rpg_types.h"
@@ -45,6 +46,7 @@ struct PlayerState {
     bool walking = false;
     bool airborne = false;
     bool climbing = false;
+    bool hurt = false;              // the hit flinch (first 250 ms of the hurt i-frames)
     uint32_t tick_ms = 0;           // world time (idle bob)
 };
 
@@ -85,6 +87,11 @@ struct HeroRenderDesc {
     int16_t weapon_offset_y = 0;
     bool attacking = false;
     uint8_t walk_frame = 0;         // 0 idle, 1..4 walk cycle
+    // Audit fix: what the SD hero strip shows (index::HeroFrameFor picks the
+    // frame for the strip's length): idle / walk / attack wind-up / strike / hurt.
+    index::HeroAct hero_act = index::HeroAct::kIdle;
+    uint8_t walk_step = 0;          // 0..3 while walking
+    bool novice_look = true;        // level < 10 or tier 0: h_novice.bin, never a class sprite
 };
 HeroRenderDesc GetHeroRenderDesc(const PlayerState& p);
 
