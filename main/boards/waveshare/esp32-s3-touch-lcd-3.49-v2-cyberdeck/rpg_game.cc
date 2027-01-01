@@ -12,6 +12,7 @@
 #include <esp_system.h>
 #include <nvs.h>
 
+#include "save_guard.h"
 #include "save_mirror.h"
 #include "tama_data.h"
 #include "tama_earn.h"
@@ -40,20 +41,27 @@ void RpgGame::Load() {
     }
     loaded_ = true;
     rpg::SaveData s = rpg::NewSave();
-    bool from_nvs = false;
+    bool nvs_ok = false;
     nvs_handle_t h;
     if (nvs_open(kNamespace, NVS_READONLY, &h) == ESP_OK) {
         rpg::SaveData blob;
         size_t size = sizeof(blob);
-        if (nvs_get_blob(h, kKeySave, &blob, &size) == ESP_OK && rpg::ParseSave(&blob, size, s)) {
-            from_nvs = true;
-        }
+        nvs_ok = nvs_get_blob(h, kKeySave, &blob, &size) == ESP_OK && rpg::ParseSave(&blob, size, s);
         nvs_close(h);
     }
-    bool restored = false;
-    if (!from_nvs && sd_fallback_ != nullptr) {
+    // save_guard.h: NVS wins unless it has no character, or only a brand-new
+    // Lv 1 one while the microSD mirror holds progress.
+    const save_guard::Have nvs_have = save_guard::HaveRpg(nvs_ok, s);
+    const save_guard::Have sd_have =
+        sd_fallback_ != nullptr ? save_guard::HaveRpg(true, *sd_fallback_) : save_guard::Have::kNone;
+    const save_guard::Pick pick = save_guard::PickSave(nvs_have, sd_have);
+    const bool from_nvs = pick == save_guard::Pick::kNvs;
+    const bool restored = pick == save_guard::Pick::kSd;
+    if (restored) {
         s = *sd_fallback_;
-        restored = true;
+        if (nvs_ok) {
+            ESP_LOGW(TAG, "NVS had only a new Lv 1 character: the microSD mirror wins");
+        }
     }
     if (sd_fallback_ != nullptr) {
         heap_caps_free(sd_fallback_);

@@ -18,11 +18,15 @@
 //                              written after each RPG NVS save, never rate-limited)
 // NVS stays the primary store. At boot (main task, after the SD mount, before
 // AnyaBehaviorManager loads the pet) RestoreAndStart() restores the settings
-// only if NVS cyberdeck_cfg was empty, and hands TamaGame the SD pet, which it
-// uses only if NVS has none. Afterwards every NVS save asks the low-priority
-// `save_mirror` task (core 0) to rewrite the file: settings at once, the pet
-// at most once a minute. Files are written as <name>.tmp, then renamed (a
-// leftover .tmp is read when the main file is missing). No card: NVS only.
+// only if NVS cyberdeck_cfg was empty, and hands TamaGame / RpgGame the card
+// copies, which they use when NVS has none or only a brand-new save while the
+// card holds progress (save_guard.h: a card-less boot after a full flash must
+// never end with a new egg / Lv 1 save over the card). Afterwards every NVS
+// save asks the low-priority `save_mirror` task (core 0) to rewrite the file:
+// settings at once, the pet at most once a minute. Files are written as
+// <name>.tmp, then renamed; the first replace of each file per boot keeps the
+// old one as <name>.bak. Reads take the first valid copy of the file, a
+// leftover .tmp, then the .bak (save_file_io.h). No card: NVS only.
 // Never called from the LVGL task; no SD I/O happens in the callers.
 class SaveMirror {
 public:
@@ -59,6 +63,11 @@ private:
     std::timed_mutex io_mutex_;
     TaskHandle_t task_ = nullptr;
     int64_t last_tama_us_ = 0;
+    // The first replace of each file this boot keeps the old one as .bak
+    // (written only under io_mutex_).
+    bool bak_settings_ = false;
+    bool bak_tama_ = false;
+    bool bak_rpg_ = false;
 };
 
 #endif  // CYBERDECK_SAVE_MIRROR_H

@@ -16,6 +16,7 @@
 #include "config.h"
 #include "cyberdeck_settings.h"
 #include "rpg_game.h"
+#include "save_file_io.h"
 #include "save_format.h"
 #include "tama_game.h"
 
@@ -31,55 +32,48 @@ constexpr size_t kMaxSettingsFile = 2048;
 constexpr uint32_t kTaskStack = 5120;  // FATFS write path + a PetState copy
 constexpr UBaseType_t kTaskPriority = 1;
 
-// Reads `path`, or `path`.tmp when the rename after a write didn't happen.
-bool ReadFile(const char* path, std::vector<uint8_t>& out, size_t max_bytes) {
-    char tmp[64];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    for (const char* p : {path, static_cast<const char*>(tmp)}) {
-        FILE* f = fopen(p, "rb");
-        if (f == nullptr) {
-            continue;
-        }
-        out.clear();
-        uint8_t buf[256];
-        size_t n = 0;
-        bool too_big = false;
-        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
-            if (out.size() + n > max_bytes) {
-                too_big = true;
-                break;
-            }
-            out.insert(out.end(), buf, buf + n);
-        }
-        fclose(f);
-        if (!too_big && !out.empty()) {
-            return true;
-        }
-    }
-    return false;
+bool ValidSettings(const uint8_t* data, size_t len) {
+    save_format::SettingsMirror m;
+    return save_format::ParseSettings(reinterpret_cast<const char*>(data), len, m);
 }
 
-// <path>.tmp, fsync, then replace <path>.
-bool WriteFileAtomic(const char* path, const void* data, size_t len) {
+bool ValidTama(const uint8_t* data, size_t len) {
+    const uint8_t* payload = nullptr;
+    size_t n = 0;
+    return save_format::UnframeBlob(data, len, &payload, &n);
+}
+
+bool ValidRpg(const uint8_t* data, size_t len) {
+    rpg::SaveData s;
+    return rpg::UnframeSave(data, len, s);
+}
+
+// The first valid copy of `path` (the file, a leftover .tmp, then the .bak).
+bool ReadFile(const char* path, std::vector<uint8_t>& out, size_t max_bytes, save_io::Validator valid) {
+    save_io::Source from = save_io::Source::kNone;
+    if (!save_io::ReadValid(path, max_bytes, valid, out, &from)) {
+        return false;
+    }
+    if (from != save_io::Source::kMain) {
+        ESP_LOGW(TAG, "%s unreadable: using its %s copy", path, save_io::SourceName(from));
+    }
+    return true;
+}
+
+// <path>.tmp, fsync, then replace <path>. The first replace of each file per
+// boot keeps the old one as <path>.bak (one generation).
+bool WriteFileAtomic(const char* path, const void* data, size_t len, bool& bak_done) {
     mkdir(kDir, 0775);  // EEXIST is fine
-    char tmp[64];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    FILE* f = fopen(tmp, "wb");
-    if (f == nullptr) {
-        ESP_LOGW(TAG, "Can't write %s", tmp);
+    const save_io::WriteResult r = save_io::WriteReplace(path, data, len, !bak_done);
+    if (r == save_io::WriteResult::kFailed) {
+        ESP_LOGW(TAG, "Can't write %s", path);
         return false;
     }
-    const bool ok = fwrite(data, 1, len, f) == len && fflush(f) == 0 && fsync(fileno(f)) == 0;
-    fclose(f);
-    if (!ok) {
-        ESP_LOGW(TAG, "Short write: %s", tmp);
-        unlink(tmp);
-        return false;
-    }
-    unlink(path);  // FAT rename() won't replace an existing file
-    if (rename(tmp, path) != 0) {
-        ESP_LOGW(TAG, "rename %s failed (kept the .tmp)", tmp);
-        return false;
+    if (!bak_done) {
+        bak_done = true;
+        if (r == save_io::WriteResult::kWrittenBak) {
+            ESP_LOGI(TAG, "Previous %s kept as .bak", path);
+        }
     }
     return true;
 }
@@ -95,7 +89,7 @@ void SaveMirror::RestoreAndStart(bool sd_mounted, const std::function<void(int v
     std::vector<uint8_t> data;
     if (settings.nvs_was_empty()) {
         save_format::SettingsMirror m;
-        if (ReadFile(kSettingsPath, data, kMaxSettingsFile) &&
+        if (ReadFile(kSettingsPath, data, kMaxSettingsFile, ValidSettings) &&
             save_format::ParseSettings(reinterpret_cast<const char*>(data.data()), data.size(), m)) {
             settings.ApplyMirror(m.brightness, m.volume, m.timeout_s, m.dnd, m.lock_voice, m.mp3_repeat, m.mp3_viz,
                                  m.affection);
@@ -108,15 +102,16 @@ void SaveMirror::RestoreAndStart(bool sd_mounted, const std::function<void(int v
             ESP_LOGI(TAG, "NVS was empty and %s is missing / invalid: defaults", kSettingsPath);
         }
     }
-    // The pet: TamaGame uses it only if NVS has no valid "tama"/"pet" blob.
+    // The pet: TamaGame uses it when NVS has no valid "tama"/"pet" blob, or only
+    // a brand-new one while the card holds progress (save_guard.h).
     const uint8_t* payload = nullptr;
     size_t len = 0;
-    if (ReadFile(kTamaPath, data, save_format::kBlobHeader + save_format::kMaxBlob) &&
+    if (ReadFile(kTamaPath, data, save_format::kBlobHeader + save_format::kMaxBlob, ValidTama) &&
         save_format::UnframeBlob(data.data(), data.size(), &payload, &len)) {
         TamaGame::GetInstance().SetSdFallback(payload, len);
     }
-    // The [ RPG ] character: RpgGame uses it only if NVS "rpg" has none.
-    if (ReadFile(kRpgPath, data, save_format::kBlobHeader + save_format::kMaxBlob)) {
+    // The [ RPG ] character: same rule (save_guard.h).
+    if (ReadFile(kRpgPath, data, save_format::kBlobHeader + save_format::kMaxBlob, ValidRpg)) {
         RpgGame::GetInstance().SetSdFallback(data.data(), data.size());
     }
     ready_.store(true);
@@ -206,7 +201,7 @@ bool SaveMirror::WriteSettings() {
     m.mp3_viz = static_cast<int>(cfg.mp3_viz);
     m.affection = static_cast<int>(settings.affection());
     const std::string text = save_format::FormatSettings(m);
-    return WriteFileAtomic(kSettingsPath, text.data(), text.size());
+    return WriteFileAtomic(kSettingsPath, text.data(), text.size(), bak_settings_);
 }
 
 bool SaveMirror::WriteTama() {
@@ -216,7 +211,7 @@ bool SaveMirror::WriteTama() {
     }
     const tama::PetState st = game.Snapshot();
     const std::vector<uint8_t> framed = save_format::FrameBlob(&st, sizeof(st));
-    if (!WriteFileAtomic(kTamaPath, framed.data(), framed.size())) {
+    if (!WriteFileAtomic(kTamaPath, framed.data(), framed.size(), bak_tama_)) {
         return false;
     }
     ESP_LOGI(TAG, "Pet mirrored to %s", kTamaPath);
@@ -230,7 +225,7 @@ bool SaveMirror::WriteRpg() {
     }
     const rpg::SaveData st = game.Snapshot();
     const std::vector<uint8_t> framed = rpg::FrameSave(st);
-    if (!WriteFileAtomic(kRpgPath, framed.data(), framed.size())) {
+    if (!WriteFileAtomic(kRpgPath, framed.data(), framed.size(), bak_rpg_)) {
         return false;
     }
     ESP_LOGI(TAG, "RPG mirrored to %s", kRpgPath);

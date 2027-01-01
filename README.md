@@ -68,6 +68,23 @@ Flash to offset 0x0 using esptool.py or the Espressif Flash Download Tool:
 ```
 esptool.py --chip esp32s3 --baud 921600 write_flash 0x0 merged-binary.bin
 ```
+`merged-binary.bin` is the whole flash image: it also rewrites the `nvs` partition (`0x9000`,
+filled with `0xFF`), so Wi-Fi, settings and the NVS copies of the TAMA / RPG saves are erased
+(the microSD mirror in `/sdcard/save/` brings the saves and settings back; keep the card in on the
+first boot). Use it for a first install only.
+
+Updates: flash the app-only artifact (`..._app_0x20000`, the file `xiaozhi.bin` inside the zip) at
+`0x20000`. This never touches NVS:
+```
+esptool.py --chip esp32s3 --baud 921600 write_flash 0x20000 xiaozhi.bin
+```
+If the device ever installed an OTA update and now runs from `ota_1`, erase only the OTA selector
+(`0xd000`, 8 KB; NVS stays) so it boots the image you just wrote:
+```
+esptool.py --chip esp32s3 erase_region 0xd000 0x2000
+```
+The app-only image doesn't update the `assets` partition (`0x800000`: fonts, the wake-word
+model); after a change there, use `merged-binary.bin` once more.
 Option 2: Build from Source (ESP-IDF)
 ```
 idf.py set-target esp32s3

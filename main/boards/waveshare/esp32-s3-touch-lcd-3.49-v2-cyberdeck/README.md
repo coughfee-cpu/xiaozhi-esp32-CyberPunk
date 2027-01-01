@@ -114,11 +114,18 @@ ES7210 reference channel. The Cyberdeck differences are:
 - **microSD save mirror:** with a card inserted, the settings (brightness,
   volume, screen timeout, DND, LOCK VOICE WAKE, MP3 repeat / VIZ, ANYA affection)
   and the TAMA pet are also kept in `/sdcard/save/settings.txt` and
-  `/sdcard/save/tama.sav`. Flashing `merged-binary.bin` at `0x0` erases NVS;
-  on the next boot the settings come back from the card (only when NVS is
-  empty) and so does the pet (only when NVS has none), with the offline time
-  replayed. NVS stays the main store; without a card nothing changes. The pet
-  file is refreshed at most once a minute after a save, and on a PWR power-off.
+  `/sdcard/save/tama.sav` (the RPG in `/sdcard/save/rpg.sav`). Flashing
+  `merged-binary.bin` at `0x0` erases NVS; on the next boot the settings come
+  back from the card (only when NVS is empty) and so do the pet and the RPG
+  character, with the offline time replayed. NVS stays the main store, but a
+  brand-new NVS save (a GEN 1 egg choice / an untouched Lv 1 character, e.g.
+  from a boot without the card) never wins over a card save with progress, so
+  the card is never overwritten by it. Reads fall back to a leftover `.tmp`,
+  then `<name>.bak`: the first time a boot replaces a file, the old one is kept
+  as `.bak` (one generation). Without a card nothing changes. The pet file is
+  refreshed at most once a minute after a save, and on a PWR power-off. For
+  updates flash the `..._app_0x20000` artifact (`xiaozhi.bin`) at `0x20000`:
+  it never touches NVS (root `README.md`).
 - `[ TAMA ]`: Cyberpunk virtual pet (see below). The TAMA tab label blinks red
   when the pet needs care.
 - `[ RPG ]`: side-scrolling lane RPG, Phases 4A + 4B (see "RPG" below).
