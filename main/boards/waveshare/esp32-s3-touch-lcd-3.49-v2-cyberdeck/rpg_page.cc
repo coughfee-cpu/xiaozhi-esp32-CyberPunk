@@ -764,6 +764,7 @@ void RpgPage::Tick() {
             if (!sfx_) continue;
             switch (ev.type) {
                 case EventType::kHit: sfx_(Sfx::kHit); break;
+                case EventType::kShot: sfx_(Sfx::kButton); break;  // PR #73: the shot leaves the hand
                 case EventType::kCrit: sfx_(Sfx::kCrit); break;
                 case EventType::kHurt: sfx_(Sfx::kHurt); break;
                 case EventType::kDodge: sfx_(Sfx::kDodge); break;
@@ -783,7 +784,16 @@ void RpgPage::Tick() {
         wpn = eng.save().weapon;
         accent = eng.safehouse_accent();
         combat_ = eng.in_combat() && !drawer_open_;  // PR #49: wake word park (GAME)
-        walking = eng.walking() || !eng.on_ground();
+        walking = eng.walking() || !eng.on_ground() || eng.shots_active() > 0;
+        {
+            const MoveStats m = eng.TakeMoveStats();
+            move_stats_.left_steps = static_cast<uint16_t>(move_stats_.left_steps + m.left_steps);
+            move_stats_.right_steps = static_cast<uint16_t>(move_stats_.right_steps + m.right_steps);
+            move_stats_.turns = static_cast<uint16_t>(move_stats_.turns + m.turns);
+            move_stats_.vx_against = static_cast<uint16_t>(move_stats_.vx_against + m.vx_against);
+            move_stats_.screen_against = static_cast<uint16_t>(move_stats_.screen_against + m.screen_against);
+            move_stats_.carried_jumps = static_cast<uint16_t>(move_stats_.carried_jumps + m.carried_jumps);
+        }
         seq = eng.message_seq();
         if (seq != msg_seq_) snprintf(msg, sizeof(msg), "%s", eng.message());
         // HUD values (drawn into the view by render::ComposeHud).
@@ -867,6 +877,7 @@ void RpgPage::Tick() {
     const bool animating = walking || input_.HoldAt(now_ms) != 0 || input_.attack_held() || flashing ||
                            fx_.Busy() || map_fade_.Dim() > 0;
     idle_block_ = framepolicy::IdleBlockOf(wake_ok_, false, since_touch_ms_, combat_, animating, drawer_open_);
+    still_ticks_ = (animating || combat_) ? 0 : std::min(still_ticks_ + 1, 1000);
     if (drawer_open_) return;  // the drawer covers the view: no need to compose
     if (!compose_.Due(idle_redraw())) return;
     const int64_t t_lane = esp_timer_get_time();
@@ -883,9 +894,9 @@ void RpgPage::Tick() {
     const int64_t t_hash = esp_timer_get_time();
     profile_.Add(rpg::profile::kHud, t_hash - t_hud);
     // PR #48: FULL render redraws the whole screen per invalidation; skip a
-    // view frame identical to the last one. PR #72: only worth hashing (a
-    // 192 KB PSRAM read) when nothing moves; a moving scene changes anyway.
-    if (!rpg::profile::NeedHash(animating || combat_)) {
+    // view frame identical to the last one. PR #72 / #73: only worth hashing
+    // (a 192 KB PSRAM read) in the idle throttle or after 1 s standing still.
+    if (!rpg::profile::NeedHash(idle_redraw(), still_ticks_)) {
         profile_.CountHashSkip();
         lane_gate_.Reset();  // the next still frame is compared afresh
         lv_obj_invalidate(lane_);

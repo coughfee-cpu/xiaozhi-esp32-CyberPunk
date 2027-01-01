@@ -236,7 +236,7 @@ struct ParticleList {
 // engine's events; ages on page time. Never changes game state. x / y are
 // world coordinates.
 struct Fx {
-    uint8_t kind = 0;   // 0 free, 1 number, 2 burst blue, 3 burst orange, 4 word, 5 shot
+    uint8_t kind = 0;   // 0 free, 1 number, 2 burst blue, 3 burst orange, 4 word, 5 shot, 6 muzzle flash (PR #73)
     int16_t x = 0, y = 0;
     int16_t age = 0, life = 0;
     int16_t value = 0;  // number / shot target x

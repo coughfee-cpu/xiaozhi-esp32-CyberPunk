@@ -63,7 +63,15 @@ private:
 // PR #72: hashing the 192 KB view (to skip an unchanged frame) only pays off
 // when nothing moves; while something animates the frame changes anyway, so
 // the hash is skipped and the view is invalidated directly.
-constexpr bool NeedHash(bool animating) { return !animating; }
+// PR #73: the board log showed the hash still ran on 1 tick in 10 during play
+// (2.6 ms each, between two moving frames). Now it runs only while the idle
+// redraw throttle is on (PR #54: ~2 fps, where a skipped flush saves ~38 ms),
+// or once the view has stood still for kHashAfterStillTicks (1 s at 25 fps:
+// a long pause with the wake word parked); never during play.
+constexpr int kHashAfterStillTicks = 25;
+constexpr bool NeedHash(bool idle_redraw, int still_ticks) {
+    return idle_redraw || still_ticks >= kHashAfterStillTicks;
+}
 
 }  // namespace rpg::profile
 

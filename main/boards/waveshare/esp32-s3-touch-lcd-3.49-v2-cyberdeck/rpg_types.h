@@ -50,6 +50,7 @@ enum class EventType : uint8_t {
     kBagFull,   // a drop waits on the ground
     kScrap,     // a = scrap added (audit: scrap drops go straight to the pouch)
     kMiss,      // PR C: a swing hit nothing (the page shows a swish, never a silent tap)
+    kShot,      // PR #73: a ranged weapon fired (a = weapon item class, b = direction -1 / +1)
 };
 
 }  // namespace rpg

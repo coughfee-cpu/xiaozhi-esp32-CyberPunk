@@ -76,10 +76,10 @@ static void TestDpad() {
     assert(m.hold() == kHoldRight);
     m.Up(1300);
     assert(m.hold() == 0 && m.HoldAt(1300) == 0 && m.active() == Control::kNone);
-    // Slide off the pad (captured: the direction follows the thumb), then lift.
+    // Slide off the pad toward the buttons: PR #73 keeps the walk's direction.
     m.Down(kL.cx(), kL.cy(), 2000);
-    m.Move(300, 20, 2100);  // far up-right, off the pad: dominant axis right
-    assert(m.hold() == kHoldRight);
+    m.Move(300, 20, 2100);  // far up-right, off the pad
+    assert(m.hold() == kHoldLeft);
     m.Up(2200);
     assert(m.HoldAt(2200) == 0);
     // Focus loss (drawer / tab): Cancel clears everything.
@@ -120,9 +120,10 @@ static void TestEngineWalkAndCamera() {
         prev_cam = e.camera_x();
     }
     assert(e.facing() == Facing::kLeft && e.player_x() < x1 + 30);
-    // Turning used to move the view 128 px in one frame; now it eases.
+    // Turning used to move the view 128 px in one frame; PR #73: it never
+    // moves toward the old side at all (dead zone).
     assert(max_jump <= 30);
-    assert(e.camera_x() < cam_r);
+    assert(e.camera_x() <= cam_r);
     e.SetHold(0);
     const int x2 = e.player_x();
     e.Update(500);
@@ -322,7 +323,8 @@ static void TestProfile() {
     assert(strstr(buf, "hud 1.5/2") != nullptr);
     assert(strstr(buf, "hash -") != nullptr && strstr(buf, "(hash skip 1/1)") != nullptr);
     assert(p.count(profile::kLane) == 0);  // a new window
-    assert(!profile::NeedHash(true) && profile::NeedHash(false));
+    assert(!profile::NeedHash(false, 0) && profile::NeedHash(true, 0));
+    assert(profile::NeedHash(false, profile::kHashAfterStillTicks));
     puts("profile ok");
 }
 
@@ -414,7 +416,7 @@ class Pr72WiringTest(unittest.TestCase):
 
     def test_hash_skipped_while_animating(self):
         tick = body(read("rpg_page.cc"), "void RpgPage::Tick()")
-        self.assertIn("if (!rpg::profile::NeedHash(animating || combat_))", tick)
+        self.assertIn("if (!rpg::profile::NeedHash(idle_redraw(), still_ticks_))", tick)
         self.assertIn("profile_.Add(rpg::profile::kLane", tick)
         self.assertIn("RpgArtDiag(rpg_page_)", read("cyberdeck_display.cc"))
 
