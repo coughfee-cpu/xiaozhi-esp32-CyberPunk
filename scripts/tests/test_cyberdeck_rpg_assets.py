@@ -374,6 +374,24 @@ class TestSlicer(unittest.TestCase):
         self.assertTrue(all(abs(c[0] - 26) > 40 or abs(c[2] - 44) > 40 for c in opaque))
         self.assertLessEqual(alpha.getbbox()[2] - alpha.getbbox()[0], 30)  # speck dropped
 
+    def test_checker_knows_numbered_and_index_names(self):
+        fmt = self.fmt
+        with tempfile.TemporaryDirectory() as d:
+            for sub in ("mobs", "npcs", "maps"):
+                os.makedirs(os.path.join(d, sub))
+            spr = fmt.encode_sprite(2, 2, [1, 2, 3, 4], [True] * 4)
+            for n in ("mobs/m_001.bin", "mobs/m_050.bin", "npcs/n_003.bin", "npcs/n_040.bin"):
+                with open(os.path.join(d, n), "wb") as f:
+                    f.write(spr)
+            with open(os.path.join(d, "maps/map_1_1.bin"), "wb") as f:
+                f.write(b"\0" * fmt.MAP_BYTES)
+            with open(os.path.join(d, "index.txt"), "w") as f:
+                f.write("mob_1_1=mobs/m_050.bin left\n")
+            notes = []
+            ok, problems = fmt.check_tree(d, notes)
+        self.assertEqual((ok, problems), (5, []))
+        self.assertEqual(notes, ["npcs/n_040.bin: unused (no index.txt line points at it)"])
+
     def test_index_uses_live_names(self):
         sl = self.sl
         text = sl.index_txt()
