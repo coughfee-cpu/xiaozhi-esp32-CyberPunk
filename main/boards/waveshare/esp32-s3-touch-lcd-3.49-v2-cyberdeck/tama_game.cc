@@ -13,6 +13,7 @@
 #include <esp_timer.h>
 #include <nvs.h>
 
+#include "save_guard.h"
 #include "save_mirror.h"
 #include "tama_battle.h"
 #include "tama_voice.h"
@@ -113,28 +114,40 @@ void TamaGame::Load() {
     loaded_ = true;
     bool from_nvs = false;
     bool restored = false;
+    // save_guard.h: NVS wins unless it has no pet, or only a brand-new one
+    // while the microSD mirror holds progress (a card-less boot after a full
+    // flash saved a new egg to NVS; the card must not be overwritten by it).
+    tama::PetState blob;
+    size_t size = sizeof(blob);
+    bool nvs_ok = false;
     nvs_handle_t h;
     if (nvs_open(kNamespace, NVS_READONLY, &h) == ESP_OK) {
-        from_nvs = true;
-        tama::PetState blob;
-        size_t size = sizeof(blob);
-        if (nvs_get_blob(h, kKeyPet, &blob, &size) == ESP_OK && engine_.Load(&blob, size)) {
-            ESP_LOGI(TAG, "Loaded GEN %u %s, %lu CR", static_cast<unsigned>(engine_.state().gen),
-                     engine_.state().choosing_egg ? "(egg choice)" : engine_.species().name,
-                     static_cast<unsigned long>(engine_.state().credits));
-        } else {
-            from_nvs = false;
-        }
+        nvs_ok = nvs_get_blob(h, kKeyPet, &blob, &size) == ESP_OK && engine_.Load(&blob, size);
         nvs_close(h);
     }
-    if (!from_nvs && sd_fallback_ != nullptr && engine_.Load(sd_fallback_, sd_fallback_len_)) {
-        ESP_LOGI(TAG, "NVS had no pet: restored GEN %u %s from the microSD mirror",
-                 static_cast<unsigned>(engine_.state().gen),
+    const save_guard::Have nvs_have = save_guard::HavePet(nvs_ok, engine_.state());
+    save_guard::Have sd_have = save_guard::Have::kNone;
+    if (nvs_have != save_guard::Have::kProgress && sd_fallback_ != nullptr) {
+        // Loads the card copy into engine_ (NVS is reloaded below if it wins).
+        sd_have = save_guard::HavePet(engine_.Load(sd_fallback_, sd_fallback_len_), engine_.state());
+    }
+    const save_guard::Pick pick = save_guard::PickSave(nvs_have, sd_have);
+    if (pick == save_guard::Pick::kNvs) {
+        if (sd_have != save_guard::Have::kNone) {
+            engine_.Load(&blob, size);  // the card copy was loaded to check it
+        }
+        from_nvs = true;
+        ESP_LOGI(TAG, "Loaded GEN %u %s, %lu CR", static_cast<unsigned>(engine_.state().gen),
+                 engine_.state().choosing_egg ? "(egg choice)" : engine_.species().name,
+                 static_cast<unsigned long>(engine_.state().credits));
+    } else if (pick == save_guard::Pick::kSd) {
+        ESP_LOGI(TAG, "%s: restored GEN %u %s from the microSD mirror",
+                 nvs_ok ? "NVS had only a new egg" : "NVS had no pet", static_cast<unsigned>(engine_.state().gen),
                  engine_.state().choosing_egg ? "(egg choice)" : engine_.species().name);
         save_now_ = true;
         dirty_ = true;
         restored = true;
-    } else if (!from_nvs) {
+    } else {
         ESP_LOGI(TAG, "No pet saved yet: egg choice");
     }
     if (sd_fallback_ != nullptr) {

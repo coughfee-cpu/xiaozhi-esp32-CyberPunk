@@ -58,8 +58,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
      CRC-32 + the `PetState` blob). NVS stays primary. `RestoreAndStart()` runs in
      `LateInitialize()` right after the SD mount and **before** `AnyaBehaviorManager::Start`
      (which loads the pet + affection): settings only if `cyberdeck_cfg` didn't exist
-     (`nvs_was_empty()`), the pet only if NVS has none (`TamaGame::SetSdFallback`, then
-     saved to NVS). Writes go through the `save_mirror` task (core 0, prio 1): settings
+     (`nvs_was_empty()`), the pet / RPG character when NVS has none **or only a brand-new
+     one while the card holds progress** (`save_guard::PickSave`, rule 55;
+     `TamaGame::SetSdFallback`, then saved to NVS). Writes go through the `save_mirror` task (core 0, prio 1): settings
      after each NVS flush, the pet after each NVS save but at most once a minute; never
      the blank engine before `TamaGame::loaded()`; `.tmp` + rename. PWR power-off calls
      `SaveMirror::FlushNow()` after `TamaGame::FlushNow()`.
@@ -1826,6 +1827,35 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `loot_manifest.json`, `rpg_sheets/`, `sprite_dumps/`, `slice_out/` (plus `rpg_assets/`,
       `*.bin`); never commit converted art.
 
+55. **Save guard after a full flash (save-mirror hardening)**, from a PR #66 board flash at `0x0`
+    (NVS erased; the log then showed `Loaded GEN 1 (egg choice)` / `Loaded: Lv 1 Merc` from NVS
+    and `... mirrored to /sdcard/save/...`). Saves unchanged (tama.sav v8, rpg.sav v2, NVS keys
+    untouched). Host-tested by `test_cyberdeck_save_guard.py`.
+    - **Mechanism:** `merged-binary.bin` fills `0x9000..0x1FFFF` with `0xFF` (NVS erased). The old
+      rule used the card only when NVS had **no** save, so a boot without the card (or with the
+      card failing to mount) saved a new egg / Lv 1 character to NVS, and the next boot with the
+      card loaded that and mirrored it over the card. Settings restore only when NVS is empty, so
+      they stayed at defaults too. Wi-Fi was never mirrored.
+    - **`save_guard.h`** (pure): `Have` = none / fresh / progress per copy, `PickSave(nvs, sd)`:
+      NVS progress > card progress > NVS fresh > card fresh > new. `IsFreshPet` = GEN 1 at the egg
+      choice with nothing bought, won or stocked (wallet, NPC hearts / met bits and the clock are
+      passive: steps and the RPG pay in while the egg waits); `IsFreshRpg` = Lv 1, no EXP / kills /
+      patrols / coins / materials / items / promotions / chests (aging and step XP are passive).
+      `TamaGame::Load` / `RpgGame::Load` apply it (the card copy is loaded into the engine to
+      classify it, then NVS is reloaded if it wins); a card restore is written back to NVS.
+    - **`save_file_io.*`** (stdio + POSIX, host-tested on real files): `ReadValid` takes the first
+      copy that passes the caller's CRC / format check: `<name>`, a leftover `.tmp`, then `.bak`;
+      `WriteReplace` = `.tmp` + fsync, then with `keep_bak` the old file becomes `.bak` (FAT: unlink
+      the old `.bak`, rename; a failed rename deletes the old file as before). `SaveMirror` keeps a
+      `.bak` on the **first** replace of each file per boot (`bak_settings_` / `bak_tama_` /
+      `bak_rpg_`), so `.bak` is the file as the boot found it. Max read 4 KB + header (heap).
+    - **Flashing:** updates use the `..._app_0x20000` artifact (`xiaozhi.bin`) at `0x20000`
+      (never touches NVS; `erase_region 0xd000 0x2000` if an OTA left `ota_1` selected); it doesn't
+      update the `assets` partition. Root `README.md` documents both.
+    - Unchanged: the mirror cadence (pet <= 1 / min, RPG per NVS save, settings after each flush),
+      `FlushNow` on PWR power-off, no write before `loaded()`, settings restore only into an empty
+      `cyberdeck_cfg`.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2116,6 +2146,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   loader, the 23-map / 7-safe-zone world (NPCs and mobs never share a map), the 6-rarity loot
   tables and item paths, a Python reference codec and `docs/RPG_V2_ASSET_SPEC.md` (§0.2 rule 54).
   Not wired into the running tab yet (PR B-D overwrite the Phase 4 RPG).
+
+- **Save guard (rule 55):** a brand-new NVS pet / RPG character no longer overwrites the card's
+  progress after a full flash; `.bak` copies and `.tmp` / `.bak` read fallback; app-only update
+  instructions (`0x20000`). On-device check pending.
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
