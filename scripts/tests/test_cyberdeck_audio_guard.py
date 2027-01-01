@@ -405,6 +405,7 @@ CPP_TEST = textwrap.dedent(
         d.free_sram = 4294967295u;
         d.min_sram = 4294967295u;
         d.free_psram = 4294967295u;
+        d.largest_psram = 4294967295u;
         d.device_state = "wifi_configuring";
         d.i2s_in_open = true;
         d.i2s_out_open = true;
@@ -416,6 +417,7 @@ CPP_TEST = textwrap.dedent(
         assert(n > 0 && n < static_cast<int>(sizeof(line)));  // worst case fits
         assert(std::strstr(line, "UI diag (periodic): tab TAMA, 8.0 fps"));
         assert(std::strstr(line, "state wifi_configuring, i2s in open out open"));
+        assert(std::strstr(line, "psram 4194303 KB (largest 4194303 KB)"));
         assert(FpsX10(10, 0) == 0);
     }
 

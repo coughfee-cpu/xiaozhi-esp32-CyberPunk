@@ -12,6 +12,7 @@
 #include "rpg_data.h"
 #include "rpg_game.h"
 #include "rpg_index.h"
+#include "rpg_sprite_cache.h"
 
 #define TAG "RpgPage"
 
@@ -30,17 +31,10 @@ constexpr uint32_t kGreen = 0x39FF14;
 constexpr uint32_t kRed = 0xFF3B3B;
 constexpr uint32_t kAmber = 0xFF9F1C;
 
-// Panel geometry (x relative to the page): lane 0..429, panel 430..639.
-constexpr int kPanelX = art::kLaneW;
-constexpr int kHudX = kPanelX + 4, kHudW = 156, kHudH = 54;
-constexpr int kMenuX = kHudX + kHudW + 2, kMenuW = 44;
-constexpr int kBtnW = 100, kBtnH = 44;
-constexpr int kBtnX[2] = {kPanelX + 4, kPanelX + 4 + kBtnW + 2};
-constexpr int kBtnY[2] = {kHudH + 4, kHudH + 4 + kBtnH + 2};
-static_assert(kMenuX + kMenuW <= 640 && kBtnX[1] + kBtnW <= 640, "panel fits 640 px");
-static_assert(kBtnY[1] + kBtnH <= 150, "buttons fit the 150 px view");
-constexpr int kEdgeTap = 56;  // lane edge zones that walk
-constexpr int kBarW = 104;    // HUD bars
+// PR C: the view is the whole 640 x 150 page; the controls are drawn into it
+// (rpg_controls.h layout, rpg_render.h ComposeHud) and hit-tested here.
+static_assert(art::kLaneW == controls::kViewW && art::kLaneH == controls::kViewH, "view = controls layout");
+static_assert(index::kMapSpriteBudget <= cache::kBudgetBytes, "per-map sprites fit the sprite cache");
 constexpr int kIconPx = art::kWeaponIcon * art::kWeaponIcon;
 // Drawer.
 constexpr int kDrawerListY = 34, kDrawerListH = 82, kDrawerBarY = 118;
@@ -121,7 +115,8 @@ void RpgPage::Build(lv_obj_t* parent) {
         heap_caps_calloc(art::kLaneW * art::kLaneH, sizeof(uint16_t), MALLOC_CAP_SPIRAM));
     pool_ = static_cast<uint16_t*>(heap_caps_calloc(render::kProceduralPixels, sizeof(uint16_t), MALLOC_CAP_SPIRAM));
     icons_ = static_cast<uint16_t*>(heap_caps_calloc(kIconSlots * kIconPx, sizeof(uint16_t), MALLOC_CAP_SPIRAM));
-    if (frame_ == nullptr || pool_ == nullptr || icons_ == nullptr) {
+    swing_buf_ = static_cast<uint16_t*>(heap_caps_malloc(render::kSwingPixels * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
+    if (frame_ == nullptr || pool_ == nullptr || icons_ == nullptr || swing_buf_ == nullptr) {
         ESP_LOGE(TAG, "No PSRAM for the RPG view");
         lv_obj_t* l = lv_label_create(page_);
         lv_label_set_text(l, "[ RPG ] needs PSRAM");
@@ -129,6 +124,7 @@ void RpgPage::Build(lv_obj_t* parent) {
         return;
     }
     render::BuildProcedural(pool_, v2::kHubIndex, assets_);
+    swing_.Attach(swing_buf_);
     art_zone_ = v2::kHubIndex;
     art_cls_ = 0;
     art_tier_ = 0;
@@ -153,93 +149,10 @@ void RpgPage::Build(lv_obj_t* parent) {
     lv_obj_set_style_pad_hor(msg_, 4, 0);
     lv_obj_set_style_text_color(msg_, lv_color_hex(kYellow), 0);
     lv_label_set_long_mode(msg_, LV_LABEL_LONG_CLIP);
-    lv_obj_set_width(msg_, art::kLaneW - 16);
-    lv_obj_set_pos(msg_, 8, 14);
+    lv_obj_set_width(msg_, 400);
+    lv_obj_set_pos(msg_, 120, 16);  // top centre, clear of the corners' text
     lv_obj_remove_flag(msg_, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(msg_, LV_OBJ_FLAG_HIDDEN);
-
-    // HUD.
-    lv_obj_t* panel = lv_obj_create(page_);
-    Plain(panel, kBg);
-    lv_obj_set_pos(panel, kPanelX, 0);
-    lv_obj_set_size(panel, 640 - kPanelX, art::kLaneH);
-    lv_obj_t* hud = lv_obj_create(page_);
-    Plain(hud, kPanel);
-    lv_obj_set_pos(hud, kHudX, 2);
-    lv_obj_set_size(hud, kHudW, kHudH);
-    lv_obj_set_style_radius(hud, 4, 0);
-    lv_obj_set_style_border_width(hud, 1, 0);
-    lv_obj_set_style_border_color(hud, lv_color_hex(kCyan), 0);
-    zone_label_ = lv_label_create(hud);
-    lv_obj_set_style_text_color(zone_label_, lv_color_hex(kCyan), 0);
-    lv_label_set_long_mode(zone_label_, LV_LABEL_LONG_CLIP);
-    lv_obj_set_width(zone_label_, kHudW - 20);
-    lv_obj_set_pos(zone_label_, 4, 0);
-    buff_dot_ = lv_obj_create(hud);
-    Plain(buff_dot_, kGreen);
-    lv_obj_set_size(buff_dot_, 8, 8);
-    lv_obj_set_style_radius(buff_dot_, 4, 0);
-    lv_obj_set_pos(buff_dot_, kHudW - 12, 5);
-    lv_obj_add_flag(buff_dot_, LV_OBJ_FLAG_HIDDEN);
-    auto bar = [&](int y, uint32_t color, lv_obj_t** fill) {
-        lv_obj_t* back = lv_obj_create(hud);
-        Plain(back, 0x1A2238);
-        lv_obj_set_pos(back, 4, y);
-        lv_obj_set_size(back, kBarW, 6);
-        *fill = lv_obj_create(back);
-        Plain(*fill, color);
-        lv_obj_set_pos(*fill, 0, 0);
-        lv_obj_set_size(*fill, kBarW, 6);
-    };
-    bar(20, kRed, &hp_fill_);
-    bar(46, kYellow, &exp_fill_);
-    hp_label_ = lv_label_create(hud);
-    lv_obj_set_style_text_color(hp_label_, lv_color_hex(kText), 0);
-    lv_obj_set_pos(hp_label_, kBarW + 8, 13);
-    lv_label_ = lv_label_create(hud);
-    lv_obj_set_style_text_color(lv_label_, lv_color_hex(kYellow), 0);
-    lv_obj_set_pos(lv_label_, kBarW + 8, 31);
-    wallet_label_ = lv_label_create(hud);  // the shared [ TAMA ] wallet
-    lv_obj_set_style_text_color(wallet_label_, lv_color_hex(kGreen), 0);
-    lv_obj_set_pos(wallet_label_, 4, 27);
-    {
-        const lv_font_t* font = lv_obj_get_style_text_font(wallet_label_, LV_PART_MAIN);
-        lv_font_glyph_dsc_t g;
-        yen_ = font != nullptr && lv_font_get_glyph_dsc(font, &g, 0x00A5, 0);
-    }
-    lv_obj_t* menu = MakeButton(page_, kMenuX, 2, kMenuW, kHudH, "MENU", kMagenta);
-    lv_obj_add_event_cb(menu, OnMenu, LV_EVENT_CLICKED, this);
-    // Something to do in the drawer (AP to spend, advancement ready): a dot
-    // inside MENU (the hitbox stays the button's).
-    ap_badge_ = lv_obj_create(menu);
-    Plain(ap_badge_, kYellow);
-    lv_obj_remove_flag(ap_badge_, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(ap_badge_, 10, 10);
-    lv_obj_set_style_radius(ap_badge_, 5, 0);
-    lv_obj_align(ap_badge_, LV_ALIGN_TOP_RIGHT, -3, 3);
-    lv_obj_add_flag(ap_badge_, LV_OBJ_FLAG_HIDDEN);
-
-    // 4 thumb buttons, 2 x 2, 2 px apart: never overlapping hitboxes.
-    static constexpr const char* kNames[4] = {"ATK", "JUMP", "SKILL", "EVADE"};
-    static constexpr uint32_t kColors[4] = {kRed, kCyan, kMagenta, kYellow};
-    for (int i = 0; i < 4; i++) {
-        btn_[i] = MakeButton(page_, kBtnX[i % 2], kBtnY[i / 2], kBtnW, kBtnH, kNames[i], kColors[i]);
-        btn_label_[i] = lv_obj_get_child(btn_[i], 0);
-        lv_obj_set_user_data(btn_[i], reinterpret_cast<void*>(static_cast<intptr_t>(i)));
-        lv_obj_add_event_cb(btn_[i], OnButton, LV_EVENT_PRESSED, this);
-        if (i > 0) {
-            lv_obj_t* back = lv_obj_create(btn_[i]);
-            Plain(back, 0x1A2238);
-            lv_obj_set_size(back, kBtnW - 12, 3);
-            lv_obj_align(back, LV_ALIGN_BOTTOM_MID, 0, -4);
-            lv_obj_remove_flag(back, LV_OBJ_FLAG_CLICKABLE);
-            cd_fill_[i - 1] = lv_obj_create(back);
-            Plain(cd_fill_[i - 1], kColors[i]);
-            lv_obj_remove_flag(cd_fill_[i - 1], LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_pos(cd_fill_[i - 1], 0, 0);
-            lv_obj_set_size(cd_fill_[i - 1], 0, 3);
-        }
-    }
 
     // Drawer (covers the view while open).
     drawer_ = lv_obj_create(page_);
@@ -314,15 +227,36 @@ void RpgPage::FillSdArt(const Engine& eng) {
     if (!hero_found) held_hero_[0] = 0;
     assets_.sd_hero = hero_found && c.SpriteHeld(path, true, held_hero_, sizeof(held_hero_), &img) ? take(img)
                                                                                                     : render::Img{};
-    // Weapon icon (only drawn with an SD hero; the procedural hero holds its own).
+    // Weapon: the SD icon (else the procedural one) turned into the 4 swing
+    // frames of render::WeaponSwing, rebuilt only when the equipped item or
+    // its source changes. The frames are the page's own PSRAM copy, so no
+    // cache pointer outlives this compose.
     const uint16_t w = eng.save().weapon;
-    if (w == kNoItem || !v2::ItemPath(v2::ItemFromKey(w), path, sizeof(path))) {
+    const v2::ItemId wid = v2::ItemFromKey(w);
+    const bool armed = w != kNoItem && v2::ItemValid(wid) && v2::IsWeapon(wid.cls);
+    if (!armed || !v2::ItemPath(wid, path, sizeof(path))) {
         held_weapon_[0] = 0;
         assets_.sd_weapon = render::Img{};
+        swing_.Clear();  // unarmed: the overlay hides this frame
     } else {
         assets_.sd_weapon =
             c.SpriteHeld(path, true, held_weapon_, sizeof(held_weapon_), &img) ? take(img) : render::Img{};
+        const assets::LoadState ws = c.Sprite(path, true, nullptr);
+        render::SwingKey key;
+        key.item = w;
+        if (assets_.sd_weapon.ok() && ws == assets::LoadState::kReady) {
+            key.source = render::kSwingSd;
+            key.w = static_cast<uint8_t>(std::min(assets_.sd_weapon.w, 255));
+            key.h = static_cast<uint8_t>(std::min(assets_.sd_weapon.h, 255));
+            if (swing_.Needs(key)) swing_.Build(assets_.sd_weapon, key);
+        } else if (ws == assets::LoadState::kMissing) {
+            key.source = render::kSwingProcedural;
+            if (swing_.Needs(key)) swing_.Build(assets_.proc_weapon, key);
+        } else if (swing_.key().item != w) {
+            swing_.Clear();  // a new weapon still loading: nothing rather than the old one
+        }
     }
+    for (int f = 0; f < render::kSwingFrames; f++) assets_.swing[f] = swing_.Frame(f);
     const int region = eng.zone_def().region_id;
     for (int k = 0; k < kMobsPerRegion; k++) {
         if (region < 1 || !index::MobSpritePath(region, k + 1, path, sizeof(path))) {
@@ -344,32 +278,61 @@ void RpgPage::FillSdArt(const Engine& eng) {
         assets_.sd_npc[r] =
             c.SpriteHeld(path, false, held_npc_[r], sizeof(held_npc_[r]), &img) ? take(img) : render::Img{};
     }
+    // PR C: the backdrop holds dark while the zone's map streams in (at most
+    // render::MapFade::kHoldMaxMs), then the map fades in; missing = procedural.
     const assets::LoadState ms = c.Map(eng.zone(), &img);
     assets_.sd_map = ms == assets::LoadState::kReady ? take(img) : render::Img{};
+    assets_.backdrop = map_fade_.Pick(ms == assets::LoadState::kReady, ms == assets::LoadState::kMissing);
+    assets_.dim = map_fade_.Dim();
 }
 
 // ================================================================= input
 
-void RpgPage::ApplyHold() {
-    uint8_t bits = 0;
-    if (held_dir_ < 0) bits |= kHoldLeft;
-    if (held_dir_ > 0) bits |= kHoldRight;
-    if (held_vert_ < 0) bits |= kHoldUp;
-    if (held_vert_ > 0) bits |= kHoldDown;
-    RpgGame::GetInstance().Run([&](Engine& eng) { eng.SetHold(bits); });
+// PR C: every touch on the view goes through controls::Mapper (hit test,
+// capture, D-pad sectors, hold / tap rules); this sends its output to the
+// engine right away and again on every tick (a held ATTACK keeps swinging).
+void RpgPage::ApplyInput() {
+    if (drawer_open_) {
+        input_.Cancel();
+        RpgGame::GetInstance().Run([](Engine& eng) { eng.SetHold(0); });
+        return;
+    }
+    const uint8_t hold = input_.hold();
+    const uint8_t presses = input_.TakePresses();
+    const int potion = input_.TakePotion();
+    const bool menu = input_.TakeMenu();
+    RpgGame::GetInstance().Run([&](Engine& eng) {
+        eng.SetHold(hold);
+        for (int b = 0; b < 8; b++) {
+            if (presses & (1u << b)) eng.PressButton(static_cast<Press>(b));
+        }
+        if (potion != 0) {
+            const int slot = eng.QuickPotion(potion == 2);
+            if (slot < 0) {
+                potion_fail_ = true;  // UseItem() explains its own refusals (HP full, ...)
+            } else {
+                eng.UseItem(slot);
+            }
+        }
+    });
+    if (potion != 0 && sfx_) sfx_(Sfx::kButton);
+    if (menu) {
+        if (sfx_) sfx_(Sfx::kButton);
+        SetDrawer(true, tab_);
+    }
 }
 
 void RpgPage::OnLaneEvent(lv_event_t* e) {
     auto* self = static_cast<RpgPage*>(lv_event_get_user_data(e));
+    if (self->drawer_open_) return;
     const lv_event_code_t code = lv_event_get_code(e);
+    const uint32_t now = lv_tick_get();
     if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-        self->held_dir_ = 0;
-        self->held_vert_ = 0;
-        self->ApplyHold();
+        self->input_.Up(now);
+        self->ApplyInput();
         return;
     }
-    if (code != LV_EVENT_PRESSED) return;
-    self->scene_touch_ms_ = lv_tick_get();  // PR #55: a scene touch (full rate for 5 s)
+    if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING) return;
     lv_indev_t* indev = lv_indev_active();
     if (indev == nullptr) return;
     lv_point_t p;
@@ -377,41 +340,22 @@ void RpgPage::OnLaneEvent(lv_event_t* e) {
     lv_area_t a;
     lv_obj_get_coords(self->lane_, &a);
     const int x = p.x - a.x1, y = p.y - a.y1;
-    if (x < kEdgeTap) {
-        self->held_dir_ = -1;
-    } else if (x >= art::kLaneW - kEdgeTap) {
-        self->held_dir_ = 1;
-    } else if (y < art::kLaneH / 2) {
-        self->held_vert_ = -1;  // up: climb, talk, take a portal
-        RpgGame::GetInstance().Run([](Engine& eng) { eng.PressButton(Press::kInteract); });
+    if (code == LV_EVENT_PRESSED) {
+        self->input_.Down(x, y, now);
+        // PR #55: a scene touch (full rate for 5 s); MENU waits for its release.
+        if (self->input_.active() != controls::Control::kMenu) self->scene_touch_ms_ = now;
     } else {
-        self->held_vert_ = 1;   // down: climb down, DOWN + JUMP drops through
+        self->input_.Move(x, y, now);
     }
-    self->ApplyHold();
-}
-
-void RpgPage::OnButton(lv_event_t* e) {
-    auto* self = static_cast<RpgPage*>(lv_event_get_user_data(e));
-    const int i = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(lv_event_get_current_target_obj(e))));
-    if (self->drawer_open_) return;
-    self->scene_touch_ms_ = lv_tick_get();  // PR #55: ATK / JUMP / SKILL / EVADE count as scene touches
-    static constexpr Press kPresses[4] = {Press::kAttack, Press::kJump, Press::kSkill, Press::kEvade};
-    RpgGame::GetInstance().Run([&](Engine& eng) { eng.PressButton(kPresses[i & 3]); });
-}
-
-void RpgPage::OnMenu(lv_event_t* e) {
-    auto* self = static_cast<RpgPage*>(lv_event_get_user_data(e));
-    if (self->sfx_) self->sfx_(Sfx::kButton);
-    self->SetDrawer(!self->drawer_open_, self->tab_);
+    self->ApplyInput();
 }
 
 void RpgPage::SetDrawer(bool open, Tab tab) {
     drawer_open_ = open;
     tab_ = tab;
     sel_ = -1;
-    held_dir_ = 0;
-    held_vert_ = 0;
-    ApplyHold();
+    input_.Cancel();  // pause gating only while the drawer is actually open
+    RpgGame::GetInstance().Run([](Engine& eng) { eng.SetHold(0); });
     if (open) {
         dirty_ = true;  // built on the next Tick, never inside this click
     } else {
@@ -754,86 +698,6 @@ void RpgPage::BuildStats() {
 
 void RpgPage::OnShown() { last_us_ = 0; }
 
-void RpgPage::UpdateHud() {
-    int hp = 0, max = 1, lv = 1, zone = 0, cls = 0, buff = 0, badge = 0;
-    uint32_t exp = 0;
-    int cd[3] = {0, 0, 0}, cdmax[3] = {1, 1, kEvadeCooldownMs};
-    RpgGame::GetInstance().Run([&](Engine& eng) {
-        hp = eng.hp();
-        max = std::max(1, eng.max_hp());
-        lv = eng.level();
-        exp = eng.save().exp;
-        zone = eng.zone();
-        cls = static_cast<int>(eng.cls()) * 4 + eng.tier();
-        buff = eng.care_buff() ? 1 : 0;
-        cd[1] = eng.skill_cooldown();
-        cdmax[1] = std::max(1, static_cast<int>(ClassOf(eng.cls()).skill.cooldown_ms));
-        cd[2] = eng.evade_cooldown();
-        bool adv = false;
-        for (int c = 1; c < kPlayerClasses && !adv; c++) {
-            adv = eng.CanAdvance(static_cast<PlayerClass>(c)) == AdvanceWhy::kOk;
-        }
-        badge = eng.save().ap > 0 || adv ? 1 : 0;
-    });
-    char buf[48];
-    if (zone != hud_zone_) {
-        hud_zone_ = zone;
-        lv_label_set_text(zone_label_, v2::kZoneDefs[zone].name);
-    }
-    if (hp != hud_hp_ || max != hud_max_) {
-        hud_hp_ = hp;
-        hud_max_ = max;
-        lv_obj_set_width(hp_fill_, std::clamp(hp * kBarW / max, 0, kBarW));
-        lv_obj_set_style_bg_color(hp_fill_, lv_color_hex(hp * 4 <= max ? kAmber : kRed), 0);
-        snprintf(buf, sizeof(buf), "%d", hp);
-        lv_label_set_text(hp_label_, buf);
-    }
-    const int exp_px = static_cast<int>(std::min<uint32_t>(kBarW, exp * kBarW / std::max<uint32_t>(1, ExpToNext(lv))));
-    if (lv != hud_lv_ || exp_px != hud_exp_) {
-        hud_lv_ = lv;
-        hud_exp_ = exp_px;
-        lv_obj_set_width(exp_fill_, exp_px);
-        snprintf(buf, sizeof(buf), "Lv%d", lv);
-        lv_label_set_text(lv_label_, buf);
-    }
-    if (buff != hud_buff_) {
-        hud_buff_ = buff;
-        if (buff) {
-            lv_obj_remove_flag(buff_dot_, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(buff_dot_, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-    if (cls != hud_cls_) {
-        hud_cls_ = cls;
-        // The first word of the class skill fits 100 px.
-        char name[16];
-        snprintf(name, sizeof(name), "%.15s", ClassOf(static_cast<PlayerClass>(cls / 4)).skill.name);
-        if (char* sp = strchr(name, ' ')) *sp = 0;
-        lv_label_set_text(btn_label_[2], name);
-    }
-    if (badge != hud_badge_) {
-        hud_badge_ = badge;
-        if (badge) {
-            lv_obj_remove_flag(ap_badge_, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(ap_badge_, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-    if (wallet_ != hud_wallet_) {
-        hud_wallet_ = wallet_;
-        snprintf(buf, sizeof(buf), yen_ ? "\xC2\xA5%lu" : "%lu CR", static_cast<unsigned long>(wallet_));
-        lv_label_set_text(wallet_label_, buf);
-    }
-    for (int i = 0; i < 3; i++) {
-        const int w = cd[i] > 0 ? (kBtnW - 12) * cd[i] / cdmax[i] : 0;
-        if (w != hud_cd_[i]) {
-            hud_cd_[i] = w;
-            lv_obj_set_width(cd_fill_[i], w);
-        }
-    }
-}
-
 void RpgPage::Tick() {
     if (frame_ == nullptr || !RpgGame::GetInstance().loaded()) return;
     if (!RpgCache::GetInstance().ready()) {
@@ -851,6 +715,7 @@ void RpgPage::Tick() {
     }
     tick_++;
     const int64_t now = esp_timer_get_time();
+    const uint32_t now_ms = lv_tick_get();
     int ms = last_us_ == 0 ? static_cast<int>(kTickMs) : static_cast<int>((now - last_us_) / 1000);
     last_us_ = now;
     ms = std::clamp(ms, 0, 120);  // a long gap (tab hidden, lock) never fast-forwards a fight
@@ -858,12 +723,14 @@ void RpgPage::Tick() {
         dirty_ = false;
         RebuildDrawer();
     }
+    ApplyInput();  // a held direction / ATTACK reaches every step
     UiRequest req = UiRequest::kNone;
     int zone = 0, cls = 0, tier = 0, wpn = kNoItem;
     uint32_t accent = 0;
     uint32_t seq = 0;
     char msg[64] = {};
     bool walking = false;
+    render::HudState hud;
     RpgGame::GetInstance().Run([&](Engine& eng) {
         if (!drawer_open_) eng.Update(static_cast<uint32_t>(ms));
         Event ev;
@@ -894,7 +761,31 @@ void RpgPage::Tick() {
         walking = eng.walking() || !eng.on_ground();
         seq = eng.message_seq();
         if (seq != msg_seq_) snprintf(msg, sizeof(msg), "%s", eng.message());
+        // HUD values (drawn into the view by render::ComposeHud).
+        hud.zone_name = eng.zone_def().name;
+        hud.level = eng.level();
+        hud.hp = eng.hp();
+        hud.max_hp = std::max(1, eng.max_hp());
+        hud.mp = eng.mp();
+        hud.max_mp = std::max(1, eng.max_mp());
+        hud.exp = eng.save().exp;
+        hud.exp_next = std::max<uint32_t>(1, ExpToNext(eng.level()));
+        hud.buff = eng.care_buff();
+        bool adv = false;
+        for (int c = 1; c < kPlayerClasses && !adv; c++) adv = eng.CanAdvance(static_cast<PlayerClass>(c)) == AdvanceWhy::kOk;
+        hud.badge = eng.save().ap > 0 || adv;
+        const SkillInfo& sk = ClassOf(eng.cls()).skill;
+        hud.skill_cd = eng.skill_cooldown();
+        hud.skill_cd_max = std::max(1, static_cast<int>(sk.cooldown_ms));
+        hud.skill_mp = sk.mp;
+        hud.evade_cd = eng.evade_cooldown();
+        hud.evade_cd_max = kEvadeCooldownMs;
+        hud.hp_pots = eng.PotionCount(false);
+        hud.mp_pots = eng.PotionCount(true);
+        hud.airborne = !eng.on_ground() && !eng.climbing();
+        hud.double_jump = eng.double_jump_unlocked();
     });
+    hud.wallet = wallet_;
     if (req != UiRequest::kNone && !drawer_open_) {
         SetDrawer(true, req == UiRequest::kZone    ? Tab::kZone
                         : req == UiRequest::kJob   ? Tab::kJob
@@ -906,11 +797,14 @@ void RpgPage::Tick() {
         art_zone_ = zone;
         render::RebuildZone(pool_, zone, assets_);
     }
-    if (cls != art_cls_ || tier != art_tier_ || wpn != art_wpn_) {
+    if (cls != art_cls_ || tier != art_tier_) {
         art_cls_ = cls;
         art_tier_ = tier;
+        render::RebuildHero(pool_, static_cast<PlayerClass>(cls), tier, assets_);
+    }
+    if (wpn != art_wpn_) {
         art_wpn_ = wpn;
-        render::RebuildHero(pool_, static_cast<PlayerClass>(cls), tier, static_cast<uint16_t>(wpn), assets_);
+        render::RebuildWeapon(pool_, static_cast<uint16_t>(wpn), assets_);
     }
     if (seq != msg_seq_) {
         msg_seq_ = seq;
@@ -920,17 +814,34 @@ void RpgPage::Tick() {
             msg_until_us_ = now + 2500 * 1000;
         }
     }
+    if (potion_fail_) {
+        potion_fail_ = false;
+        lv_label_set_text(msg_, "No potion of that kind in the bag");
+        lv_obj_remove_flag(msg_, LV_OBJ_FLAG_HIDDEN);
+        msg_until_us_ = now + 2500 * 1000;
+    }
     if (msg_until_us_ != 0 && now > msg_until_us_) {
         msg_until_us_ = 0;
         lv_obj_add_flag(msg_, LV_OBJ_FLAG_HIDDEN);
     }
     fx_.Tick(drawer_open_ ? 0 : ms);
-    UpdateHud();
+    map_fade_.Begin(zone);
+    map_fade_.Advance(drawer_open_ ? 0 : ms);
+    // Pressed skins: held controls + the kFlashMs echo of a quick tap.
+    for (int c = 1; c < controls::kControls; c++) {
+        if (input_.Pressed(static_cast<controls::Control>(c), now_ms)) {
+            hud.pressed = static_cast<uint16_t>(hud.pressed | render::PressedBit(static_cast<controls::Control>(c)));
+        }
+    }
+    hud.dir = input_.dir();
+    const bool flashing = hud.pressed != 0;
     // PR #54: idle view (nothing moving, wake word listening, no scene touch
     // for 5 s) composed every 12th tick (~2 fps); the engine above still
     // stepped. PR #55: the reason it is off is kept for `UI frame`.
     idle_block_ = framepolicy::IdleBlockOf(wake_ok_, false, since_touch_ms_, combat_,
-                                           walking || held_dir_ != 0 || held_vert_ != 0 || fx_.Busy(), drawer_open_);
+                                           walking || input_.hold() != 0 || input_.attack_held() || flashing ||
+                                               fx_.Busy() || map_fade_.Dim() > 0,
+                                           drawer_open_);
     if (drawer_open_) return;  // the drawer covers the view: no need to compose
     if (!compose_.Due(idle_redraw())) return;
     {
@@ -940,6 +851,7 @@ void RpgPage::Tick() {
             render::ComposeLane(frame_, eng, assets_, fx_, tick_);
         });
     }
+    render::ComposeHud(frame_, hud, assets_);
     // PR #48: FULL render redraws the whole screen per invalidation; skip a
     // view frame identical to the last one.
     if (lane_gate_.Changed(audioguard::HashFrame(frame_, static_cast<size_t>(art::kLaneW) * art::kLaneH), false)) {

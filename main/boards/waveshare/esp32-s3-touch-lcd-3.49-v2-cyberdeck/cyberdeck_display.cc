@@ -1162,6 +1162,7 @@ void CyberdeckDisplay::LogUiDiag(const char* reason) {
     d.free_sram = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     d.min_sram = static_cast<uint32_t>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     d.free_psram = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    d.largest_psram = static_cast<uint32_t>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));  // PR C
     auto& app = Application::GetInstance();
     d.device_state = DeviceStateMachine::GetStateName(app.GetDeviceState());
     auto* codec = static_cast<CyberdeckAudioCodec*>(Board::GetInstance().GetAudioCodec());

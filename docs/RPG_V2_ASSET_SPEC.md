@@ -32,7 +32,7 @@ All multi-byte values are little-endian. RGB565 is the plain 16-bit value
 | 0 | 4 | magic `"RPGS"` |
 | 4 | 1 | version, `1` |
 | 5 | 1 | flags, `0` (reserved: anything else is rejected) |
-| 6 | 2 | width, 1..128 |
+| 6 | 2 | width, 1..384 (PR C: hero strips of 8 frames x 48 px) |
 | 8 | 2 | height, 1..128 |
 | 10 | `w * h * 2` | pixels, RGB565, row-major |
 | 10 + `w * h * 2` | `ceil(w * h / 8)` | mask, 1 bit per pixel, 1 = opaque |
@@ -41,10 +41,10 @@ All multi-byte values are little-endian. RGB565 is the plain 16-bit value
   so it is MSB first. The encoder writes the unused low bits of the last byte
   as 0.
 - **Size:** a file is exactly `10 + w*h*2 + ceil(w*h/8)` bytes. The largest
-  (128 x 128) is 34,826 bytes.
+  (384 x 128) is 104,458 bytes.
 - **Rejected as errors (`BinError`), never crashes:**
   - bad magic, version or flags
-  - a width or height of 0 or over 128
+  - a width of 0 or over 384, a height of 0 or over 128
   - a truncated file, or bytes after the mask
   - null buffers, and buffers smaller than the header says
 - **Loading:**
@@ -63,6 +63,23 @@ All multi-byte values are little-endian. RGB565 is the plain 16-bit value
 - A missing file returns `kMissingFile`, and the UI draws a solid colour or
   gradient instead. A file of the wrong size returns `kTruncated` or
   `kTrailing`.
+
+### Size caps per folder (PR C)
+
+`rpg_index.h` `SpriteCapOk` checks every header before `RpgCache` allocates; a file over its
+cap is treated as missing (procedural art):
+
+| Folder | Cap | Frames |
+|--------|-----|--------|
+| `hero/` | 48 x 48 per frame, <= 384 x 48 | up to 8 square frames (idle, walk ...) |
+| `mobs/` | 64 x 64 per frame, <= 192 x 64 | up to 3 (idle, step, attack) |
+| `items/` | 24 x 24 | 1 (the weapon swing turns it to 4 angles on the deck) |
+| `npcs/` | 32 wide x 48 tall | 1 |
+
+Worst case per map (RGB565 in the cache, the mask only keys transparency): hero + weapon + 3 mob
+strips = ~109 KB, hero + weapon + 10 NPCs = ~67 KB; both are static-asserted under 200 KB inside the
+320 KB sprite cache. Map art: the view's ground (hero feet) line is **y 112**; the controls are drawn
+over the band below it and at the sides, so keep detail in y 0..111.
 
 ## SD layout
 

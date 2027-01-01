@@ -628,7 +628,8 @@ RPG_TEST = textwrap.dedent(
             e.Seed(static_cast<uint32_t>(z + 1));
             e.Load(At(120, PlayerClass::kCipher, 3, v2::kZoneDefs[z].id));
             render::RebuildZone(pool.data(), z, a);
-            render::RebuildHero(pool.data(), e.cls(), e.tier(), Key(v2::ItemClass::kCipher, 99), a);
+            render::RebuildHero(pool.data(), e.cls(), e.tier(), a);
+            render::RebuildWeapon(pool.data(), Key(v2::ItemClass::kCipher, 99), a);
             for (int t = 0; t < 60; t++) {
                 e.SetHold(t < 30 ? kHoldRight : kHoldLeft);
                 if (t % 5 == 0) e.PressButton(Press::kAttack);
@@ -893,6 +894,329 @@ RPG_TEST = textwrap.dedent(
         puts("resolve ok");
     }
 
+
+    // ---- PR C: controls, swing, particles, map fade, engine feel
+    static void TestControls() {
+        using namespace controls;
+        // Every control: >= 44 px both ways, skin inside its hit box, icon fits
+        // inside the skin with padding, never overflowing.
+        for (int i = 1; i <= static_cast<int>(Control::kAttack); i++) {
+            const Control c = static_cast<Control>(i);
+            const Rect hit = HitOf(c);
+            assert(hit.w >= kMinTarget && hit.h >= kMinTarget);
+            assert(!hit.Overlaps(kBackCorner));
+            if (c == Control::kDpad) continue;
+            const Rect skin = SkinOf(c);
+            assert(skin.Inside(hit));
+            const Rect in = InnerOf(skin, RoundSkin(c));
+            assert(in.Inside(skin) && in.w > 0 && in.h > 0);
+            for (int sz : {8, 12, 16, 24, 40, 64}) {
+                const IconFit f = FitIcon(sz, sz, in);
+                assert(f.x >= in.x && f.y >= in.y && f.x + f.w <= in.x + in.w && f.y + f.h <= in.y + in.h);
+                assert(f.clipped == (sz > in.w || sz > in.h));
+                if (!f.clipped) assert(f.w == sz * f.scale && f.scale >= 1);
+            }
+            for (int j = i + 1; j <= static_cast<int>(Control::kAttack); j++) {
+                assert(!hit.Overlaps(HitOf(static_cast<Control>(j))));
+            }
+            // Hit test: the centre of every skin answers its own control.
+            assert(HitTest(skin.cx(), skin.cy()) == c);
+        }
+        for (int k = 0; k < 4; k++) {  // quick-bar icon and micro text never overlap
+            const Rect ia = SlotIconArea(SlotSkin(k)), ta = SlotTextArea(SlotSkin(k));
+            assert(!ia.Overlaps(ta) && ta.h <= 8 && ia.Inside(SlotSkin(k)) && ta.Inside(SlotSkin(k)));
+        }
+        assert(HitTest(320, 30) == Control::kWorld && HitTest(700, 10) == Control::kNone);
+        // 16 px icons: round JUMP / EVADE / ATTACK and the square slots fit whole.
+        assert(!FitIcon(16, 16, InnerOf(kAttackSkin, true)).clipped);
+        assert(!FitIcon(16, 16, SlotIconArea(SlotSkin(0))).clipped);
+        assert(!FitIcon(16, 16, InnerOf(DpadKey(Dir::kLeft), false)).clipped);
+        // D-pad sectors + dead zone.
+        assert(DpadDirOf(kDpadCx - 20, kDpadCy, Dir::kNone) == Dir::kLeft);
+        assert(DpadDirOf(kDpadCx + 20, kDpadCy + 5, Dir::kNone) == Dir::kRight);
+        assert(DpadDirOf(kDpadCx + 3, kDpadCy - 20, Dir::kNone) == Dir::kUp);
+        assert(DpadDirOf(kDpadCx, kDpadCy + 20, Dir::kNone) == Dir::kDown);
+        assert(DpadDirOf(kDpadCx + 2, kDpadCy + 2, Dir::kRight) == Dir::kRight);
+
+        const Rect L = DpadKey(Dir::kLeft), R = DpadKey(Dir::kRight), D = DpadKey(Dir::kDown);
+        Mapper m;
+        // Hold LEFT: held every tick until release; no one-shot presses.
+        m.Down(L.cx(), L.cy(), 1000);
+        assert(m.hold() == kHoldLeft && m.TakePresses() == 0 && m.Pressed(Control::kDpad, 1000));
+        m.Move(L.cx() - 30, L.cy() + 3, 1500);  // slid past the pad: still captured
+        assert(m.hold() == kHoldLeft);
+        m.Move(R.cx(), R.cy(), 1600);  // rock the thumb over: now right
+        assert(m.hold() == kHoldRight);
+        m.Up(2000);
+        assert(m.hold() == 0 && m.TakePresses() == 0);
+        // Quick DOWN tap = drop through; a long DOWN hold = climb down, no drop.
+        m.Down(D.cx(), D.cy(), 3000);
+        assert(m.hold() == kHoldDown);
+        m.Up(3100);
+        assert(m.TakePresses() == PressBit(Press::kDrop));
+        m.Down(D.cx(), D.cy(), 4000);
+        m.Up(4000 + kTapMs + 50);
+        assert(m.TakePresses() == 0);
+        // UP presses interact once (talk / portal) and holds up (climb).
+        m.Down(DpadKey(Dir::kUp).cx(), DpadKey(Dir::kUp).cy(), 5000);
+        assert(m.hold() == kHoldUp && m.TakePresses() == PressBit(Press::kInteract));
+        m.Up(5500);
+        // JUMP / EVADE fire on press-down, once.
+        m.Down(kJumpSkin.cx(), kJumpSkin.cy(), 6000);
+        assert(m.TakePresses() == PressBit(Press::kJump) && m.TakePresses() == 0);
+        m.Up(6050);
+        assert(m.Pressed(Control::kJump, 6100) && !m.Pressed(Control::kJump, 6000 + kFlashMs + 60));
+        m.Down(kEvadeHit.x + 2, kEvadeHit.y + 2, 7000);  // the hit box corner, off the skin
+        assert(m.TakePresses() == PressBit(Press::kEvade));
+        m.Up(7010);
+        // ATTACK: held = re-armed every tick (auto swing); sliding off stops it.
+        m.Down(kAttackSkin.cx(), kAttackSkin.cy(), 8000);
+        assert(m.TakePresses() == PressBit(Press::kAttack) && m.TakePresses() == PressBit(Press::kAttack));
+        m.Move(300, 20, 8200);
+        assert(!m.attack_held() && m.TakePresses() == 0);
+        m.Up(8300);
+        // Potions / MENU act on release inside only.
+        m.Down(SlotSkin(1).cx(), SlotSkin(1).cy(), 9000);
+        assert(m.TakePotion() == 0 && m.TakePresses() == 0);
+        m.Up(9100);
+        assert(m.TakePotion() == 1 && m.TakePotion() == 0);
+        m.Down(SlotSkin(2).cx(), SlotSkin(2).cy(), 9200);
+        m.Up(9300);
+        assert(m.TakePotion() == 2);
+        m.Down(SlotSkin(3).cx(), SlotSkin(3).cy(), 9400);
+        m.Move(320, 20, 9450);  // slid away: cancelled
+        m.Up(9500);
+        assert(!m.TakeMenu());
+        m.Down(SlotSkin(3).cx(), SlotSkin(3).cy(), 9600);
+        m.Up(9650);
+        assert(m.TakeMenu());
+        // SKILL on press; the scene presses interact.
+        m.Down(SlotSkin(0).cx(), SlotSkin(0).cy(), 9700);
+        assert(m.TakePresses() == PressBit(Press::kSkill));
+        m.Up(9750);
+        m.Down(320, 30, 9800);
+        assert(m.TakePresses() == PressBit(Press::kInteract));
+        // Cancel (drawer opened) drops everything.
+        m.Down(L.cx(), L.cy(), 9900);
+        m.Cancel();
+        assert(m.hold() == 0 && m.TakePresses() == 0 && !m.TakeMenu() && m.TakePotion() == 0);
+        puts("controls ok");
+    }
+
+    static void TestSwingAndFx() {
+        // Swing angle choice.
+        assert(render::SwingFrameOf(-90) == 0 && render::SwingFrameOf(-20) == 1 && render::SwingFrameOf(30) == 2);
+        assert(render::SwingFrameOf(80) == 3 && render::SwingFrameOf(180) == 3 && render::SwingFrameOf(0) == 1);
+        // Cache key: built once per equip / source, cleared when unarmed.
+        std::vector<uint16_t> buf(render::kSwingPixels + 16, 0xABCD);
+        render::WeaponSwing sw;
+        sw.Attach(buf.data());
+        uint16_t icon[24 * 24];
+        for (int i = 0; i < 24 * 24; i++) icon[i] = (i % 24 == i / 24) ? 0xFFFF : art::kKey;
+        render::Img src;
+        src.px = icon;
+        src.w = src.h = src.stride = 24;
+        render::SwingKey k1;
+        k1.item = Key(v2::ItemClass::kVanguard, 5);
+        k1.source = render::kSwingProcedural;
+        assert(sw.Needs(k1) && !sw.Frame(0).ok());
+        sw.Build(src, k1);
+        assert(!sw.Needs(k1) && sw.builds() == 1);
+        for (int f = 0; f < render::kSwingFrames; f++) {
+            const render::Img fr = sw.Frame(f);
+            assert(fr.ok() && fr.w == 24 && fr.h == 24);
+            int opaque = 0;
+            for (int i = 0; i < 24 * 24; i++) opaque += fr.px[i] != art::kKey;
+            assert(opaque >= 12);  // the blade survives every angle
+        }
+        for (int i = 0; i < 16; i++) assert(buf[render::kSwingPixels + i] == 0xABCD);
+        render::SwingKey k2 = k1;  // SD art arrives for the same weapon: rebuild
+        k2.source = render::kSwingSd;
+        k2.w = k2.h = 24;
+        assert(sw.Needs(k2));
+        sw.Build(src, k2);
+        render::SwingKey k3 = k2;  // a different weapon equipped
+        k3.item = Key(v2::ItemClass::kVanguard, 6);
+        assert(sw.Needs(k3) && sw.builds() == 2);
+        sw.Clear();  // unequipped: hidden the same frame
+        assert(!sw.Frame(0).ok() && sw.Needs(k2));
+        // Placement: anchor from the hero's bottom-centre, mirrored facing left,
+        // layer, unarmed hidden.
+        HeroRenderDesc hd{};
+        snprintf(hd.weapon_sprite_path, sizeof(hd.weapon_sprite_path), "%s", "items/w_van_005.bin");
+        hd.armed = true;
+        hd.weapon_anchor_x = 6;
+        hd.weapon_anchor_y = -14;
+        hd.weapon_swing_deg = 45;
+        hd.weapon_layer_behind = true;
+        render::WeaponPlacement wp = render::PlaceWeapon(hd, 100, 112);
+        assert(wp.visible && !wp.mirror && wp.behind && wp.frame == 2);
+        assert(wp.x == 100 + 6 - 12 && wp.y == 112 - 14 - 12);
+        hd.facing_left = true;
+        hd.weapon_anchor_x = -6;  // the engine mirrors x for facing left
+        wp = render::PlaceWeapon(hd, 100, 112);
+        assert(wp.mirror && wp.x == 100 - 6 - 12);
+        hd.armed = false;
+        hd.weapon_sprite_path[0] = 0;
+        assert(!render::PlaceWeapon(hd, 100, 112).visible);
+        // Particles: cap 16, a full list replaces the oldest.
+        render::ParticleList pl;
+        pl.Clear();
+        for (int i = 0; i < 40; i++) pl.Emit(i * 16, 0, 0, 0, 1000 + i, 0xFFFF, 1);
+        assert(pl.Live() == render::ParticleList::kMax && render::ParticleList::kMax == 16);
+        int min_life = 1 << 20;
+        for (const auto& q : pl.p) min_life = std::min<int>(min_life, q.life);
+        assert(min_life == 1000 + 40 - 16);  // the 16 newest survive
+        pl.Tick(5000);
+        assert(pl.Live() == 0);
+        // FX cap 12 (+ particles), all retired by time.
+        render::FxList fx;
+        fx.Clear();
+        assert(render::FxList::kMax == 12);
+        Engine h;
+        h.Seed(1);
+        for (int i = 0; i < 40; i++) {
+            Event ev;
+            ev.type = EventType::kHit;
+            ev.a = 5 + i;
+            fx.OnEvent(ev, h);
+        }
+        assert(fx.Live() <= 12 && fx.parts.Live() <= 16 && fx.Busy());
+        for (int t = 0; t < 200; t++) fx.Tick(40);
+        assert(!fx.Busy());
+        // Map fade: a dark hold of at most 300 ms, then procedural; a map
+        // arriving after a dark hold fades in; a cached map shows at once.
+        render::MapFade mf;
+        mf.Begin(3);
+        assert(mf.Pick(false, false) == render::Backdrop::kDark);
+        mf.Advance(250);
+        assert(mf.Pick(false, false) == render::Backdrop::kDark);
+        mf.Advance(60);
+        assert(mf.Pick(false, false) == render::Backdrop::kProcedural);  // capped at 300 ms
+        assert(render::MapFade::kHoldMaxMs == 300);
+        mf.Begin(4);
+        mf.Advance(100);
+        assert(mf.Pick(false, false) == render::Backdrop::kDark);
+        assert(mf.Pick(true, false) == render::Backdrop::kSd && mf.Dim() == 2);
+        mf.Advance(70);
+        assert(mf.Dim() == 1);
+        mf.Advance(70);
+        assert(mf.Dim() == 0);
+        mf.Begin(5);
+        assert(mf.Pick(true, false) == render::Backdrop::kSd && mf.Dim() == 0);
+        mf.Begin(6);
+        assert(mf.Pick(false, true) == render::Backdrop::kProcedural);  // missing: no wait
+        // Dark backdrop composes without touching memory past the frame.
+        std::vector<uint16_t> pool(render::kProceduralPixels, 0);
+        std::vector<uint16_t> frame(art::kLaneW * art::kLaneH + 8, 0x1234);
+        render::LaneAssets a;
+        render::BuildProcedural(pool.data(), 0, a);
+        a.backdrop = render::Backdrop::kDark;
+        render::ComposeLane(frame.data(), h, a, fx, 0);
+        for (int i = 0; i < 8; i++) assert(frame[art::kLaneW * art::kLaneH + i] == 0x1234);
+        // HUD composes every control within the view.
+        a.backdrop = render::Backdrop::kProcedural;
+        render::HudState hud;
+        hud.zone_name = "TEST";
+        hud.pressed = 0xFFFF;
+        hud.dir = controls::Dir::kLeft;
+        hud.skill_cd = 500;
+        hud.evade_cd = 900;
+        hud.evade_cd_max = 1800;
+        render::ComposeHud(frame.data(), hud, a);
+        for (int i = 0; i < 8; i++) assert(frame[art::kLaneW * art::kLaneH + i] == 0x1234);
+        // UI icons are 16 x 16 char maps.
+        for (int i = 0; i < art::kUiIcons; i++) {
+            const char* const* rows = art::UiIconRows(static_cast<art::UiIcon>(i));
+            assert(rows != nullptr);
+            for (int y = 0; y < art::kUiIcon; y++) assert(strlen(rows[y]) == static_cast<size_t>(art::kUiIcon));
+        }
+        // PR C sprite caps by folder (a bigger file loads as missing).
+        assert(index::SpriteCapOk("/sdcard/rpg_assets/hero/h_novice.bin", 384, 48));
+        assert(!index::SpriteCapOk("/sdcard/rpg_assets/hero/h_novice.bin", 432, 48));  // 9 frames
+        assert(!index::SpriteCapOk("/sdcard/rpg_assets/hero/h_novice.bin", 128, 64));
+        assert(index::SpriteCapOk("/sdcard/rpg_assets/mobs/m_1_0.bin", 192, 64));
+        assert(!index::SpriteCapOk("/sdcard/rpg_assets/mobs/m_1_0.bin", 256, 64));
+        assert(index::SpriteCapOk("/sdcard/rpg_assets/items/w_van_001.bin", 24, 24));
+        assert(!index::SpriteCapOk("/sdcard/rpg_assets/items/w_van_001.bin", 32, 32));
+        assert(index::SpriteCapOk("/sdcard/rpg_assets/npcs/n_shop.bin", 32, 48));
+        assert(!index::SpriteCapOk("/sdcard/rpg_assets/npcs/n_shop.bin", 48, 48));
+        static_assert(index::kWorstHuntMapBytes <= 200 * 1024 && index::kWorstSafeMapBytes <= 200 * 1024, "budget");
+        puts("swing fx ok");
+    }
+
+    static void TestFeel() {
+        // DOWN tap (kDrop) drops through the hub balcony.
+        Engine h;
+        h.Seed(6);
+        const MapLayout& L = h.layout();
+        for (int i = 0; i < 400 && h.player_x() < L.ladder[0].x - 2; i++) {
+            h.SetHold(kHoldRight);
+            h.Update(20);
+        }
+        h.SetHold(kHoldUp);
+        for (int i = 0; i < 200 && h.standing_platform() != 1; i++) h.Update(20);
+        assert(h.standing_platform() == 1);
+        h.SetHold(0);
+        h.PressButton(Press::kDrop);
+        for (int i = 0; i < 100; i++) h.Update(20);
+        assert(h.standing_platform() == 0 && h.player_y() == kGroundY);
+        // ATTACK in a safe zone / at the air: a miss event (no silent taps).
+        Engine e;
+        e.Seed(2);
+        e.PressButton(Press::kAttack);
+        e.Update(20);
+        Event ev;
+        bool miss = false;
+        while (e.TakeEvent(ev)) miss = miss || ev.type == EventType::kMiss;
+        assert(miss);
+        // Attack buffer: a press during the cooldown's last 200 ms still swings.
+        for (int i = 0; i < (kAttackCooldownMs - 150) / 20; i++) e.Update(20);
+        while (e.TakeEvent(ev)) {}
+        e.PressButton(Press::kAttack);
+        int misses = 0;
+        for (int i = 0; i < 20; i++) {
+            e.Update(20);
+            while (e.TakeEvent(ev)) misses += ev.type == EventType::kMiss;
+        }
+        assert(misses == 1);
+        // Auto-face: a mob just behind the hero is hit and the hero turns.
+        Engine m;
+        m.Seed(9);
+        m.Load(At(5, PlayerClass::kNovice, 0, "map_1_1"));
+        for (int i = 0; i < 200; i++) m.Update(20);
+        int target = -1;
+        for (int i = 0; i < kMaxMobs; i++) {
+            if (m.mob(i).active && m.mob(i).alive && std::abs(m.mob(i).y - m.player_y()) <= 4) target = i;
+        }
+        assert(target >= 0);
+        bool hit = false;
+        for (int step = 0; step < 1500 && !hit; step++) {
+            const int dx = m.mob(target).x / 1000 - m.player_x();
+            if (!m.mob(target).alive) break;
+            if (std::abs(dx) > 20) {
+                m.SetHold(dx > 0 ? kHoldRight : kHoldLeft);
+                m.Update(20);
+                continue;
+            }
+            // Close: face away for one step, then attack.
+            m.SetHold(dx > 0 ? kHoldLeft : kHoldRight);
+            m.Update(20);
+            m.SetHold(0);
+            const int dx2 = m.mob(target).x / 1000 - m.player_x();
+            const Facing away = m.facing();
+            if ((dx2 > 0) == (away == Facing::kRight)) continue;  // still facing it: retry
+            while (m.TakeEvent(ev)) {}
+            m.PressButton(Press::kAttack);
+            for (int i = 0; i < 3; i++) m.Update(20);
+            while (m.TakeEvent(ev)) hit = hit || ev.type == EventType::kHit || ev.type == EventType::kCrit;
+            if (hit) assert(m.facing() != away);
+            for (int i = 0; i < 40; i++) m.Update(20);  // cooldown
+        }
+        assert(hit);
+        puts("feel ok");
+    }
+
     int main() {
         TestEquipRules();
         TestAdvancement();
@@ -905,6 +1229,9 @@ RPG_TEST = textwrap.dedent(
         TestBalance();
         TestBagAndSaves();
         TestResolve();
+        TestControls();
+        TestSwingAndFx();
+        TestFeel();
         puts("rpg ok");
         return 0;
     }
@@ -948,7 +1275,8 @@ def read(name):
 class RpgPureTest(unittest.TestCase):
     def test_core_is_host_code(self):
         for name in ("rpg_types.h", "rpg_data.h", "rpg_engine.h", "rpg_engine.cc", "rpg_save.h", "rpg_save.cc",
-                     "rpg_index.h", "rpg_sprite_cache.h", "rpg_render.h", "rpg_render.cc", "rpg_art_looks.h"):
+                     "rpg_index.h", "rpg_sprite_cache.h", "rpg_render.h", "rpg_render.cc", "rpg_art_looks.h",
+                     "rpg_controls.h", "rpg_art.h", "rpg_art.cc"):
             text = read(name)
             for banned in ("esp_", "lvgl", "lv_", "heap_caps", "ESP_LOG", "nvs_", "fopen"):
                 self.assertNotIn(banned, text, "%s uses %s" % (name, banned))
@@ -1016,13 +1344,32 @@ class RpgWiringTest(unittest.TestCase):
         on_drawer = _body(self.page, "void RpgPage::OnDrawer(lv_event_t* e) {", "\n}\n")
         self.assertNotIn("RebuildDrawer()", on_drawer)
         self.assertIn("dirty_ = true", on_drawer)
-        self.assertIn("constexpr int kBtnW = 100, kBtnH = 44;", self.page)
-        self.assertIn("kPanelX + 4 + kBtnW + 2", self.page)
-        self.assertIn('{"ATK", "JUMP", "SKILL", "EVADE"}', self.page)
+        # PR C: one full-width view, the controls drawn into it after the world.
+        self.assertIn("static_assert(art::kLaneW == controls::kViewW && art::kLaneH == controls::kViewH", self.page)
+        self.assertNotIn("kPanelX", self.page)
         # SD pixels are read under the cache lock, then the frame is composed.
         tick = _body(self.page, "void RpgPage::Tick() {", "\n}\n")
         self.assertLess(tick.index("RpgCache::GetInstance().Hold()"), tick.index("render::ComposeLane("))
         self.assertLess(tick.index("RpgCache::GetInstance().Hold()"), tick.index("FillSdArt(eng);"))
+        self.assertLess(tick.index("render::ComposeLane("), tick.index("render::ComposeHud(frame_, hud, assets_);"))
+
+    def test_pr_c_view_wiring(self):
+        # The swing frames are built from the cache image under Hold (inside
+        # FillSdArt) into the page's own buffer; unarmed clears them at once.
+        fill = _body(self.page, "void RpgPage::FillSdArt(const Engine& eng) {", "\n}\n")
+        self.assertIn("swing_.Clear();", fill)
+        self.assertIn("if (swing_.Needs(key)) swing_.Build(assets_.sd_weapon, key);", fill)
+        self.assertIn("assets_.swing[f] = swing_.Frame(f);", fill)
+        self.assertIn("assets_.backdrop = map_fade_.Pick(", fill)
+        # Input: one Mapper, drawer open cancels it, no 56 px edge zones left.
+        self.assertIn("input_.Cancel();", _body(self.page, "void RpgPage::ApplyInput() {", "\n}\n"))
+        self.assertNotIn("kEdgeTap", self.page)
+        self.assertIn("LV_EVENT_PRESS_LOST", _body(self.page, "void RpgPage::OnLaneEvent(lv_event_t* e) {", "\n}\n"))
+        # The size caps reject oversized SD sprites before any allocation.
+        cache = read("rpg_cache.cc")
+        self.assertLess(cache.index("rpg::index::SpriteCapOk(path, hdr.width, hdr.height)"),
+                        cache.index("rpg::v2::SpritePixelCount(hdr.width, hdr.height)"))
+        self.assertIn("heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)", read("cyberdeck_display.cc"))
 
     def test_sd_art_never_held_as_a_pointer(self):
         # Audit Bug 1: every SD image is fetched again each compose through

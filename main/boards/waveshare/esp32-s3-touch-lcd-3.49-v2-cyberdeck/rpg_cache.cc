@@ -118,6 +118,10 @@ void RpgCache::LoadSlot(int slot, const char* path) {
     rpg::v2::BinError err = rpg::v2::ProbeSpriteFile(path, &hdr);
     uint16_t* px = nullptr;
     uint8_t* mask = nullptr;
+    // PR C: a file over its folder's size cap counts as missing (procedural art).
+    if (err == rpg::v2::BinError::kOk && !rpg::index::SpriteCapOk(path, hdr.width, hdr.height)) {
+        err = rpg::v2::BinError::kBadSize;
+    }
     if (err == rpg::v2::BinError::kOk) {
         const size_t n = rpg::v2::SpritePixelCount(hdr.width, hdr.height);
         const size_t m = rpg::v2::SpriteMaskBytes(hdr.width, hdr.height);

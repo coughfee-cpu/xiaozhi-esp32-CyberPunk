@@ -107,7 +107,8 @@ V2_TEST = textwrap.dedent(
         bad = good; bad[6] = 0; bad[7] = 0; assert(Dec(bad) == BinError::kBadSize);  // 0 x 4
         bad = good; bad[8] = 0; bad[9] = 0; assert(Dec(bad) == BinError::kBadSize);  // 5 x 0
         bad = good; bad[6] = 0; bad[7] = 0; bad[8] = 0; bad[9] = 0; assert(Dec(bad) == BinError::kBadSize);
-        bad = good; bad[6] = 129; assert(Dec(bad) == BinError::kBadSize);
+        bad = good; bad[6] = 0x81; bad[7] = 1; assert(Dec(bad) == BinError::kBadSize);  // w 385 (PR C: <= 384)
+        bad = good; bad[8] = 129; assert(Dec(bad) == BinError::kBadSize);  // h 129
         bad = good; bad[8] = 0; bad[9] = 1; assert(Dec(bad) == BinError::kBadSize);  // h 256
         bad = good; bad[7] = 0xFF; assert(Dec(bad) == BinError::kBadSize);
         // Truncations: inside the header, the pixels and the mask.
@@ -134,7 +135,8 @@ V2_TEST = textwrap.dedent(
         // Encoder refuses what the decoder would refuse.
         uint8_t out[64];
         assert(EncodeSprite(0, 4, px, mask, out, sizeof(out)) == 0);
-        assert(EncodeSprite(129, 1, px, mask, out, sizeof(out)) == 0);
+        assert(EncodeSprite(385, 1, px, mask, out, sizeof(out)) == 0);
+        assert(EncodeSprite(1, 129, px, mask, out, sizeof(out)) == 0);
         assert(EncodeSprite(5, 4, px, mask, out, 52) == 0);
         assert(EncodeSprite(5, 4, px, mask, out, 53) == 53);
         assert(EncodeSprite(5, 4, nullptr, mask, out, 64) == 0);
@@ -421,7 +423,7 @@ def _write_fixtures(d):
     (d / "bad_magic.bin").write_bytes(b"TMA1" + small[4:])
     (d / "bad_version.bin").write_bytes(small[:4] + b"\x02" + small[5:])
     (d / "zero.bin").write_bytes(small[:6] + struct.pack("<HH", 0, 4) + small[10:])
-    (d / "huge.bin").write_bytes(small[:6] + struct.pack("<HH", 200, 4) + small[10:])
+    (d / "huge.bin").write_bytes(small[:6] + struct.pack("<HH", 400, 4) + small[10:])
     (d / "cut_pixels.bin").write_bytes(small[:10 + 11])
     (d / "cut_mask.bin").write_bytes(small[:-1])
     (d / "trailing.bin").write_bytes(small + b"\0")
@@ -496,7 +498,9 @@ class RpgV2PythonCodecTest(unittest.TestCase):
                 fmt.decode_sprite(blob)
             self.assertIn(why, str(ctx.exception))
         with self.assertRaises(fmt.FormatError):
-            fmt.encode_sprite(129, 1, [0] * 129, [1] * 129)
+            fmt.encode_sprite(385, 1, [0] * 385, [1] * 385)  # PR C: width up to 384 (hero strips)
+        with self.assertRaises(fmt.FormatError):
+            fmt.encode_sprite(1, 129, [0] * 129, [1] * 129)
         with self.assertRaises(fmt.FormatError):
             fmt.encode_map([0] * 10)
         with self.assertRaises(fmt.FormatError):

@@ -33,10 +33,10 @@ constexpr int kFxFrames = 4;
 constexpr int kNpcStripW = 96;  // idle | walk0 | walk1
 
 // Lane geometry (the page draws a kLaneW x kLaneH strip).
-constexpr int kLaneW = 430;
+constexpr int kLaneW = 640;     // PR C: the whole view (controls drawn over it)
 constexpr int kLaneH = 150;
-constexpr int kFeetY = 134;     // feet line of every character
-constexpr int kStreetY = 118;   // top of the street
+constexpr int kFeetY = 112;     // feet line of every character (PR C: HUD band 112..149)
+constexpr int kStreetY = 96;    // top of the street
 constexpr int kFarW = 320;      // parallax tiles (repeat horizontally)
 constexpr int kFarH = 80;
 constexpr int kFarY = 26;
@@ -56,6 +56,20 @@ void DrawHero(uint16_t* out, Job job, int frame, bool attacking);  // Phase 4A s
 void DrawHeroPose(uint16_t* out, Job job, int tier, HeroPose pose, int weapon_kind, int rarity);
 void DrawNpc(uint16_t* out, Npc npc, int frame);
 void DrawFoe(uint16_t* out, Foe foe, int frame, bool telegraph);
+
+// PR C: DrawHeroPose(..., kNoWeapon, ...) draws the empty hand; the renderer
+// overlays the equipped weapon (rpg_render.h WeaponSwing) on every hero.
+constexpr int kNoWeapon = -2;
+
+// PR C control skins: 16 x 16 icons, kKey transparent, facing / pointing as named.
+constexpr int kUiIcon = 16;
+enum class UiIcon : uint8_t {
+    kArrowLeft = 0, kArrowRight, kArrowUp, kArrowDown, kJump, kEvade, kSword, kSkill, kPotionHp, kPotionMp, kMenu,
+    kCount
+};
+constexpr int kUiIcons = static_cast<int>(UiIcon::kCount);
+void DrawUiIcon(uint16_t* out, UiIcon icon);
+const char* const* UiIconRows(UiIcon icon);  // 16 rows of 16 chars (tests check the shape)
 
 // Items / FX.
 void DrawWeapon(uint16_t* out, int kind);              // 24 x 24, kind % kWeaponKinds

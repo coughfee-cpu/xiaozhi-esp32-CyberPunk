@@ -81,6 +81,41 @@ void Layer(uint16_t* frame, const Img& img, int off, int y0) {
     }
 }
 
+// An opaque backdrop (the 640 x 150 SD map) at parallax offset `off`: two
+// memcpy runs per row, no colour key, so no lane clear is needed first.
+void LayerOpaque(uint16_t* frame, const Img& img, int off) {
+    if (!img.ok()) return;
+    const int stride = img.stride > 0 ? img.stride : img.w;
+    off = ((off % img.w) + img.w) % img.w;
+    const int rows = std::min(img.h, kLaneH);
+    for (int y = 0; y < rows; y++) {
+        const uint16_t* src = img.px + y * stride;
+        uint16_t* dst = frame + y * kLaneW;
+        int x = 0, sx = off;
+        while (x < kLaneW) {
+            const int run = std::min(kLaneW - x, img.w - sx);
+            memcpy(dst + x, src + sx, sizeof(uint16_t) * run);
+            x += run;
+            sx = 0;
+        }
+    }
+    for (int y = rows; y < kLaneH; y++) memset(frame + y * kLaneW, 0, sizeof(uint16_t) * kLaneW);
+}
+
+// Darken a rect: level 1 = half, 2 = quarter brightness.
+void Darken(uint16_t* frame, int x0, int y0, int x1, int y1, int level) {
+    x0 = std::max(0, x0);
+    y0 = std::max(0, y0);
+    x1 = std::min(kLaneW - 1, x1);
+    y1 = std::min(kLaneH - 1, y1);
+    for (int y = y0; y <= y1; y++) {
+        uint16_t* row = frame + y * kLaneW;
+        for (int x = x0; x <= x1; x++) {
+            row[x] = level >= 2 ? static_cast<uint16_t>((row[x] >> 2) & 0x39E7) : static_cast<uint16_t>((row[x] >> 1) & 0x7BEF);
+        }
+    }
+}
+
 void Bar(uint16_t* frame, int x, int y, int w, int value, int max, uint16_t color) {
     Fill(frame, x - 1, y - 1, x + w, y + 2, kDark);
     const int fill = max > 0 ? std::clamp(value * w / max, 0, w) : 0;
@@ -123,6 +158,9 @@ constexpr Zone kRegionTheme[v2::kRegions + 1] = {Zone::kNeonAlley,      Zone::kA
                                                  Zone::kSkySpire};
 // A v2 weapon class held by the procedural hero: blade, rifle, plasma staff, club.
 constexpr int kWeaponArt[v2::kWeaponClasses] = {2, 1, 3, 6};
+constexpr int kUiOff = kProceduralPixels - art::kUiIcons * art::kUiIcon * art::kUiIcon -
+                       art::kWeaponIcon * art::kWeaponIcon;
+constexpr int kWeaponOff = kProceduralPixels - art::kWeaponIcon * art::kWeaponIcon;
 
 }  // namespace
 
@@ -152,21 +190,70 @@ void RebuildZone(uint16_t* pool, int zone, LaneAssets& out) {
     out.mid = Make(pool + kMidOff, art::kMidW, art::kMidH);
 }
 
-void RebuildHero(uint16_t* pool, PlayerClass cls, int job_tier, uint16_t weapon, LaneAssets& out) {
+void RebuildHero(uint16_t* pool, PlayerClass cls, int job_tier, LaneAssets& out) {
     const ClassInfo& ci = ClassOf(cls);
     const Job look = static_cast<Job>(ci.look % kJobs);
     const int tier = std::clamp(job_tier - 1, 0, kTiers - 1);  // Novice and tier 1 share the plain outfit
-    int kind = -1, rarity = 0;
-    const v2::ItemId w = v2::ItemFromKey(weapon);
-    if (weapon != kNoItem && v2::ItemValid(w) && v2::IsWeapon(w.cls)) {
-        kind = kWeaponArt[static_cast<int>(w.cls)];
-        rarity = std::min(static_cast<int>(v2::RarityOfNum(w.num)), kRarities - 1);
-    }
     for (int f = 0; f < art::kHeroPoses; f++) {
         uint16_t* px = pool + kHeroOff + f * 1024;
-        art::DrawHeroPose(px, look, tier, static_cast<art::HeroPose>(f), kind, rarity);
+        art::DrawHeroPose(px, look, tier, static_cast<art::HeroPose>(f), art::kNoWeapon, 0);
         out.hero[f] = Make(px, art::kCell, art::kCell);
     }
+}
+
+void RebuildWeapon(uint16_t* pool, uint16_t weapon, LaneAssets& out) {
+    const v2::ItemId w = v2::ItemFromKey(weapon);
+    if (weapon == kNoItem || !v2::ItemValid(w) || !v2::IsWeapon(w.cls)) {
+        out.proc_weapon = Img{};
+        return;
+    }
+    art::DrawWeapon(pool + kWeaponOff, kWeaponArt[static_cast<int>(w.cls)]);
+    out.proc_weapon = Make(pool + kWeaponOff, art::kWeaponIcon, art::kWeaponIcon);
+}
+
+// ------------------------------------------------------------------ weapon swing
+
+namespace {
+// cos / sin x 1024 of kSwingDeg (clockwise on screen, y down).
+constexpr int kSwingCos[kSwingFrames] = {724, 1024, 724, 0};
+constexpr int kSwingSin[kSwingFrames] = {-724, 0, 724, 1024};
+int DivRound(int a, int b) { return a >= 0 ? (a + b / 2) / b : -((-a + b / 2) / b); }
+}  // namespace
+
+void WeaponSwing::Build(const Img& src, const SwingKey& k) {
+    key_ = k;
+    builds_++;
+    if (buf_ == nullptr) {
+        key_ = SwingKey{};
+        return;
+    }
+    const int stride = src.stride > 0 ? src.stride : src.w;
+    const int sw = std::min(src.w, kSwingCell), sh = std::min(src.h, kSwingCell);
+    const int ox = (src.w - sw) / 2, oy = (src.h - sh) / 2;  // centre crop of a bigger source
+    for (int f = 0; f < kSwingFrames; f++) {
+        uint16_t* out = buf_ + f * kSwingCell * kSwingCell;
+        for (int y = 0; y < kSwingCell; y++) {
+            for (int x = 0; x < kSwingCell; x++) {
+                // Destination pixel centre relative to the cell centre, doubled.
+                const int dx2 = 2 * x - (kSwingCell - 1), dy2 = 2 * y - (kSwingCell - 1);
+                const int sx2 = DivRound(kSwingCos[f] * dx2 + kSwingSin[f] * dy2, 1024);
+                const int sy2 = DivRound(-kSwingSin[f] * dx2 + kSwingCos[f] * dy2, 1024);
+                const int sx = (sx2 + sw - 1) >> 1, sy = (sy2 + sh - 1) >> 1;
+                uint16_t c = art::kKey;
+                if (src.ok() && sx >= 0 && sy >= 0 && sx < sw && sy < sh) {
+                    const int rx = src.faces_left ? sw - 1 - sx : sx;  // frames always point right
+                    c = src.px[(oy + sy) * stride + ox + rx];
+                }
+                out[y * kSwingCell + x] = c;
+            }
+        }
+    }
+}
+
+Img WeaponSwing::Frame(int i) const {
+    if (buf_ == nullptr || key_.item == kNoItem || key_.source == kSwingNone) return Img{};
+    i = std::clamp(i, 0, kSwingFrames - 1);
+    return Make(buf_ + i * kSwingCell * kSwingCell, kSwingCell, kSwingCell);
 }
 
 art::HeroPose PickHeroPose(const Engine& e, uint32_t tick) {
@@ -182,7 +269,13 @@ art::HeroPose PickHeroPose(const Engine& e, uint32_t tick) {
 
 void BuildProcedural(uint16_t* pool, int zone, LaneAssets& out) {
     RebuildZone(pool, zone, out);
-    RebuildHero(pool, PlayerClass::kNovice, 0, kNoItem, out);
+    RebuildHero(pool, PlayerClass::kNovice, 0, out);
+    RebuildWeapon(pool, kNoItem, out);
+    for (int i = 0; i < art::kUiIcons; i++) {
+        uint16_t* ui = pool + kUiOff + i * art::kUiIcon * art::kUiIcon;
+        art::DrawUiIcon(ui, static_cast<art::UiIcon>(i));
+        out.ui[i] = Make(ui, art::kUiIcon, art::kUiIcon);
+    }
     Pool p{pool, kRestOff};
     for (int n = 0; n < kNpcKinds; n++)
         for (int f = 0; f < 2; f++) {
@@ -212,6 +305,11 @@ void BuildProcedural(uint16_t* pool, int zone, LaneAssets& out) {
         art::DrawProjectile(px, k);
         out.proj[k] = Make(px, art::kProjectile, art::kProjectile);
     }
+    // The UI icons and the weapon scratch sit at the pool's end (kUiOff).
+    static_assert(kRestOff + kNpcKinds * 2 * 1024 + kFoeKinds * 3 * 1024 + art::kKioskW * art::kKioskH +
+                      2 * art::kFxFrames * 1024 + 4 * art::kProjectile * art::kProjectile ==
+                  kUiOff,
+                  "pool layout: characters, props and FX end where the UI icons start");
 }
 
 // ------------------------------------------------------------------ text
@@ -258,17 +356,91 @@ void Blit(uint16_t* frame, int fw, int fh, const Img& img, int x, int y, int sca
     }
 }
 
+// ------------------------------------------------------------------ particles
+
+int ParticleList::Rand(int lo, int hi) {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return hi <= lo ? lo : lo + static_cast<int>(seed % static_cast<uint32_t>(hi - lo + 1));
+}
+
+void ParticleList::Emit(int x, int y, int vx, int vy, int life, uint16_t color, int size) {
+    int slot = -1, oldest = -1;
+    for (int i = 0; i < kMax; i++) {
+        if (!p[i].on) {
+            slot = i;
+            break;
+        }
+        if (oldest < 0 || p[i].serial < p[oldest].serial) oldest = i;
+    }
+    if (slot < 0) slot = oldest;  // full: the oldest goes
+    Particle& q = p[slot];
+    q.on = true;
+    q.serial = next_serial++;
+    q.x = x * 16;
+    q.y = y * 16;
+    q.vx = static_cast<int16_t>(std::clamp(vx, -2000, 2000));
+    q.vy = static_cast<int16_t>(std::clamp(vy, -2000, 2000));
+    q.age = 0;
+    q.life = static_cast<int16_t>(std::clamp(life, 1, 4000));
+    q.color = color;
+    q.size = static_cast<uint8_t>(std::clamp(size, 1, 3));
+}
+
+void ParticleList::Burst(int x, int y, int n, uint16_t color, int speed, int life) {
+    for (int i = 0; i < n; i++) {
+        Emit(x, y, Rand(-speed, speed), Rand(-speed * 3 / 2, -speed / 3), life + Rand(-life / 4, life / 4), color,
+             Rand(1, 2));
+    }
+}
+
+void ParticleList::Tick(int ms) {
+    if (ms <= 0) return;
+    const int steps = std::min(ms / 10 + (ms % 10 != 0 ? 1 : 0), 25);
+    for (Particle& q : p) {
+        if (!q.on) continue;
+        q.age = static_cast<int16_t>(q.age + ms);
+        if (q.age >= q.life) {
+            q.on = false;
+            continue;
+        }
+        for (int s = 0; s < steps; s++) {
+            q.x += q.vx;
+            q.y += q.vy;
+            q.vy = static_cast<int16_t>(std::min(q.vy + kGravity, 2000));
+        }
+    }
+}
+
+void ParticleList::Clear() {
+    for (Particle& q : p) q = Particle{};
+}
+
+int ParticleList::Live() const {
+    int n = 0;
+    for (const Particle& q : p) n += q.on ? 1 : 0;
+    return n;
+}
+
 void FxList::Tick(int ms) {
     for (Fx& f : fx) {
         if (f.kind == 0) continue;
         f.age = static_cast<int16_t>(f.age + ms);
         if (f.age >= f.life) f.kind = 0;
     }
+    parts.Tick(ms);
     shake_ms = std::max(0, shake_ms - ms);
 }
 void FxList::Clear() {
     for (Fx& f : fx) f = Fx{};
+    parts.Clear();
     shake_ms = 0;
+}
+int FxList::Live() const {
+    int n = 0;
+    for (const Fx& f : fx) n += f.kind != 0 ? 1 : 0;
+    return n;
 }
 
 void FxList::Add(const Fx& f) {
@@ -314,6 +486,7 @@ void FxList::OnEvent(const Event& ev, const Engine& e) {
             f.life = 700;
             f.color = crit ? kYellow : kWhite;
             Add(f);
+            parts.Burst(mx, my + 14, crit ? 5 : 3, crit ? kYellow : kWhite, 14, 260);
             if (crit) {
                 Fx b = f;
                 b.kind = 3;
@@ -331,6 +504,7 @@ void FxList::OnEvent(const Event& ev, const Engine& e) {
             f.y = static_cast<int16_t>(my + 12);
             f.life = 320;
             Add(f);
+            parts.Burst(mx, my + 16, 6, kCyan, 18, 420);
             Fx n;
             n.kind = 4;
             n.x = static_cast<int16_t>(mx);
@@ -380,7 +554,26 @@ void FxList::OnEvent(const Event& ev, const Engine& e) {
                       : ev.type == EventType::kBagFull ? kRed
                                                        : kYellow;
             Add(f);
+            if (ev.type == EventType::kLoot || ev.type == EventType::kLevelUp) parts.Burst(hx, hy + 6, 4, f.color, 12, 380);
             if (ev.type == EventType::kAdvance) shake_ms = std::max(shake_ms, 300);
+            break;
+        case EventType::kMiss: {
+            // A swish arc in front of the hero: a tap is never silent.
+            const int dir = e.facing() == Facing::kLeft ? -1 : 1;
+            for (int k = 0; k < 4; k++) {
+                parts.Emit(hx + dir * (10 + k * 3), e.player_y() - 22 + k * 5, dir * (40 - k * 6), 10 + k * 6, 180,
+                           k % 2 ? kCyan : kWhite, 1);
+            }
+            break;
+        }
+        case EventType::kJump: {
+            const int fy = e.player_y();
+            for (int k = 0; k < 3; k++) parts.Emit(hx - 4 + k * 4, fy - 1, (k - 1) * 12, -8, 220, art::Rgb(0xB8C0D0), 1);
+            if (ev.a == 2) parts.Burst(hx, fy - 8, 3, kCyan, 12, 240);
+            break;
+        }
+        case EventType::kScrap:
+            parts.Burst(hx, e.player_y() - 20, 3, art::Rgb(0xC8A060), 10, 300);
             break;
         default:
             break;
@@ -439,15 +632,35 @@ void Gem(uint16_t* frame, int x, int y, uint16_t color, bool glint) {
 
 }  // namespace
 
+WeaponPlacement PlaceWeapon(const HeroRenderDesc& d, int feet_x, int feet_y) {
+    WeaponPlacement p;
+    p.visible = d.armed && d.weapon_sprite_path[0] != 0;
+    p.frame = SwingFrameOf(d.weapon_swing_deg);
+    p.mirror = tama::MirrorFor(d.facing_left, false);  // swing frames always point right
+    p.behind = d.weapon_layer_behind;
+    // weapon_anchor_* is the grip relative to the hero's bottom-centre (x
+    // already mirrored for facing left, y negative = up); the frame is centred
+    // on it, recoil / bob are whole-pixel offsets.
+    p.x = feet_x + d.weapon_anchor_x + d.weapon_offset_x - kSwingCell / 2;
+    p.y = feet_y + d.weapon_anchor_y + d.weapon_offset_y - kSwingCell / 2;
+    return p;
+}
+
 void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const FxList& fx, uint32_t tick) {
     const MapLayout& map = e.layout();
     const Zone theme = ThemeOf(e.zone());
     int cam = CameraX(e);
     if (fx.shake_ms > 0) cam += (tick & 1) ? 2 : -2;
     // ---- backdrop
-    if (a.sd_map.ok()) {
+    const bool sd = a.backdrop == Backdrop::kSd && a.sd_map.ok();
+    if (a.backdrop == Backdrop::kDark) {
+        // The zone's SD map is still streaming in (<= MapFade::kHoldMaxMs):
+        // a dark view, never the procedural backdrop for a moment.
         Fill(frame, 0, 0, kLaneW - 1, kLaneH - 1, kDark);
-        Layer(frame, a.sd_map, cam / 2, 0);
+        return;
+    }
+    if (sd) {
+        LayerOpaque(frame, a.sd_map, cam / 2);  // covers every pixel: no lane clear first
     } else {
         if (a.sky.ok()) {
             memcpy(frame, a.sky.px, sizeof(uint16_t) * kLaneW * kLaneH);
@@ -456,8 +669,8 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
         }
         Layer(frame, a.far, cam / 4, art::kFarY);
         Layer(frame, a.mid, cam / 2, art::kMidY);
+        art::DrawStreet(frame, kLaneW, kLaneH, theme, cam, tick);  // an SD map paints its own ground
     }
-    art::DrawStreet(frame, kLaneW, kLaneH, theme, cam, tick);
     Platforms(frame, map, cam, theme);
     // ---- portals
     for (int i = 0; i < kMaxPortals; i++) {
@@ -523,35 +736,35 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
         const int bob = d.state == kDropRest && ((tick / 8 + i) & 1) ? -1 : 0;
         Gem(frame, d.x / 1000 - cam, d.y / 1000 + bob, art::Rgb(::rpg::kRarityColor[r]), ((tick / 4 + i) % 6) == 0);
     }
-    // ---- hero
+    // ---- hero + the equipped weapon overlay (both hero kinds)
     {
         const HeroRenderDesc desc = GetHeroRenderDesc(e.player_state());
         const Anim& an = e.hero_anim();
         const bool blink = an.fade_alpha < 200 && (tick & 1);
         if (!blink) {
             const int feet_x = e.player_x() - cam + an.lunge_x + an.shake_x;
-            const int feet_y = e.player_y() + an.bob_y;
+            const int feet_y = e.player_y() + an.bob_y + an.hop_y;
             const uint16_t flash = an.hit_flash_ms > 0 ? kRed : 0;
+            const WeaponPlacement wp = PlaceWeapon(desc, feet_x, feet_y);
+            auto weapon = [&]() {
+                if (!wp.visible) return;
+                const Img& w = a.swing[wp.frame];
+                if (!w.ok()) return;  // unarmed / not built: hidden at once
+                Blit(frame, kLaneW, kLaneH, w, wp.x, wp.y, 1, wp.mirror);
+            };
+            if (wp.behind) weapon();
             if (a.sd_hero.ok()) {
                 const int frames = index::FramesOf(a.sd_hero.w, a.sd_hero.h);
                 const Img img = FrameOf(a.sd_hero, frames > 1 ? desc.walk_frame % frames : 0);
                 const bool mirror = tama::MirrorFor(desc.facing_left, img.faces_left);
-                auto weapon = [&]() {
-                    if (!desc.armed || !a.sd_weapon.ok()) return;
-                    const int wx = feet_x + desc.weapon_anchor_x + desc.weapon_offset_x - a.sd_weapon.w / 2;
-                    const int wy = feet_y - desc.weapon_anchor_y + desc.weapon_offset_y - a.sd_weapon.h / 2;
-                    Blit(frame, kLaneW, kLaneH, a.sd_weapon, wx, wy, 1,
-                         tama::MirrorFor(desc.facing_left, a.sd_weapon.faces_left));
-                };
-                if (desc.weapon_layer_behind) weapon();
                 Blit(frame, kLaneW, kLaneH, img, feet_x - img.w / 2, feet_y - img.h, 1, mirror, flash);
-                if (!desc.weapon_layer_behind) weapon();
             } else {
                 const art::HeroPose pose = PickHeroPose(e, tick);
                 const Img& img = a.hero[static_cast<int>(pose)];
                 Blit(frame, kLaneW, kLaneH, img, feet_x - art::kCell / 2, feet_y - art::kCell + 1, 1, desc.facing_left,
                      flash);
             }
+            if (!wp.behind) weapon();
         }
     }
     // ---- effects
@@ -595,8 +808,211 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
                 break;
         }
     }
-    // ---- zone name (top-left), the bag-full hint lives in the HUD
-    DrawText(frame, kLaneW, kLaneH, 4, 4, e.zone_def().name, kWhite, 1);
+    // ---- particles (1-3 px squares)
+    for (const Particle& q : fx.parts.p) {
+        if (!q.on) continue;
+        const int px = q.x / 16 - cam, py = q.y / 16;
+        Fill(frame, px, py, px + q.size - 1, py + q.size - 1, q.color);
+    }
+    // ---- a map arriving after the dark hold fades in
+    if (a.dim > 0) Darken(frame, 0, 0, kLaneW - 1, kLaneH - 1, a.dim);
+}
+
+// ------------------------------------------------------------------ HUD / controls
+
+namespace {
+
+using controls::Control;
+using controls::Rect;
+
+// Panel-kit palette: slate skins, grey rings, gold corners, coloured glows.
+constexpr uint16_t kSkinFill = art::Rgb(0x262938);
+constexpr uint16_t kSkinFillOn = art::Rgb(0x3A4260);
+constexpr uint16_t kSkinRing = art::Rgb(0x565C74);
+constexpr uint16_t kSkinRingDark = art::Rgb(0x14151F);
+constexpr uint16_t kSkinDim = art::Rgb(0x15161F);
+constexpr uint16_t kGold = art::Rgb(0xD8A93B);
+constexpr uint16_t kGlowJump = art::Rgb(0x3FA9FF);
+constexpr uint16_t kGlowEvade = art::Rgb(0xA35CFF);
+constexpr uint16_t kGlowAttack = art::Rgb(0xFF4040);
+constexpr uint16_t kBarBack = art::Rgb(0x272A3A);
+
+// An icon inside `inner` via controls::FitIcon (integer scale or centred
+// clip); `dim` darkens it (empty potion), `dy` nudges a pressed skin down.
+void BlitFit(uint16_t* frame, const Img& icon, const Rect& inner, int dy, bool dim) {
+    if (!icon.ok()) return;
+    const controls::IconFit f = controls::FitIcon(icon.w, icon.h, inner);
+    const int stride = icon.stride > 0 ? icon.stride : icon.w;
+    const int sw = f.w / f.scale, sh = f.h / f.scale;
+    for (int sy = 0; sy < sh; sy++) {
+        for (int sx = 0; sx < sw; sx++) {
+            uint16_t c = icon.px[(f.src_y + sy) * stride + f.src_x + sx];
+            if (c == art::kKey) continue;
+            if (dim) c = static_cast<uint16_t>((c >> 2) & 0x39E7);
+            for (int ky = 0; ky < f.scale; ky++) {
+                const int py = f.y + dy + sy * f.scale + ky;
+                if (py < 0 || py >= kLaneH) continue;
+                for (int kx = 0; kx < f.scale; kx++) {
+                    const int px = f.x + sx * f.scale + kx;
+                    if (px >= 0 && px < kLaneW) frame[py * kLaneW + px] = c;
+                }
+            }
+        }
+    }
+}
+
+// Square skin: dark outline, 2 px ring (white when pressed), gold corner
+// ticks, fill; rows above the cooldown line drawn dim.
+void SquareSkin(uint16_t* frame, const Rect& r, bool pressed, int cd_permille) {
+    const int x1 = r.x + r.w - 1, y1 = r.y + r.h - 1;
+    const int cd_rows = r.h * std::clamp(cd_permille, 0, 1000) / 1000;
+    for (int y = r.y; y <= y1; y++) {
+        const uint16_t fill = y - r.y < cd_rows ? kSkinDim : pressed ? kSkinFillOn : kSkinFill;
+        Fill(frame, r.x, y, x1, y, fill);
+    }
+    const uint16_t ring = pressed ? kWhite : kSkinRing;
+    Fill(frame, r.x, r.y, x1, r.y + 1, ring);
+    Fill(frame, r.x, y1 - 1, x1, y1, ring);
+    Fill(frame, r.x, r.y, r.x + 1, y1, ring);
+    Fill(frame, x1 - 1, r.y, x1, y1, ring);
+    // Rounded corners (1 px cut) + gold ticks just inside.
+    for (const int cx : {static_cast<int>(r.x), x1}) {
+        for (const int cy : {static_cast<int>(r.y), y1}) {
+            Fill(frame, cx, cy, cx, cy, kSkinRingDark);
+            const int ix = cx == r.x ? cx + 2 : cx - 3, iy = cy == r.y ? cy + 2 : cy - 3;
+            Fill(frame, ix, iy, ix + 1, iy, kGold);
+            Fill(frame, ix, iy, ix, iy + 1, kGold);
+        }
+    }
+}
+
+// Round skin: dark rim, grey ring, coloured glow ring, fill; cooldown rows dim.
+void RoundSkin(uint16_t* frame, const Rect& r, uint16_t glow, bool pressed, int cd_permille, bool bright) {
+    const int d = std::min(r.w, r.h);
+    const int cx2 = 2 * r.x + d - 1, cy2 = 2 * r.y + d - 1;  // doubled centre
+    const int r2 = d * d;                                     // (2r)^2
+    const int ring_in = (d - 4) * (d - 4), glow_in = (d - 7) * (d - 7);
+    const int cd_rows = d * std::clamp(cd_permille, 0, 1000) / 1000;
+    for (int y = 0; y < d; y++) {
+        const int py = r.y + y;
+        if (py < 0 || py >= kLaneH) continue;
+        for (int x = 0; x < d; x++) {
+            const int dx = 2 * (r.x + x) + 1 - cx2 - 1, dy = 2 * py + 1 - cy2 - 1;
+            const int q = dx * dx + dy * dy;
+            if (q > r2) continue;
+            uint16_t c;
+            if (q > (d - 2) * (d - 2)) {
+                c = kSkinRingDark;
+            } else if (q > ring_in) {
+                c = pressed ? kWhite : kSkinRing;
+            } else if (q > glow_in) {
+                c = y < cd_rows ? kSkinRing : glow;
+            } else {
+                c = y < cd_rows ? kSkinDim : pressed || bright ? kSkinFillOn : kSkinFill;
+            }
+            const int px = r.x + x;
+            if (px >= 0 && px < kLaneW) frame[py * kLaneW + px] = c;
+        }
+    }
+}
+
+void HudBar(uint16_t* frame, int x, int y, int w, int value, int max, uint16_t color, uint16_t hi) {
+    Fill(frame, x - 1, y - 1, x + w, y + 4, kSkinRingDark);
+    Fill(frame, x, y, x + w - 1, y + 3, kBarBack);
+    const int fill = max > 0 ? std::clamp(static_cast<int>(static_cast<int64_t>(value) * w / max), 0, w) : 0;
+    if (fill > 0) {
+        Fill(frame, x, y, x + fill - 1, y + 3, color);
+        Fill(frame, x, y, x + fill - 1, y, hi);
+    }
+}
+
+void CenterText(uint16_t* frame, const Rect& r, const char* text, uint16_t color) {
+    DrawText(frame, kLaneW, kLaneH, r.x + (r.w - TextWidth(text, 1)) / 2, r.y + (r.h - 5) / 2, text, color, 1);
+}
+
+}  // namespace
+
+void ComposeHud(uint16_t* frame, const HudState& h, const LaneAssets& a) {
+    auto pressed = [&](Control c) { return (h.pressed & PressedBit(c)) != 0; };
+    auto icon = [&](art::UiIcon i) -> const Img& { return a.ui[static_cast<int>(i)]; };
+    char text[24];
+    // ---- top corners: zone (left, under the back sign's 12 px), level + wallet (right)
+    DrawText(frame, kLaneW, kLaneH, 4, 4, h.zone_name, kWhite, 1);
+    snprintf(text, sizeof(text), "LV%d", std::clamp(h.level, 1, 999));
+    const int level_w = TextWidth(text, 2);
+    snprintf(text, sizeof(text), "%lu CR", static_cast<unsigned long>(std::min<uint32_t>(h.wallet, 9999999u)));
+    const int cr_w = TextWidth(text, 1);
+    DrawText(frame, kLaneW, kLaneH, kLaneW - 4 - cr_w, 7, text, kGreen, 1);
+    snprintf(text, sizeof(text), "LV%d", std::clamp(h.level, 1, 999));
+    DrawText(frame, kLaneW, kLaneH, kLaneW - 10 - cr_w - level_w, 3, text, kYellow, 2);
+    if (h.buff) Fill(frame, kLaneW - 16 - cr_w - level_w, 6, kLaneW - 13 - cr_w - level_w, 9, kGreen);
+    // ---- D-pad
+    for (int d = 1; d <= 4; d++) {
+        const controls::Dir dir = static_cast<controls::Dir>(d);
+        const Rect key = controls::DpadKey(dir);
+        const bool on = pressed(Control::kDpad) && h.dir == dir;
+        SquareSkin(frame, key, on, 0);
+        static constexpr art::UiIcon kArrow[5] = {art::UiIcon::kArrowRight, art::UiIcon::kArrowLeft,
+                                                  art::UiIcon::kArrowRight, art::UiIcon::kArrowUp,
+                                                  art::UiIcon::kArrowDown};
+        BlitFit(frame, icon(kArrow[d]), controls::InnerOf(key, false), on ? 1 : 0, false);
+    }
+    Fill(frame, controls::kDpadCx - 3, controls::kDpadCy - 3, controls::kDpadCx + 2, controls::kDpadCy + 2, kSkinRing);
+    // ---- bars (a darkened plate keeps them readable on a bright map)
+    const Rect& b = controls::kBars;
+    Darken(frame, b.x - 2, b.y - 2, b.x + b.w + 1, b.y + b.h + 1, 1);
+    DrawText(frame, kLaneW, kLaneH, b.x, b.y + 1, "HP", kRed, 1);
+    DrawText(frame, kLaneW, kLaneH, b.x, b.y + 11, "MP", art::Rgb(0x3FA9FF), 1);
+    DrawText(frame, kLaneW, kLaneH, b.x, b.y + 21, "XP", kYellow, 1);
+    const int bx = b.x + 14, bw = b.w - 14;
+    HudBar(frame, bx, b.y + 1, bw, h.hp, std::max(1, h.max_hp), h.hp * 4 <= h.max_hp ? art::Rgb(0xFF9F1C) : art::Rgb(0xE53935),
+           art::Rgb(0xFF8A80));
+    HudBar(frame, bx, b.y + 11, bw, h.mp, std::max(1, h.max_mp), art::Rgb(0x1E88E5), art::Rgb(0x82B1FF));
+    HudBar(frame, bx, b.y + 21, bw, static_cast<int>(std::min<uint32_t>(h.exp, 1u << 30)),
+           static_cast<int>(std::min<uint32_t>(std::max<uint32_t>(1, h.exp_next), 1u << 30)), art::Rgb(0xF9A825),
+           art::Rgb(0xFFE082));
+    // ---- quick bar: SKILL, HP, MP, MENU (icon above, micro text below: never overlapping)
+    for (int i = 0; i < controls::kSlots; i++) {
+        const Control c = controls::kSlotControl[i];
+        const Rect skin = controls::SlotSkin(i);
+        const bool on = pressed(c);
+        int cd = 0;
+        bool dim = false;
+        uint16_t tc = kWhite;
+        art::UiIcon ic = art::UiIcon::kMenu;
+        if (c == Control::kSkill) {
+            cd = h.skill_cd > 0 ? h.skill_cd * 1000 / std::max(1, h.skill_cd_max) : 0;
+            ic = art::UiIcon::kSkill;
+            dim = h.mp < h.skill_mp;
+            snprintf(text, sizeof(text), "%dMP", std::clamp(h.skill_mp, 0, 99));
+            tc = dim ? art::Rgb(0x5A6A8A) : art::Rgb(0x82B1FF);
+        } else if (c == Control::kHpPotion || c == Control::kMpPotion) {
+            const int n = c == Control::kHpPotion ? h.hp_pots : h.mp_pots;
+            ic = c == Control::kHpPotion ? art::UiIcon::kPotionHp : art::UiIcon::kPotionMp;
+            dim = n <= 0;
+            snprintf(text, sizeof(text), "X%d", std::clamp(n, 0, 999));
+            tc = dim ? art::Rgb(0x5A6A8A) : kWhite;
+        } else {
+            snprintf(text, sizeof(text), "MENU");
+            tc = kMagenta;
+        }
+        SquareSkin(frame, skin, on, cd);
+        BlitFit(frame, icon(ic), controls::SlotIconArea(skin), on ? 1 : 0, dim);
+        CenterText(frame, controls::SlotTextArea(skin), text, tc);
+        if (c == Control::kMenu && h.badge) Fill(frame, skin.x + skin.w - 7, skin.y + 3, skin.x + skin.w - 4, skin.y + 6, kYellow);
+    }
+    // ---- action buttons (round, icon only)
+    const int evade_cd = h.evade_cd > 0 ? h.evade_cd * 1000 / std::max(1, h.evade_cd_max) : 0;
+    RoundSkin(frame, controls::kJumpSkin, kGlowJump, pressed(Control::kJump), 0, h.airborne && h.double_jump);
+    BlitFit(frame, icon(art::UiIcon::kJump), controls::InnerOf(controls::kJumpSkin, true),
+            pressed(Control::kJump) ? 1 : 0, false);
+    RoundSkin(frame, controls::kEvadeSkin, kGlowEvade, pressed(Control::kEvade), evade_cd, false);
+    BlitFit(frame, icon(art::UiIcon::kEvade), controls::InnerOf(controls::kEvadeSkin, true),
+            pressed(Control::kEvade) ? 1 : 0, evade_cd > 0);
+    RoundSkin(frame, controls::kAttackSkin, kGlowAttack, pressed(Control::kAttack), 0, false);
+    BlitFit(frame, icon(art::UiIcon::kSword), controls::InnerOf(controls::kAttackSkin, true),
+            pressed(Control::kAttack) ? 1 : 0, false);
 }
 
 }  // namespace rpg::render
+
