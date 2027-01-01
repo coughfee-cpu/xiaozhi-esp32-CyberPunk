@@ -663,7 +663,7 @@ void RpgPage::BuildZone() {
         here = eng.zone();
         for (int z = 0; z < v2::kZones; z++) {
             open[z] = eng.CanTravel(z, why, sizeof(why));
-            snprintf(reasons[z], sizeof(reasons[z]), "%s", why);
+            snprintf(reasons[z], sizeof(reasons[z]), "%.23s", why);
         }
     });
     for (int z = 0; z < v2::kZones; z++) {
@@ -671,9 +671,9 @@ void RpgPage::BuildZone() {
         if (z == here) {
             snprintf(text, sizeof(text), "> %s  (you are here)", zd.name);
         } else if (zd.is_safe_zone) {
-            snprintf(text, sizeof(text), "%s  (safe)%s%s", zd.name, open[z] ? "" : "  ", open[z] ? "" : reasons[z]);
+            snprintf(text, sizeof(text), "%s  (safe)%s%.23s", zd.name, open[z] ? "" : "  ", open[z] ? "" : reasons[z]);
         } else {
-            snprintf(text, sizeof(text), "%s  Lv %d-%d%s%s", zd.name, zd.min_lvl, zd.max_lvl, open[z] ? "" : "  ",
+            snprintf(text, sizeof(text), "%s  Lv %d-%d%s%.23s", zd.name, zd.min_lvl, zd.max_lvl, open[z] ? "" : "  ",
                      open[z] ? "" : reasons[z]);
         }
         // Closed rows stay tappable: Travel() explains why in the log.
@@ -805,7 +805,7 @@ void RpgPage::UpdateHud() {
         hud_cls_ = cls;
         // The first word of the class skill fits 100 px.
         char name[16];
-        snprintf(name, sizeof(name), "%s", ClassOf(static_cast<PlayerClass>(cls / 4)).skill.name);
+        snprintf(name, sizeof(name), "%.15s", ClassOf(static_cast<PlayerClass>(cls / 4)).skill.name);
         if (char* sp = strchr(name, ' ')) *sp = 0;
         lv_label_set_text(btn_label_[2], name);
     }
