@@ -762,6 +762,7 @@ void CyberdeckDisplay::SetupUI() {
         static_cast<CyberdeckDisplay*>(lv_timer_get_user_data(t))->OnRpgTick();
         NoteTimer(framepolicy::TimerId::kRpg, t0);
     }, RpgPage::kTickMs, this);
+    rpg_page_.SetTimer(rpg_timer_);  // PR #75: a lift composes at once
     UpdateMp3TimerLocked();
 }
 
@@ -1158,7 +1159,7 @@ static std::string __attribute__((noinline)) RpgArtDiag(RpgPage& page) {
                      rc.missing(), rc.rejected(), rc.map_text(), rc.aliases());
     // PR #72: stage times of the page tick + recovered lost releases.
     if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) n += page.profile().Format(buf + n, sizeof(buf) - n);
-    if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) n += snprintf(buf + n, sizeof(buf) - n, ", lost releases %d", page.stuck_releases());
+    if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) n += snprintf(buf + n, sizeof(buf) - n, ", lost releases %d fresh %d", page.stuck_releases(), page.fresh_releases());
     // PR #73: movement counters since the last line (screen-against must stay
     // 0: the hero never slides against the held key; vx-against = knockback).
     const rpg::MoveStats m = page.TakeMoveStats();
@@ -2191,6 +2192,12 @@ void CyberdeckDisplay::OnSleepCheck() {
     }
     auto& app = Application::GetInstance();
 
+    // PR #75 (rule 63): the codec owns the live volume. A committed change from
+    // anywhere (SET slider, SD restore, the assistant's set_volume tool) bumps
+    // its generation; the cfg copy (SD mirror) and the SET slider follow here,
+    // so the slider never shows a stale value and nothing else scales it.
+    SyncVolumeFromCodec();
+
     // Settings restored from the microSD mirror (SaveMirror) after an NVS wipe:
     // apply the brightness (unless locked: the wake fade uses the new level)
     // and refresh the SET tab widgets.
@@ -2699,16 +2706,38 @@ void CyberdeckDisplay::QueueVolume(int value, bool commit) {
         int v = pending_volume_.load();
         bool save = pending_volume_commit_.exchange(false);
         // This board's codec is CyberdeckAudioCodec, a BoxAudioCodec.
-        auto codec = static_cast<BoxAudioCodec*>(Board::GetInstance().GetAudioCodec());
+        auto codec = static_cast<CyberdeckAudioCodec*>(Board::GetInstance().GetAudioCodec());
         if (codec == nullptr) {
             return;
         }
         if (save) {
-            codec->SetOutputVolume(v);  // also saves "audio/output_volume"
+            codec->SetOutputVolumeFor(v, "SET slider");  // also saves "audio/output_volume"
         } else {
             codec->ApplyOutputVolume(v);
         }
     });
+}
+
+void CyberdeckDisplay::SyncVolumeFromCodec() {
+    auto codec = static_cast<CyberdeckAudioCodec*>(Board::GetInstance().GetAudioCodec());
+    if (codec == nullptr) {
+        return;
+    }
+    const uint32_t gen = codec->volume_gen();
+    const int live = codec->output_volume();
+    auto& settings = CyberdeckSettings::GetInstance();
+    const int copy = static_cast<int>(settings.Get().volume);
+    if (gen == volume_gen_seen_ && copy == live) {
+        return;
+    }
+    volume_gen_seen_ = gen;
+    if (copy != live) {
+        ESP_LOGI(TAG, "Volume copy for the SD mirror: %d -> %d (follows the codec)", copy, live);
+        settings.SetVolume(live);  // memory only; the debounced NVS flush writes it
+    }
+    if (setup_ui_called_) {
+        RefreshSettingsWidgets();
+    }
 }
 
 void CyberdeckDisplay::OnTimeoutClicked(lv_event_t* e) {

@@ -128,6 +128,7 @@ private:
     // Touch pressed or a scroll in progress (LVGL task); also stored in ui_busy_.
     bool RefreshUiBusyLocked();
     // Apply a volume off the LVGL task (coalesced); `commit` also saves it.
+    void SyncVolumeFromCodec();  // PR #75: SET slider + cfg copy follow the codec
     void QueueVolume(int value, bool commit);
     void EnterSleep(const char* reason);
     void ExitSleepLocked(const char* source = "?");
@@ -239,6 +240,7 @@ private:
     std::atomic<bool> status_deferred_all_{false};
     bool temp_steps_due_ = false;
     int64_t last_volume_preview_us_ = 0;
+    uint32_t volume_gen_seen_ = 0;  // CyberdeckAudioCodec::volume_gen() last applied
     std::atomic<int> pending_volume_{70};
     std::atomic<bool> pending_volume_commit_{false};
     std::atomic<bool> volume_apply_queued_{false};

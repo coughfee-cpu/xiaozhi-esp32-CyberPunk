@@ -1452,7 +1452,7 @@ private:
                 display_->ReapplySettings();
             }
             if (volume >= 0) {
-                GetAudioCodec()->SetOutputVolume(volume);
+                static_cast<CyberdeckAudioCodec*>(GetAudioCodec())->SetOutputVolumeFor(volume, "SD settings restore");
             }
         });
         TamaCache::GetInstance().StartPreload(sd);  // SD art -> PSRAM (Tier 1 then Tier 2), off LVGL
