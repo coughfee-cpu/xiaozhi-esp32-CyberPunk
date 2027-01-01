@@ -126,7 +126,7 @@ class RpgWiringTest(unittest.TestCase):
     def test_idle_conditions(self):
         tick = body(board("rpg_page.cc"), "void RpgPage::Tick()")
         self.assertIn("framepolicy::IdleBlockOf(wake_ok_, false, since_touch_ms_, combat_,", tick)
-        self.assertIn("walking || held_dir_ != 0 || fx_.Busy(), drawer_open_);", tick)
+        self.assertIn("walking || held_dir_ != 0 || held_vert_ != 0 || fx_.Busy(), drawer_open_);", tick)
         # The throttle sits after the drawer early-return: drawer open = no compose anyway.
         self.assertLess(tick.index("if (drawer_open_) return;"), tick.index("compose_.Due(idle_redraw())"))
         self.assertIn("rpg_page_.SetIdleInputs(WakeWordListening(), lv_tick_elaps(rpg_page_.scene_touch_ms()));",
@@ -150,7 +150,7 @@ class DiagAndGuardrailTest(unittest.TestCase):
         cfg = board("config.h")
         self.assertRegex(cfg, r"#define LCD_SLEEP_ON_LOCK\s+0")
         self.assertIn("constexpr uint16_t kSaveVersion = 8;", board("tama_engine.h"))
-        self.assertIn("constexpr uint16_t kSaveVersion = 2;", board("rpg_save.h"))
+        self.assertIn("constexpr uint16_t kSaveVersion = 3;", board("rpg_save.h"))
         cfgjson = board("config.json")
         self.assertNotIn("GPIO_RESET_WORKAROUND", cfgjson)
         self.assertIn("CONFIG_PM_POWER_DOWN_CPU_IN_LIGHT_SLEEP=n", cfgjson)

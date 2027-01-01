@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstring>
 
-#include "rpg_data.h"
+#include "rpg_art_looks.h"
 #include "rpg_hero_art.h"
 
 namespace rpg::art {

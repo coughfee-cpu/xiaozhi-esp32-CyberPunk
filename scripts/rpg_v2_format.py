@@ -16,7 +16,9 @@ Only the standard library is needed. Converted files belong on the card
 (/sdcard/rpg_assets/...), never in the repository.
 """
 
+import os
 import struct
+import sys
 
 SPRITE_MAGIC = b"RPGS"
 SPRITE_VERSION = 1
@@ -29,6 +31,11 @@ ASSET_ROOT = "/sdcard/rpg_assets"
 ITEM_PREFIX = {"vanguard": "w_van_", "striker": "w_str_", "cipher": "w_cip_", "ghost": "w_gho_",
                "consumable": "c_"}
 ITEMS_PER_CLASS = 100
+# PR B (rpg_index.h): hero / mob / npc sprite names.
+HERO_FILES = (["h_novice.bin"] + ["h_%s_%d.bin" % (k, t) for k in ("van", "str", "cip", "gho") for t in range(4)])
+NPC_KEYS = ("merchant", "blacksmith", "alchemist", "trainer", "elder", "storage", "guard", "gatekeeper", "medic",
+            "merchant_r")
+MOB_FILES = ["mob_%d_%d.bin" % (r, n) for r in range(1, 7) for n in range(1, 4)]
 REGION_MAPS = (4, 4, 4, 4, 4, 3)  # hunting maps per region (23)
 HUNT_MAP_IDS = ["map_%d_%d" % (r + 1, n + 1) for r, count in enumerate(REGION_MAPS) for n in range(count)]
 SAFE_ZONE_IDS = ["hub_city"] + ["camp_%d" % (r + 1) for r in range(len(REGION_MAPS))]
@@ -113,3 +120,49 @@ def map_path(zone_id):
     if zone_id not in HUNT_MAP_IDS and zone_id not in SAFE_ZONE_IDS:
         raise FormatError("unknown zone %s" % zone_id)
     return "%s/maps/%s.bin" % (ASSET_ROOT, zone_id)
+
+
+def check_tree(root):
+    """Validate every file under an rpg_assets/ copy. Returns (ok, problems)."""
+    ok, problems = 0, []
+    for dirpath, _dirs, files in os.walk(root):
+        for name in sorted(files):
+            if not name.endswith(".bin"):
+                continue
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            with open(path, "rb") as f:
+                data = f.read()
+            try:
+                if rel.startswith("maps/"):
+                    if len(data) != MAP_BYTES:
+                        raise FormatError("a map must be exactly %d bytes" % MAP_BYTES)
+                    if name[:-4] not in HUNT_MAP_IDS and name[:-4] not in SAFE_ZONE_IDS:
+                        raise FormatError("unknown zone id")
+                else:
+                    decode_sprite(data)
+                    known = ((rel.startswith("hero/") and name in HERO_FILES) or
+                             (rel.startswith("mobs/") and name in MOB_FILES) or
+                             (rel.startswith("npcs/") and name[4:-4] in NPC_KEYS) or
+                             rel.startswith("items/") or rel.startswith("ui/"))
+                    if not known:
+                        raise FormatError("valid RPGS, but the firmware never loads this name")
+                ok += 1
+            except FormatError as e:
+                problems.append("%s: %s" % (rel, e))
+    return ok, problems
+
+
+def main(argv):
+    if len(argv) != 3 or argv[1] != "check":
+        print("usage: python3 scripts/rpg_v2_format.py check <path/to/rpg_assets>")
+        return 2
+    ok, problems = check_tree(argv[2])
+    for p in problems:
+        print("BAD  " + p)
+    print("%d file(s) ok, %d problem(s)" % (ok, len(problems)))
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -3,311 +3,218 @@
 
 #include <cstdint>
 
+#include "rpg_loot_types.h"
+#include "rpg_save.h"
 #include "rpg_types.h"
+#include "rpg_world_defs.h"
 
-// [ RPG ] data tables (Phase 4A zones, jobs, skills, foes, loot; Phase 4B
-// tiers, life skills, recipes, weather, aging, chests, events, Safehouse). Pure C++,
-// host-tested. Every name is original; consumables are halal (no pork, ham,
-// gelatin or alcohol: scripts/tests/test_cyberdeck_rpg.py greps this file).
+// [ RPG ] v2 data tables (PR B): classes and their 3-tier chains, physics,
+// monsters per region, NPC roles, the EXP curve, weapon power and the
+// consumables. Pure C++, host-tested. Every name is original; consumables are
+// halal (no pork, gelatin or alcohol: scripts/tests/test_cyberdeck_rpg.py
+// greps this file).
 namespace rpg {
 
 // ------------------------------------------------------------------ timing
-constexpr int kStepMs = 20;          // fixed simulation step
-constexpr int kTelegraphMs = 1200;   // every enemy attack is announced this long
-constexpr int kRecoverMs = 700;      // after a strike (or a countered telegraph)
-constexpr int kDashCooldownMs = 1500;
-constexpr int kDashIframeMs = 450;   // a strike landing inside is dodged
-constexpr int kAttackCooldownMs = 350;
-constexpr int kAutoAttackMs = 900;   // auto-attack cadence while engaged
-constexpr int kDeathMs = 500;        // fade-out before a slot is free
-constexpr int kCounterPct = 250;     // counter-crit damage (% of ATK)
+constexpr int kStepMs = 20;           // fixed simulation step
+constexpr int kMaxFrameMs = 250;      // Update() clamps a stall (no spiral)
+constexpr int kAttackCooldownMs = 420;
+constexpr int kAttackAnimMs = 260;
+constexpr int kEvadeCooldownMs = 1800;
+constexpr int kEvadeIframeMs = 350;   // mob contact damage is ignored inside
+constexpr int kEvadeDashMs = 200;     // the burst of speed inside the i-frames
+constexpr int kHurtIframeMs = 800;    // after a hit (knock-back, blink)
+constexpr int kCoyoteMs = 100;        // a jump still counts this long after a ledge
+constexpr int kJumpBufferMs = 100;    // a jump pressed this early fires on landing
+constexpr int kDropThroughMs = 250;   // one-way platforms ignored after DOWN + JUMP
+constexpr int kMobRespawnMinMs = 4000;
+constexpr int kMobRespawnMaxMs = 8000;
+constexpr int kMobDeathMs = 400;      // fade-out before a slot waits to respawn
+constexpr int kMobAttackCdMs = 1100;  // contact damage at most this often per mob
+constexpr int kLootBounceMs = 450;    // a drop hops before the magnet can take it
+constexpr int kLootSweepMs = 2000;    // ... and flies to the player after this long
+constexpr int kLootDespawnMs = 30000; // a drop left on the ground (bag full)
 
-// ------------------------------------------------------------------ lane
-constexpr int kLaneViewW = 430;      // the visible strip (page)
-constexpr int kWalkPxPerS = 90;
-constexpr int kStride = 80;          // one edge tap walks this far
-constexpr int kReach = 48;           // talk / loot distance
-constexpr int kMeleeGap = 44;        // enemies stop this far from the player
-constexpr int kAggro = 240;          // enemies start marching inside this
-constexpr int kLaneMargin = 24;      // the player never leaves [margin, len - margin]
-constexpr int kMaxThings = 16;
+// ------------------------------------------------------------------ physics
+// Positions are milli-pixels (int32), velocities milli-pixels per second.
+// Screen-style y: down is +, the feet line of the ground is kGroundY.
+constexpr int kGroundY = 134;         // == rpg::art::kFeetY
+constexpr int kViewW = 430;           // the visible lane (page)
+constexpr int kWalkSpeed = 96000;
+constexpr int kAirControlPct = 85;
+constexpr int kGravity = 1500000;     // px / s^2 * 1000
+constexpr int kJumpSpeed = 440000;    // apex ~64 px
+constexpr int kDoubleJumpSpeed = 380000;
+constexpr int kMaxFall = 620000;
+constexpr int kClimbSpeed = 64000;
+constexpr int kEvadeSpeed = 260000;
+constexpr int kKnockback = 140000;
+constexpr int kHeroHalfW = 7;         // hit box: 14 x 28 px above the feet
+constexpr int kHeroH = 28;
+constexpr int kLadderGrab = 8;        // |dx| to grab a ladder / rope
+constexpr int kMagnetPx = 72;         // loot flies to the player inside this
+constexpr int kCollectPx = 10;
+constexpr int kLootFlySpeed = 260000;
+constexpr int kTalkPx = 40;           // NPC / portal reach
+constexpr int kMapMargin = 12;        // the player never leaves [margin, width - margin]
 
-// ------------------------------------------------------------------ zones
-struct ZoneInfo {
-    const char* name;
-    int8_t destination;   // index into tama::kDestinationNames (same place)
-    uint8_t min_level;    // Metro gate
-    uint8_t max_level;    // recommended range end (foes scale inside it)
-    int8_t needs_boss;    // zone whose boss must have fallen first (-1: none)
-    int8_t boss;          // Foe of this zone's boss (-1: none)
-    bool elites;          // every foe here is an elite (Sky-Spire)
-    uint16_t length;      // lane length in px
-    Foe pool[3];          // the patrol's foes (hub: unused)
-    uint32_t sky, far, mid, neon_a, neon_b, ground;  // procedural parallax palette
+// ------------------------------------------------------------------ levels
+constexpr int kMaxLevel = v2::kMaxLevel;  // 120
+// Experience to the next level.
+constexpr uint32_t ExpToNext(int level) {
+    const uint32_t l = static_cast<uint32_t>(level < 1 ? 1 : level);
+    return 12u + l * 10u + l * l * 4u;
+}
+constexpr int kApPerLevel = 5;
+constexpr int kSpPerLevel = 1;
+constexpr uint16_t kMaxStat = 999;
+
+// ------------------------------------------------------------------ classes
+// job_tier 0 = Novice (any class's Common weapons), 1..3 = the class chain.
+constexpr uint8_t kTierLevel[kJobTiers] = {1, 10, 30, 60};
+// Derived bonuses of a tier (never stored: the save keeps only job_tier).
+constexpr uint16_t kTierMainStat[kJobTiers] = {0, 10, 25, 45};  // + the class's main stat
+constexpr uint16_t kTierHp[kJobTiers] = {0, 40, 120, 260};
+constexpr uint16_t kTierMp[kJobTiers] = {0, 20, 60, 130};
+constexpr uint8_t kTierSkillPct[kJobTiers] = {100, 125, 155, 190};  // skill damage scale
+constexpr int kDoubleJumpTier = 1;
+
+struct Anchor {
+    int8_t x;  // weapon grip, sprite px from the hero's bottom-centre (facing right)
+    int8_t y;  // negative = up
 };
 
-inline constexpr ZoneInfo kZoneTable[kZones] = {
-    {"Neon Alley", 0, 1, 50, -1, -1, false, 900,
-     {Foe::kStreetPunk, Foe::kStreetPunk, Foe::kStreetPunk},
-     0x0A0820, 0x1A1440, 0x241A50, 0xFF2E97, 0x00F0FF, 0x2A2238},
-    {"Akiba Grid", 1, 1, 10, -1, static_cast<int8_t>(Foe::kScrapGoliath), false, 1400,
-     {Foe::kStreetPunk, Foe::kRogueDrone, Foe::kStreetPunk},
-     0x120A28, 0x2A1A50, 0x3A2468, 0xC040FF, 0xFFD23F, 0x30283C},
-    {"Undercity Sewer", 4, 8, 18, 1, -1, false, 1400,
-     {Foe::kMireCrawler, Foe::kStreetPunk, Foe::kNetSpecter},
-     0x04100C, 0x0C2418, 0x123020, 0x39FF88, 0x6AFF3A, 0x1A2A20},
-    {"Chrome Docks", 2, 15, 25, -1, static_cast<int8_t>(Foe::kDeadGridWarden), false, 1500,
-     {Foe::kExoTrooper, Foe::kRogueDrone, Foe::kNetSpecter},
-     0x060C1C, 0x10203C, 0x182C50, 0x5AA8FF, 0xFF9F1C, 0x1E2632},
-    {"Sky-Spire", 3, 25, 50, 3, -1, true, 1500,
-     {Foe::kOverloadRogue, Foe::kExoTrooper, Foe::kNetSpecter},
-     0x1A1030, 0x302050, 0x483070, 0xFFF0C0, 0x00F0FF, 0x3A3050},
-};
-
-// ------------------------------------------------------------------ jobs
-struct Skill {
+struct SkillInfo {
     const char* name;
+    uint8_t mp;
     uint16_t cooldown_ms;
-    uint16_t mult_pct;     // damage per hit (% of ATK), 0: no direct damage
-    uint8_t hits;
-    bool aoe;              // every engaged enemy
-    uint16_t stun_ms;      // cancels a telegraph
-    uint8_t heal_pct;      // % of max HP
-    uint8_t dot_pct;       // % of ATK per second ...
-    uint16_t dot_ms;       // ... for this long (Techie turret: the player's)
-    uint16_t crit_buff_ms; // +kSkillCritBuff % crit for this long
-};
-constexpr int kSkillCritBuff = 25;
-
-struct JobInfo {
-    const char* tiers[kTiers];  // Tier 1 (4A) / Tier 2 (Lv 10) / Tier 3 (Lv 25)
-    int8_t hp_bonus;
-    int8_t atk_bonus;
-    uint8_t crit_pct;
-    Skill skill[2];
-};
-constexpr uint8_t kTierLevel[kTiers] = {1, 10, 25};
-constexpr bool kTierActive[kTiers] = {true, true, true};  // Phase 4B: promotions at Lv 10 / 25
-// Per-tier growth (cumulative, never reset by a promotion or a job swap).
-constexpr int16_t kTierHp[kTiers] = {0, 14, 32};
-constexpr int8_t kTierAtk[kTiers] = {0, 3, 7};
-constexpr int8_t kTierCrit[kTiers] = {0, 2, 5};
-constexpr uint8_t kTierSkillMultPct[kTiers] = {100, 125, 150};  // SK1 / SK2 damage, heal, DoT, stun
-constexpr uint8_t kTierSkillCdPct[kTiers] = {100, 90, 80};      // ... and cooldown
-inline constexpr const char* kTierSkillSuffix[kTiers] = {"", "+", "++"};
-constexpr int kPrestigeMax = 4;  // COLOSSEUM trophies: +1 ATK each from Tier 2 (a bonus, never a lock)
-
-inline constexpr JobInfo kJobTable[kJobs] = {
-    {{"Merc", "Chrome Solo", "Cyber-Reaper"}, 12, 3, 8,
-     {{"Power Slash", 5000, 220, 1, false, 0, 0, 0, 0, 0},
-      {"Reflex Surge", 12000, 90, 3, false, 0, 0, 0, 0, 4000}}},
-    {{"Decker", "Grid Ghost", "Dead-Grid Architect"}, 0, 2, 10,
-     {{"Short Circuit", 6000, 140, 1, false, 1500, 0, 0, 0, 0},
-      {"Daemon Swarm", 14000, 120, 1, true, 0, 0, 0, 0, 0}}},
-    {{"Techie", "Cyber-Smith", "Mech-Warden"}, 6, 1, 6,
-     {{"Auto-Turret", 9000, 0, 0, false, 0, 0, 60, 5000, 0},
-      {"EMP Mine", 14000, 60, 1, true, 2000, 0, 0, 0, 0}}},
-    {{"Medtech", "Bio-Hacker", "Trauma Sovereign"}, 8, 0, 6,
-     {{"Nano Patch", 8000, 0, 0, false, 0, 35, 0, 0, 0},
-      {"Toxin Dart", 10000, 80, 1, false, 0, 0, 50, 6000, 0}}},
-    {{"Scav", "Alley Fixer", "Night-Kingpin"}, 4, 2, 12,
-     {{"Scrap Toss", 5000, 180, 1, false, 0, 0, 0, 0, 0},
-      {"Lucky Find", 15000, 100, 1, false, 0, 0, 0, 0, 6000}}},
+    uint16_t mult_pct;   // % of ATK per target
+    uint8_t range;       // px in front of the hero
+    bool aoe;            // every mob in range, else the nearest
 };
 
-// ------------------------------------------------------------------ foes
-struct FoeInfo {
+struct ClassInfo {
+    const char* titles[kJobTiers];  // job_tier 0..3
+    const char* key;                // SD file key: h_<key>_<tier>.bin
+    Stat main;
+    v2::ItemClass weapon;           // the class's weapons (Novice: none of its own)
+    uint32_t color;                 // HUD / trim accent
+    uint8_t reach;                  // unarmed attack reach (px)
+    bool ranged;                    // attacks fire a visible shot (render only)
+    Anchor anchor[kJobTiers];       // weapon grip per tier
+    bool layer_behind;              // weapon drawn behind the body while idle
+    SkillInfo skill;
+    uint8_t look;                   // rpg::look::Job outfit for the procedural art
+};
+
+inline constexpr ClassInfo kClassTable[kPlayerClasses] = {
+    {{"Novice", "Novice", "Novice", "Novice"}, "novice", Stat::kStr, v2::ItemClass::kConsumable, 0xE8F7FF, 28,
+     false, {{7, -13}, {7, -13}, {7, -13}, {7, -13}}, false,
+     {"Rally Swing", 4, 3000, 160, 40, false}, 0},
+    {{"Novice", "Vanguard", "Ironclad", "Aegis Lord"}, "van", Stat::kStr, v2::ItemClass::kVanguard, 0xFF3B3B, 36,
+     false, {{7, -13}, {8, -14}, {8, -15}, {9, -16}}, false,
+     {"Shield Rush", 8, 5000, 220, 60, true}, 0},
+    {{"Novice", "Striker", "Deadeye", "Storm Ranger"}, "str", Stat::kDex, v2::ItemClass::kStriker, 0x39FF14, 150,
+     true, {{7, -13}, {9, -14}, {9, -14}, {10, -15}}, false,
+     {"Piercing Volley", 8, 5000, 180, 180, true}, 4},
+    {{"Novice", "Cipher", "Arcanist", "Grand Oracle"}, "cip", Stat::kInt, v2::ItemClass::kCipher, 0x3DA5FF, 120,
+     true, {{7, -13}, {6, -15}, {6, -16}, {6, -17}}, true,
+     {"Arc Burst", 10, 6000, 200, 120, true}, 1},
+    {{"Novice", "Ghost", "Nightblade", "Phantom Reaper"}, "gho", Stat::kLuk, v2::ItemClass::kGhost, 0xC040FF, 30,
+     false, {{7, -13}, {8, -12}, {8, -12}, {9, -13}}, false,
+     {"Shadow Flurry", 7, 4000, 280, 44, false}, 2},
+};
+inline constexpr const char* kStatNames[kStats] = {"STR", "DEX", "INT", "LUK"};
+
+// Weapon reach by weapon class (Vanguard, Striker, Cipher, Ghost).
+inline constexpr uint8_t kWeaponReach[v2::kWeaponClasses] = {38, 150, 120, 32};
+// Weapon power: rarity base + the number's place inside its band.
+inline constexpr uint8_t kRarityPower[v2::kRarities] = {6, 12, 20, 30, 44, 62};
+constexpr int WeaponPower(v2::ItemId id) {
+    if (!v2::ItemValid(id) || !v2::IsWeapon(id.cls)) return 0;
+    const int r = static_cast<int>(v2::RarityOfNum(id.num));
+    return kRarityPower[r] + (id.num - v2::kRarityBands[r].first);
+}
+inline constexpr const char* kWeaponNoun[v2::kWeaponClasses] = {"Blade", "Rifle", "Staff", "Dagger"};
+inline constexpr uint32_t kRarityColor[v2::kRarities] = {0x9AA0A8, 0x39FF14, 0x3DA5FF, 0xC040FF, 0xFFD23F,
+                                                         0xFF3B3B};
+
+// Consumables (c_001..c_100): numbers divisible by 3 restore MP, the rest HP,
+// by the rarity band. All halal.
+inline constexpr const char* kHpItemNames[v2::kRarities] = {"Rice Ball", "Fruit Tonic", "Herbal Elixir",
+                                                           "Vital Serum", "Phoenix Tea", "Starlight Nectar"};
+inline constexpr const char* kMpItemNames[v2::kRarities] = {"Mint Water", "Focus Tea", "Mind Tonic",
+                                                           "Clarity Serum", "Aether Drops", "Celestial Dew"};
+inline constexpr uint8_t kRestorePct[v2::kRarities] = {20, 30, 45, 60, 80, 100};
+constexpr bool RestoresMp(int num) { return num % 3 == 0; }
+constexpr int kGiftAffection = 15;  // GIVE ANYA a consumable
+
+// ------------------------------------------------------------------ mobs
+struct MobInfo {
     const char* name;
-    const char* strike;      // the telegraphed attack
-    uint16_t hp;             // at level 1
-    uint8_t atk;             // at level 1
-    uint8_t speed;           // px / s while marching
-    uint16_t ready_ms;       // wait between strikes (before the telegraph)
-    uint16_t exp;
-    uint8_t coins;           // credits per kill (shared wallet, earn::kRpg)
-    bool elite;              // counts for the Relic pity, always drops loot
-    bool boss;
-    uint8_t scale;           // drawn 32 x 32 at this scale
-    uint32_t tint;           // telegraph / FX colour
+    uint8_t look;      // rpg::look::Foe body
+    uint16_t hp;       // at the map's min level
+    uint8_t atk;
+    uint8_t speed;     // px / s patrol
+    uint8_t exp;
+    uint8_t coins;     // shared wallet (earn::kRpg), per kill
+    uint8_t half_w;    // hit box
+    uint8_t h;
 };
-
-inline constexpr FoeInfo kFoeTable[kFoeKinds] = {
-    {"Street Punk", "Pipe Lunge", 30, 5, 40, 1800, 8, 2, false, false, 2, 0xFF3B3B},
-    {"Rogue Drone", "Laser Sweep", 26, 6, 50, 2000, 9, 2, false, false, 2, 0xFF9F1C},
-    {"Mire Crawler", "Acid Spit", 40, 6, 25, 2200, 10, 3, false, false, 2, 0x39FF88},
-    {"Exo Trooper", "Shield Bash", 60, 8, 30, 2400, 14, 4, false, false, 2, 0x5AA8FF},
-    {"Net-Specter", "Signal Burst", 34, 7, 45, 1900, 12, 3, false, false, 2, 0xC040FF},
-    {"Overload Rogue", "Reflex Surge", 90, 10, 60, 1600, 30, 8, true, false, 2, 0x00F0FF},
-    {"Scrapyard Goliath", "Scrap Slam", 260, 12, 20, 2600, 120, 40, true, true, 3, 0xFFD23F},
-    {"Dead-Grid Warden MK-IV", "Purge Beam", 420, 18, 20, 2400, 220, 60, true, true, 3, 0xFF2E97},
+constexpr int kMobsPerRegion = 3;
+inline constexpr MobInfo kMobTable[v2::kRegions][kMobsPerRegion] = {
+    {{"Alley Rat-Bot", 0, 24, 4, 28, 6, 1, 9, 20}, {"Pigeon Drone", 1, 20, 5, 36, 7, 1, 8, 18},
+     {"Scrap Crawler", 2, 32, 5, 20, 8, 2, 10, 16}},
+    {{"Moss Sprite", 4, 60, 9, 30, 14, 2, 8, 20}, {"Bark Beetle", 2, 80, 10, 22, 16, 2, 11, 16},
+     {"Vine Stalker", 0, 70, 11, 34, 17, 3, 9, 24}},
+    {{"Dust Scorpion", 2, 140, 16, 30, 26, 3, 11, 16}, {"Rust Golem", 3, 190, 18, 18, 30, 4, 11, 26},
+     {"Sand Wisp", 4, 120, 17, 40, 28, 3, 8, 20}},
+    {{"Frost Drone", 1, 240, 24, 38, 42, 4, 8, 18}, {"Ice Shell", 3, 320, 26, 16, 48, 5, 11, 24},
+     {"Cryo Specter", 4, 260, 27, 34, 46, 5, 8, 22}},
+    {{"Sludge Crawler", 2, 380, 33, 22, 64, 6, 11, 16}, {"Lab Sentinel", 5, 440, 36, 30, 70, 6, 9, 26},
+     {"Void Spark", 4, 360, 35, 44, 66, 6, 8, 20}},
+    {{"Sky Sentinel", 5, 560, 44, 34, 90, 8, 9, 26}, {"Clockwork Knight", 3, 680, 48, 22, 100, 9, 11, 26},
+     {"Star Wisp", 4, 520, 46, 46, 94, 8, 8, 20}},
 };
-
-// ------------------------------------------------------------------ loot
-// Drop weights in 1/10000 (65 / 22 / 9 / 3.2 / 0.8 %).
-inline constexpr uint16_t kRarityWeight[kRarities] = {6500, 2200, 900, 320, 80};
-// The pet's good care (rare-drop boost): the four rare tiers x 1.1, taken
-// from Salvage, so the total stays 10000.
-inline constexpr uint16_t kRarityWeightBuffed[kRarities] = {6150, 2420, 990, 352, 88};
-inline constexpr const char* kRarityNames[kRarities] = {"Salvage", "Mil-Spec", "Prototype", "Black-Market",
-                                                       "Relic"};
-inline constexpr uint32_t kRarityColor[kRarities] = {0x9AA0A8, 0x39FF14, 0x3DA5FF, 0xC040FF, 0xFFD23F};
-constexpr uint32_t kRelicGlitch = 0xFF3B3B;  // Relic tiles flicker gold / glitch red
-inline constexpr uint8_t kRarityPower[kRarities] = {1, 3, 6, 10, 16};
-inline constexpr uint8_t kSalvageScrap[kRarities] = {1, 3, 6, 10, 16};
-inline constexpr uint8_t kSalvageCoins[kRarities] = {2, 5, 0, 0, 0};  // SALVAGE ALL: grey / green only
-constexpr int kRelicPity = 50;          // elite kills: the 50th without a Relic drops one
-constexpr int kDropPctNormal = 35;      // elites and bosses always drop
-constexpr int kCareExpBonusPct = 10;    // good pet care: +10 % EXP
-constexpr int kCareCritBonus = 5;       // ... and +5 % crit
-constexpr int kSnackAffection = 15;     // Anya Data-Snack
-constexpr int kScrapPerSale = 10;       // Merchant: 10 scrap -> kScrapSaleCoins
-constexpr int kScrapSaleCoins = 6;
+constexpr int kDropPct = 40;          // chance a kill drops an item
+constexpr int kCareExpBonusPct = 10;  // good pet care: +10 % EXP ...
+constexpr int kCareDropBonusPct = 10; // ... +10 % drop chance ...
+constexpr int kCareCritBonus = 5;     // ... and +5 % crit
 constexpr int kMaxScrap = 999;
 
-inline constexpr uint8_t kLootCatWeight[kLootCats] = {30, 20, 35, 5, 10};
-inline constexpr const char* kLootCatNames[kLootCats] = {"Weapon", "Cyberware", "Material", "Blueprint",
-                                                        "Data-Snack"};
-
-constexpr int kWeaponKinds = 8;  // built-in icons; /sdcard/rpg_assets/weapons/wpn_NN.bin override
-inline constexpr const char* kWeaponNames[kWeaponKinds] = {"Pistol", "Rifle", "Beam Blade", "Plasma Gun",
-                                                          "Grenade", "Wrench", "Scrap Club", "Slingshot"};
-constexpr int kCyberKinds = 4;
-inline constexpr const char* kCyberNames[kCyberKinds] = {"Optic Lens", "Reflex Arm", "Leg Servo", "Neural OS"};
-// Blueprints build [ TAMA ] FURN pieces for the Safehouse (tama_data.h
-// kFurnTable ids, the everyday pieces 6..11): no second furniture catalogue.
-constexpr int kBlueprintKinds = 6;
-inline constexpr const char* kBlueprintNames[kBlueprintKinds] = {"Floor Lamp Plan", "Arcade Plan", "Planter Plan",
-                                                                "Beanbag Plan", "Retro TV Plan", "Bookshelf Plan"};
-inline constexpr uint8_t kBlueprintFurn[kBlueprintKinds] = {10, 6, 7, 8, 9, 11};
-constexpr int kSnackKinds = 3;  // halal Anya treats
-inline constexpr const char* kSnackNames[kSnackKinds] = {"Pandan Data-Bun", "Mango Data-Drop", "Teh Tarik Byte"};
-
 // ------------------------------------------------------------------ npcs
-struct NpcInfo {
+// One NPC per role bit of rpg_world_defs.h's npc_roles (safe zones only).
+constexpr int kNpcRoles = 10;
+struct NpcRoleInfo {
+    uint16_t role;     // v2::NpcRole bit
     const char* name;
-    const char* asset;   // /sdcard/rpg_assets/index.txt id (procedural art when missing)
-    uint32_t coat;       // procedural palette
-    uint32_t hair;
+    const char* key;   // SD file key: npcs/npc_<key>.bin
+    uint8_t look;      // rpg::look::Npc
 };
-inline constexpr NpcInfo kNpcTable[kNpcKinds] = {
-    {"Safehouse", "", 0x2A2238, 0x000000},
-    {"Ramen Stall", "npc_worker", 0xFF7A1C, 0x202020},
-    {"Mod-Doc K", "npc_medic", 0xE8F7FF, 0x5AA8FF},
-    {"Fixer Mama-V", "npc_agent", 0xC81E3C, 0x6A3A20},
-    {"Merchant", "npc_merchant", 0x3A7A3A, 0xE0C080},
-    {"Hazmat Worker", "npc_hazmat", 0xFFD23F, 0x303030},
-    {"Old Man Kato", "npc_elder", 0x6A5A8A, 0xD8D8D8},
-    {"Citizen", "npc_citizen", 0x8A7BFF, 0x3A2A20},
-    {"Guard", "npc_guard", 0x3A4A6A, 0x101010},
-};
-
-// ================================================================== Phase 4B
-
-// ------------------------------------------------------------ life skills
-enum class LifeSkill : uint8_t { kAthletics = 0, kCooking, kBioBotany, kCrafting, kTechModding, kScavenging, kCount };
-constexpr int kLifeSkills = static_cast<int>(LifeSkill::kCount);
-inline constexpr const char* kLifeSkillNames[kLifeSkills] = {"Athletics", "Cooking", "Bio-Botany", "Crafting",
-                                                            "Tech/Modding", "Scavenging"};
-constexpr int kLifeMaxLevel = 50;
-// Level 1..50: level n needs 25 * (n - 1)^2 XP.
-constexpr int LifeLevel(uint32_t xp) {
-    int lv = 1;
-    while (lv < kLifeMaxLevel && xp >= 25u * static_cast<uint32_t>(lv) * static_cast<uint32_t>(lv)) lv++;
-    return lv;
-}
-constexpr uint32_t LifeXpFor(int level) {
-    return level <= 1 ? 0u : 25u * static_cast<uint32_t>(level - 1) * static_cast<uint32_t>(level - 1);
-}
-constexpr int kTrainXpPer100Steps = 5;   // the training slot (any skill but Athletics)
-constexpr int kDashTrimPerLevelMs = 10;  // Athletics: DASH cooldown -10 ms per level ...
-constexpr int kDashTrimMaxMs = 300;      // ... at most -300 ms
-constexpr int kMaxHerbs = 999, kMaxChips = 999;
-
-// Cooking at the Ramen Stall / Safehouse (Neon Alley): the dishes are
-// [ TAMA ] FEED items (tama_data.h meal / snack ids, delivered to the pet's
-// stock), so the menu stays one halal list.
-struct Recipe {
-    uint8_t snack;     // 0: meal id, 1: snack id (tama::MealInfo / SnackInfo)
-    uint8_t id;
-    uint8_t herbs;
-    uint8_t scrap;
-    uint8_t min_level; // Cooking level
-    uint8_t xp;
-};
-constexpr int kRecipes = 7;
-inline constexpr Recipe kRecipeTable[kRecipes] = {
-    {1, 3, 2, 1, 1, 10},     // Matcha-Agar (agar, plant-based)
-    {0, 15, 3, 2, 1, 14},    // Veggie Pasta
-    {0, 12, 2, 3, 3, 14},    // Fried Noodles
-    {1, 13, 1, 2, 5, 10},    // Popcorn
-    {0, 10, 3, 4, 8, 20},    // Chicken Rice
-    {1, 14, 3, 3, 12, 18},   // Kuih Lapis
-    {0, 17, 4, 5, 18, 26},   // Nasi Lemak
+inline constexpr NpcRoleInfo kNpcRoleTable[kNpcRoles] = {
+    {v2::kNpcMerchant, "Merchant", "merchant", 4},
+    {v2::kNpcBlacksmith, "Blacksmith", "blacksmith", 5},
+    {v2::kNpcAlchemist, "Alchemist", "alchemist", 2},
+    {v2::kNpcClassTrainer, "Class Trainer", "trainer", 3},
+    {v2::kNpcQuestElder, "Quest Elder", "elder", 6},
+    {v2::kNpcStorage, "Storage Keeper", "storage", 7},
+    {v2::kNpcGuard, "Guard", "guard", 8},
+    {v2::kNpcGateKeeper, "Gate Keeper", "gatekeeper", 8},
+    {v2::kNpcFieldMedic, "Field Medic", "medic", 2},
+    {v2::kNpcRegionMerchant, "Region Merchant", "merchant_r", 4},
 };
 
-// ------------------------------------------------------------ weather
-enum class Weather : uint8_t { kClear = 0, kNeonRain, kAcidSmog, kDataStorm, kCount };
-constexpr int kWeathers = static_cast<int>(Weather::kCount);
-inline constexpr const char* kWeatherNames[kWeathers] = {"Clear Night", "Neon Rain", "Acid Smog", "Data Storm"};
-// Gameplay: Neon Rain +10 % drop chance; Acid Smog foes march 25 % slower and
-// give +15 % EXP; Data Storm skills recharge 25 % faster, foes hit +10 %.
-constexpr int kRainDropBonusPct = 10;
-constexpr int kSmogExpPct = 15;
-constexpr int kStormFoeAtkPct = 10;
-constexpr int kWeatherBlockMin = 180;  // a weather lasts a 3 h block of the local day
-// Deterministic from the local date + time (UTC+8 from the RTC / network); no
-// clock (date 0) = always Clear.
-constexpr Weather WeatherAt(int32_t yyyymmdd, int minute_of_day) {
-    if (yyyymmdd <= 0) return Weather::kClear;
-    const uint32_t block = static_cast<uint32_t>(minute_of_day < 0 ? 0 : minute_of_day % 1440) / kWeatherBlockMin;
-    uint32_t h = static_cast<uint32_t>(yyyymmdd) * 2654435761u ^ (block + 1) * 0x9E3779B9u;
-    h ^= h >> 15;
-    h *= 0x85EBCA6Bu;
-    h ^= h >> 13;
-    const uint32_t roll = h % 100;
-    return roll < 45 ? Weather::kClear : roll < 70 ? Weather::kNeonRain : roll < 85 ? Weather::kAcidSmog : Weather::kDataStorm;
+// ------------------------------------------------------------------ helpers
+constexpr const ClassInfo& ClassOf(PlayerClass c) {
+    const int i = static_cast<int>(c);
+    return kClassTable[i >= 0 && i < kPlayerClasses ? i : 0];
+}
+constexpr PlayerClass ClassForWeapon(v2::ItemClass w) {
+    return v2::IsWeapon(w) ? static_cast<PlayerClass>(static_cast<int>(w) + 1) : PlayerClass::kNovice;
 }
 
-// ------------------------------------------------------------ aging
-enum class AgeStage : uint8_t { kYouth = 0, kPrime, kVeteran, kLegend, kCount };
-constexpr int kAgeStages = static_cast<int>(AgeStage::kCount);
-inline constexpr const char* kAgeNames[kAgeStages] = {"Youth", "Prime", "Veteran", "Chromed Legend"};
-constexpr uint16_t kAgeDays[kAgeStages] = {0, 7, 30, 90};
-constexpr int kAgeLifeXpPct[kAgeStages] = {25, 0, 0, 0};  // Youth learns life skills faster
-constexpr int kAgeAtk[kAgeStages] = {0, 2, 2, 4};
-constexpr int kAgeCrit[kAgeStages] = {0, 0, 3, 4};
-constexpr int kAgeHp[kAgeStages] = {0, 0, 10, 20};
-constexpr uint32_t kAgeCatchUpMaxS = 7u * 86400u;  // like TAMA CatchUpTo: at most 7 days per jump
-constexpr uint32_t kMinValidEpoch = 1735689600u;   // 2025-01-01: older = clock not set
-constexpr AgeStage AgeStageFor(uint32_t days) {
-    return days >= kAgeDays[3] ? AgeStage::kLegend : days >= kAgeDays[2] ? AgeStage::kVeteran
-                                                     : days >= kAgeDays[1] ? AgeStage::kPrime : AgeStage::kYouth;
-}
-
-// ------------------------------------------------------------ step chests
-constexpr int kChests = 3;
-constexpr uint32_t kChestSteps[kChests] = {1000, 3000, 5000};
-
-// ------------------------------------------------------------ world events
-enum class WorldEvent : uint8_t { kNone = 0, kMerchantSale, kSupplyDrop, kCourier, kBounty, kFestival, kCount };
-inline constexpr const char* kEventNames[static_cast<int>(WorldEvent::kCount)] = {
-    "none", "Roving Merchant sale", "Supply drop", "Courier bird", "Overload Rogue bounty", "Festival crossover"};
-constexpr int kEventFirstMs = 90000;    // lane time (only while the RPG tab runs)
-constexpr int kEventEveryMs = 150000;   // + up to kEventJitterMs
-constexpr int kEventJitterMs = 60000;
-constexpr int kEventLastMs = 60000;     // sale / festival bonus window
-constexpr int kBountyCoins = 25;
-constexpr int kFestivalExpPct = 20;
-
-// ------------------------------------------------------------ safehouse
-constexpr int kSafeSpots = 3;  // left, center-back, right
-inline constexpr const char* kSafeSpotNames[kSafeSpots] = {"LEFT", "BACK", "RIGHT"};
-constexpr int kRestBuffMs = 180000;  // Safehouse Rest: full HP + this long ...
-constexpr int kRestAtkPerPiece = 2;  // ... +2 ATK per placed piece (max 3 pieces)
-
-// Experience to the next level.
-constexpr uint32_t ExpToNext(int level) { return 20u + static_cast<uint32_t>(level) * static_cast<uint32_t>(level) * 6u; }
-constexpr int kMaxLevel = 50;
+static_assert(kTierLevel[1] == 10 && kTierLevel[2] == 30 && kTierLevel[3] == 60, "advancement levels");
+static_assert(kGroundY == 134, "feet line shared with rpg_art.h kFeetY");
 
 }  // namespace rpg
 

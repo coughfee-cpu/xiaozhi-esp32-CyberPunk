@@ -10,14 +10,75 @@ namespace rpg {
 
 namespace {
 
-int KindsOf(uint8_t cat) {
-    switch (static_cast<LootCat>(cat)) {
-        case LootCat::kWeapon: return kWeaponKinds;
-        case LootCat::kCyberware: return kCyberKinds;
-        case LootCat::kBlueprint: return kBlueprintKinds;
-        case LootCat::kDataSnack: return kSnackKinds;
-        default: return 0;  // materials never take a slot
+void SetMap(SaveData& s, const char* id) {
+    memset(s.map_id, 0, sizeof(s.map_id));
+    strncpy(s.map_id, id, sizeof(s.map_id) - 1);
+}
+
+// Old Phase 4 weapon shapes -> a v2 weapon class (Pistol, Rifle, Beam Blade,
+// Plasma Gun, Grenade, Wrench, Scrap Club, Slingshot).
+constexpr v2::ItemClass kLegacyWeaponClass[legacy::kWeaponKinds] = {
+    v2::ItemClass::kStriker, v2::ItemClass::kStriker, v2::ItemClass::kVanguard, v2::ItemClass::kCipher,
+    v2::ItemClass::kCipher,  v2::ItemClass::kVanguard, v2::ItemClass::kVanguard, v2::ItemClass::kGhost,
+};
+// Old Salvage / Mil-Spec / Prototype / Black-Market / Relic -> Common .. Legendary.
+constexpr uint8_t kLegacyScrap[legacy::kRarities] = {1, 3, 6, 10, 16};
+
+int AddToBag(SaveData& s, uint16_t key, int count) {
+    const v2::ItemId id = v2::ItemFromKey(key);
+    if (!v2::IsWeapon(id.cls)) {  // consumables stack
+        for (int i = 0; i < kInvSlots; i++) {
+            if (s.inv[i].key == key && s.inv[i].count < kMaxStack) {
+                const int add = std::min(count, kMaxStack - s.inv[i].count);
+                s.inv[i].count = static_cast<uint8_t>(s.inv[i].count + add);
+                count -= add;
+                if (count == 0) return i;
+            }
+        }
     }
+    for (int i = 0; i < kInvSlots && count > 0; i++) {
+        if (s.inv[i].key != kNoItem) continue;
+        const int add = v2::IsWeapon(id.cls) ? 1 : std::min(count, kMaxStack);
+        s.inv[i] = InvSlot{key, static_cast<uint8_t>(add), 0};
+        count -= add;
+        if (count == 0) return i;
+    }
+    return -1;
+}
+
+void Clamp(SaveData& s) {
+    s.magic = kSaveMagic;
+    s.version = kSaveVersion;
+    s.size = sizeof(SaveData);
+    s.level = static_cast<uint8_t>(std::clamp<int>(s.level, 1, kMaxLevel));
+    if (s.player_class >= kPlayerClasses) s.player_class = 0;
+    if (s.job_tier >= kJobTiers) s.job_tier = kJobTiers - 1;
+    // A Novice has no tier; a tier needs a class.
+    if (s.job_tier == 0 || s.player_class == 0) {
+        s.job_tier = 0;
+        s.player_class = 0;
+    }
+    if (s.facing > 1) s.facing = 0;
+    if (s.exp >= ExpToNext(s.level)) s.exp = ExpToNext(s.level) - 1;
+    for (uint16_t* st : {&s.str, &s.dex, &s.intel, &s.luk}) *st = std::clamp<uint16_t>(*st, 1, kMaxStat);
+    const int ap_max = (kMaxLevel - 1) * kApPerLevel;
+    if (s.ap > ap_max) s.ap = static_cast<uint16_t>(ap_max);
+    if (s.sp > kMaxLevel) s.sp = kMaxLevel;
+    s.scrap = static_cast<uint16_t>(std::min<int>(s.scrap, kMaxScrap));
+    s.map_id[kMapIdLen - 1] = 0;
+    if (v2::ZoneById(s.map_id) == nullptr) SetMap(s, v2::Hub().id);
+    for (auto& it : s.inv) {
+        if (it.key == kNoItem) continue;
+        const v2::ItemId id = v2::ItemFromKey(it.key);
+        if (!v2::ItemValid(id) || it.count == 0) {
+            it = InvSlot{kNoItem, 0, 0};
+            continue;
+        }
+        it.count = static_cast<uint8_t>(v2::IsWeapon(id.cls) ? 1 : std::min<int>(it.count, kMaxStack));
+        it.flags = 0;
+    }
+    const v2::ItemId w = v2::ItemFromKey(s.weapon);
+    if (s.weapon != kNoItem && !(v2::ItemValid(w) && v2::IsWeapon(w.cls))) s.weapon = kNoItem;
 }
 
 }  // namespace
@@ -29,88 +90,93 @@ SaveData NewSave() {
     s.version = kSaveVersion;
     s.size = sizeof(SaveData);
     s.level = 1;
-    s.zone = static_cast<uint8_t>(Zone::kNeonAlley);
-    s.job = static_cast<uint8_t>(Job::kMerc);
-    s.unlocked = 1u << static_cast<int>(Zone::kNeonAlley) | 1u << static_cast<int>(Zone::kAkibaGrid);
-    s.weapon = kEmpty;
-    s.cyber = kEmpty;
-    for (auto& t : s.job_tier) t = 1;
-    for (auto& it : s.inv) {
-        it.cat = kEmpty;
-    }
-    s.hp = 0;  // 0 = full (the engine fills it)
-    InitV2(s);
+    s.player_class = static_cast<uint8_t>(PlayerClass::kNovice);
+    s.job_tier = 0;
+    s.str = s.dex = s.intel = s.luk = kBaseStat;
+    s.weapon = kNoItem;
+    SetMap(s, v2::Hub().id);
+    for (auto& it : s.inv) it = InvSlot{kNoItem, 0, 0};
     return s;
 }
 
-void InitV2(SaveData& s) {
-    for (auto& x : s.life_xp) x = 0;
-    s.age_s = 0;
-    s.age_epoch = 0;
-    s.chest_day = 0;
-    s.herbs = 0;
-    s.chips = 0;
-    s.plans = 0;
-    s.chest_bits = 0;
-    s.train_slot = static_cast<uint8_t>(LifeSkill::kCrafting);
-    for (auto& p : s.safehouse) p = kNoPiece;
-    s.chests_total = 0;
-    memset(s.reserved2, 0, sizeof(s.reserved2));
-    s.version = kSaveVersion;
-    s.size = sizeof(SaveData);
+SaveData MigrateLegacy(const legacy::SaveDataV1& old) {
+    SaveData s = NewSave();
+    s.level = static_cast<uint8_t>(std::clamp<int>(old.level, 1, kMaxLevel));
+    s.exp = old.exp;
+    s.hp = old.hp;
+    s.ap = static_cast<uint16_t>((s.level - 1) * kApPerLevel);  // stats restart: every level's AP to spend
+    s.sp = static_cast<uint16_t>((s.level - 1) * kSpPerLevel);
+    s.kills = old.kills;
+    s.defeats = old.defeats;
+    s.coins_earned = old.coins_earned;
+    s.gifts_given = old.snacks_given;
+    s.last_rpg_steps = old.last_rpg_steps;
+    s.steps_day = old.steps_day;
+    s.athletics_xp = old.athletics_xp;
+    int scrap = old.scrap;
+    uint16_t equipped = kNoItem;
+    for (int i = 0; i < legacy::kInvSlots; i++) {
+        const legacy::Item& it = old.inv[i];
+        if (it.cat == legacy::kEmpty || it.rarity >= legacy::kRarities) continue;
+        v2::ItemId id;
+        if (it.cat == legacy::kCatWeapon && it.kind < legacy::kWeaponKinds) {
+            const v2::NumBand b = v2::kRarityBands[it.rarity];  // Salvage..Relic -> Common..Legendary
+            id.cls = kLegacyWeaponClass[it.kind];
+            id.num = static_cast<uint8_t>(b.first + it.power % (b.last - b.first + 1));
+        } else if (it.cat == legacy::kCatDataSnack && it.kind < legacy::kSnackKinds) {
+            id.cls = v2::ItemClass::kConsumable;
+            id.num = static_cast<uint8_t>(1 + it.kind);  // Common HP items
+        } else {
+            scrap += kLegacyScrap[it.rarity];  // cyberware / blueprints: no v2 item
+            continue;
+        }
+        const uint16_t key = static_cast<uint16_t>(v2::ItemKey(id));
+        if (i == old.weapon && it.cat == legacy::kCatWeapon) {
+            equipped = key;  // placed below (a Novice keeps only a Common equipped)
+        } else if (AddToBag(s, key, 1) < 0) {
+            scrap += kLegacyScrap[it.rarity];
+        }
+    }
+    if (equipped != kNoItem) {
+        if (v2::RarityOfNum(v2::ItemFromKey(equipped).num) == v2::Rarity::kCommon) {
+            s.weapon = equipped;
+        } else if (AddToBag(s, equipped, 1) < 0) {
+            scrap += 1;
+        }
+    }
+    s.scrap = static_cast<uint16_t>(std::min(scrap, kMaxScrap));
+    Clamp(s);
+    return s;
 }
 
 bool ParseSave(const void* blob, size_t len, SaveData& out) {
-    if (blob == nullptr) return false;
-    SaveData s;
-    if (len == sizeof(SaveDataV1)) {
-        // v1 (Phase 4A): copy the frozen base byte for byte, then the v2 defaults.
-        SaveDataV1 v1;
+    if (blob == nullptr || len < 8) return false;
+    uint32_t magic;
+    uint16_t version, size;
+    memcpy(&magic, blob, 4);
+    memcpy(&version, static_cast<const uint8_t*>(blob) + 4, 2);
+    memcpy(&size, static_cast<const uint8_t*>(blob) + 6, 2);
+    if (magic != kSaveMagic || size != len) return false;
+    if (version == 1 && len == sizeof(legacy::SaveDataV1)) {
+        legacy::SaveDataV1 v1;
         memcpy(&v1, blob, sizeof(v1));
-        if (v1.magic != kSaveMagic || v1.version != 1 || v1.size != sizeof(SaveDataV1)) return false;
-        memset(&s, 0, sizeof(s));
-        memcpy(static_cast<SaveDataV1*>(&s), &v1, sizeof(v1));
-        InitV2(s);
-    } else if (len == sizeof(SaveData)) {
+        out = MigrateLegacy(v1);
+        return true;
+    }
+    if (version == 2 && len == sizeof(legacy::SaveDataV2)) {
+        legacy::SaveDataV2 v2blob;
+        memcpy(&v2blob, blob, sizeof(v2blob));
+        out = MigrateLegacy(v2blob);  // the v1 base holds everything v3 keeps
+        return true;
+    }
+    if (version == kSaveVersion && len == sizeof(SaveData)) {
+        SaveData s;
         memcpy(&s, blob, sizeof(s));
-        if (s.magic != kSaveMagic || s.version != kSaveVersion || s.size != sizeof(SaveData)) return false;
-    } else {
-        return false;
+        Clamp(s);
+        out = s;
+        return true;
     }
-    s.level = static_cast<uint8_t>(std::clamp<int>(s.level, 1, kMaxLevel));
-    if (s.zone >= kZones) s.zone = 0;
-    if (s.job >= kJobs) s.job = 0;
-    s.unlocked = static_cast<uint8_t>((s.unlocked & ((1u << kZones) - 1)) | 1u);
-    s.bosses &= static_cast<uint8_t>((1u << kZones) - 1);
-    s.pity = static_cast<uint8_t>(std::min<int>(s.pity, kRelicPity - 1));
-    for (auto& t : s.job_tier) t = static_cast<uint8_t>(std::clamp<int>(t, 1, kTiers));
-    s.scrap = static_cast<uint16_t>(std::min<int>(s.scrap, kMaxScrap));
-    if (s.exp >= ExpToNext(s.level)) s.exp = ExpToNext(s.level) - 1;
-    for (auto& it : s.inv) {
-        if (it.cat == kEmpty) continue;
-        if (it.cat >= kLootCats || it.rarity >= kRarities || it.kind >= KindsOf(it.cat)) {
-            it.cat = kEmpty;  // unknown item: free the slot
-        }
-    }
-    auto bad_equip = [&](uint8_t slot, LootCat want) {
-        return slot != kEmpty && (slot >= kInvSlots || s.inv[slot].cat != static_cast<uint8_t>(want));
-    };
-    if (bad_equip(s.weapon, LootCat::kWeapon)) s.weapon = kEmpty;
-    if (bad_equip(s.cyber, LootCat::kCyberware)) s.cyber = kEmpty;
-    // v2 fields.
-    s.herbs = static_cast<uint16_t>(std::min<int>(s.herbs, kMaxHerbs));
-    s.chips = static_cast<uint16_t>(std::min<int>(s.chips, kMaxChips));
-    s.plans &= static_cast<uint16_t>((1u << 12) - 1);  // tama::kFurniture pieces
-    s.chest_bits &= static_cast<uint8_t>((1u << kChests) - 1);
-    if (s.train_slot == 0 || s.train_slot >= kLifeSkills) s.train_slot = static_cast<uint8_t>(LifeSkill::kCrafting);
-    for (auto& p : s.safehouse) {
-        if (p < kNoPiece || p >= 12) p = kNoPiece;
-    }
-    for (int i = 0; i < kSafeSlots; i++)  // one piece per spot, never the same piece twice
-        for (int k = 0; k < i; k++)
-            if (s.safehouse[i] != kNoPiece && s.safehouse[i] == s.safehouse[k]) s.safehouse[i] = kNoPiece;
-    out = s;
-    return true;
+    return false;
 }
 
 std::vector<uint8_t> FrameSave(const SaveData& s) {

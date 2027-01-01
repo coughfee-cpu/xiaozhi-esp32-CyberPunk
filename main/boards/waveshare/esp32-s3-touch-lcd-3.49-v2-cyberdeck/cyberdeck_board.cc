@@ -848,19 +848,18 @@ private:
             });
     }
 
-    // self.rpg.get_status (Phase 4A, extended in 4B). The lane itself is played by touch.
+    // self.rpg.get_status (RPG v2 engine since PR B). The game itself is played by touch.
     __attribute__((noinline)) void RegisterRpgTools(McpServer& mcp) {
         mcp.AddTool(
             "self.rpg.get_status",
-            "Get the [ RPG ] side-scrolling cyberpunk lane game status: zone, job title and tier "
-            "(promotion at Lv 10 / 25), level, EXP, HP, ATK, crit, skills, equipped weapon and "
-            "cyberware, age stage (Youth / Prime / Veteran / Chromed Legend), today's weather "
-            "(Clear Night, Neon Rain, Acid Smog, Data Storm) and live world event, step chests ready "
-            "(1k / 3k / 5k daily steps), the six life skill levels and which one step-training "
-            "feeds, Safehouse furniture slots and rest buff, herbs / chips / scrap, the relic pity "
-            "counter, credits paid into the shared wallet today (cap 250), whether good [ TAMA ] "
-            "care gives the +10% EXP / rare-drop buff, Metro zones, the inventory, and how many "
-            "optional SD hero / enemy art strips are loaded.",
+            "Get the [ RPG ] side-scrolling cyberpunk platformer status: current zone (the Neon "
+            "Crossroads hub, a region camp, or one of 23 hunting maps; safe zones hold NPCs only, "
+            "hunting maps mobs and loot only), class title and job tier (Novice, then Vanguard / "
+            "Striker / Cipher / Ghost at Lv 10, tier 2 at Lv 30, tier 3 at Lv 60), level, EXP, HP, "
+            "MP, AP to spend, STR / DEX / INT / LUK, ATK, crit, the class skill, equipped weapon, "
+            "the inventory (which items this class can use), kills, credits paid into the shared "
+            "wallet today (cap 250), whether good [ TAMA ] care gives the +10% EXP / drop buff, "
+            "and how many optional SD sprites are loaded.",
             PropertyList(), [](const PropertyList&) -> ReturnValue {
                 return RpgGame::GetInstance().StatusJson();
             });
@@ -874,14 +873,13 @@ private:
         return root;
     }
 
-    // self.rpg.claim_chests (Phase 4B): opens today's reached step chests.
+    // self.rpg.claim_chests: the Phase 4B step chests were retired in RPG v2
+    // (PR B); the tool stays registered so old role prompts get a clear answer.
     __attribute__((noinline)) void RegisterRpgChestTool(McpServer& mcp) {
         mcp.AddTool(
             "self.rpg.claim_chests",
-            "Open the [ RPG ] daily step chests the user has reached today (1,000 / 3,000 / 5,000 "
-            "real steps): materials and EXP, a Mil-Spec+ item (maybe a snack for Anya), a "
-            "Prototype+ item with Relic odds and a Safehouse blueprint chance. Each chest opens "
-            "once a day; chests never give coins.",
+            "Retired: the [ RPG ] daily step chests no longer exist (steps still give Athletics "
+            "XP). Returns a short message saying so; use self.rpg.get_status instead.",
             PropertyList(), [](const PropertyList&) -> ReturnValue {
                 char msg[96];
                 const bool ok = RpgGame::GetInstance().Action("claim_chests", "", msg, sizeof(msg));
@@ -889,18 +887,16 @@ private:
             });
     }
 
-    // self.rpg.action (Phase 4B): travel / rest / salvage / promote / cook.
+    // self.rpg.action (RPG v2): travel / rest / salvage / advance.
     __attribute__((noinline)) void RegisterRpgActionTool(McpServer& mcp) {
         mcp.AddTool(
             "self.rpg.action",
-            "Do one [ RPG ] action for the user. action: travel (arg = zone name or 1-5: Neon "
-            "Alley, Akiba Grid, Undercity Sewer, Chrome Docks, Sky-Spire; needs the level / gate "
-            "boss), rest (Safehouse in Neon Alley: full HP + a short ATK buff), salvage (grey and "
-            "green gear that isn't equipped -> scrap and coins), promote (job tier 2 at Lv 10, "
-            "tier 3 at Lv 25; keeps level, gear and bag), cook (arg = dish name, or empty for the "
-            "best one possible; Neon Alley, uses herbs + scrap, the halal dish goes to the [ TAMA ] "
-            "pet's FEED stock). Refusals come back with the reason; never during a fight for "
-            "travel / promote.",
+            "Do one [ RPG ] action for the user. action: travel (arg = zone name or id, e.g. "
+            "hub, camp, map_1_2; from a safe zone any zone the level allows, from a hunting map "
+            "only back to its camp or the hub), rest (safe zones: HP and MP full), salvage "
+            "(unequipped Common / Uncommon weapons -> scrap and coins), advance (arg = vanguard, "
+            "striker, cipher or ghost for the first advancement at Lv 10 in the hub; later tiers "
+            "at Lv 30 / 60 in any safe zone). Refusals come back with the reason.",
             PropertyList({Property("action", kPropertyTypeString), Property("arg", kPropertyTypeString, "")}),
             [](const PropertyList& properties) -> ReturnValue {
                 const std::string action = properties["action"].value<std::string>();
@@ -1460,7 +1456,7 @@ private:
             }
         });
         TamaCache::GetInstance().StartPreload(sd);  // SD art -> PSRAM (Tier 1 then Tier 2), off LVGL
-        RpgCache::GetInstance().StartPreload(sd);   // /sdcard/rpg_assets + /sdcard/maps (Tier 1 first)
+        RpgCache::GetInstance().StartPreload(sd);   // /sdcard/rpg_assets RPGS sprites (Tier 1 first)
         MusicPlayer::GetInstance().Start();  // scans the card; shows "NO SD" without one
         // Online radio / podcasts / music API (lookups on core 0).
         OnlineAudio::GetInstance().Start();

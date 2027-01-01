@@ -638,7 +638,7 @@ class AudioGuardWiringTest(unittest.TestCase):
 
     def test_saves_unchanged(self):
         self.assertIn("constexpr uint16_t kSaveVersion = 8;", read("tama_engine.h"))
-        self.assertIn("constexpr uint16_t kSaveVersion = 2;", read("rpg_save.h"))
+        self.assertIn("constexpr uint16_t kSaveVersion = 3;", read("rpg_save.h"))
         cfg = read("config.h")
         self.assertIn("#define LCD_SLEEP_ON_LOCK", cfg)
         self.assertRegex(cfg, r"#define LCD_SLEEP_ON_LOCK\s+0")

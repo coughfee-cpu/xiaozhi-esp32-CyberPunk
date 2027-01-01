@@ -457,7 +457,7 @@ class Pr59WiringTest(unittest.TestCase):
 
     def test_saves_unchanged(self):
         self.assertIn("constexpr uint16_t kSaveVersion = 8;", board("tama_engine.h"))
-        self.assertIn("constexpr uint16_t kSaveVersion = 2;", board("rpg_save.h"))
+        self.assertIn("constexpr uint16_t kSaveVersion = 3;", board("rpg_save.h"))
 
     def test_life_header_is_pure(self):
         text = board("tama_life.h")

@@ -1,98 +1,74 @@
 #ifndef CYBERDECK_RPG_INDEX_H
 #define CYBERDECK_RPG_INDEX_H
 
-#include <cctype>
-#include <cstring>
+#include <cstddef>
+#include <cstdio>
 
-// /sdcard/rpg_assets/index.txt parser (Phase 4A, pure, host-tested).
-// One asset per line: `id=relative/path.bin [left|right]`; `#` comments and
-// blank lines are skipped. Ids are [a-z0-9_]; paths stay inside the asset
-// folder (no "..", no leading '/').
+#include "rpg_asset_paths.h"
+#include "rpg_data.h"
+#include "rpg_loot_types.h"
+
+// RPG v2 SD asset names (PR B, pure, host-tested). Every file is an RPGS v1
+// sprite (rpg_sprite_bin.h) under /sdcard/rpg_assets/, optional: a missing or
+// corrupt one means procedural art. No index.txt since PR B: the names below
+// are the whole contract (docs/RPG_V2_ASSET_SPEC.md).
+//
+//   hero/h_novice.bin                Novice (job_tier 0); falls back to
+//                                    h_van_0 / h_str_0 / h_cip_0 / h_gho_0
+//   hero/h_<van|str|cip|gho>_<1..3>.bin   the class chains' tiers
+//   items/w_<cls>_<001..100>.bin, items/c_<001..100>.bin  (rpg_loot_types.h)
+//   mobs/mob_<region>_<n>.bin        kMobTable[region - 1][n - 1]
+//   npcs/npc_<key>.bin               kNpcRoleTable keys
+// A hero sprite is one frame, or a horizontal strip of square frames (w = k x h):
+// frame 0 idle, 1.. walk cycle.
 namespace rpg::index {
 
-enum class Facing : int { kUnset = -1, kRight = 0, kLeft = 1 };
+constexpr int kMaxHeroCandidates = 5;
+inline constexpr const char* kNoviceFallbacks[4] = {"h_van_0", "h_str_0", "h_cip_0", "h_gho_0"};
 
-struct Entry {
-    char id[24];
-    char path[64];
-    Facing facing;
-};
-
-inline bool ParseLine(const char* line, Entry& out) {
-    out.id[0] = out.path[0] = 0;
-    out.facing = Facing::kUnset;
-    while (*line == ' ' || *line == '\t') line++;
-    if (*line == 0 || *line == '#' || *line == '\r' || *line == '\n') return false;
-    int n = 0;
-    while (*line != 0 && *line != '=') {
-        const char c = static_cast<char>(tolower(static_cast<unsigned char>(*line)));
-        if (!(isalnum(static_cast<unsigned char>(c)) || c == '_') || n >= static_cast<int>(sizeof(out.id)) - 1) return false;
-        out.id[n++] = c;
-        line++;
+// The n-th file to try for a (class, tier) hero (n = 0 primary). False when
+// there is no n-th candidate (buf emptied). A Novice / tier 0 always uses the
+// Novice chain, whatever class byte the save holds.
+inline bool HeroCandidate(PlayerClass cls, int tier, int n, char* buf, size_t cap) {
+    if (buf == nullptr || cap == 0) return false;
+    buf[0] = 0;
+    char rel[32];
+    if (tier <= 0 || cls == PlayerClass::kNovice) {
+        if (n == 0) {
+            snprintf(rel, sizeof(rel), "hero/h_novice.bin");
+        } else if (n >= 1 && n <= 4) {
+            snprintf(rel, sizeof(rel), "hero/%s.bin", kNoviceFallbacks[n - 1]);
+        } else {
+            return false;
+        }
+    } else {
+        if (n != 0 || tier > 3) return false;
+        snprintf(rel, sizeof(rel), "hero/h_%s_%d.bin", ClassOf(cls).key, tier);
     }
-    out.id[n] = 0;
-    if (*line != '=' || n == 0) return false;
-    line++;
-    n = 0;
-    while (*line != 0 && *line != ' ' && *line != '\t' && *line != '\r' && *line != '\n') {
-        if (n >= static_cast<int>(sizeof(out.path)) - 1) return false;
-        out.path[n++] = *line++;
-    }
-    out.path[n] = 0;
-    if (n < 5 || out.path[0] == '/' || strstr(out.path, "..") != nullptr || strcmp(out.path + n - 4, ".bin") != 0) {
-        return false;
-    }
-    while (*line == ' ' || *line == '\t') line++;
-    if (strncmp(line, "left", 4) == 0) {
-        out.facing = Facing::kLeft;
-    } else if (strncmp(line, "right", 5) == 0) {
-        out.facing = Facing::kRight;
-    }
-    return true;
+    return v2::AssetPath(buf, cap, rel);
+}
+inline bool HeroSpritePath(PlayerClass cls, int tier, char* buf, size_t cap) {
+    return HeroCandidate(cls, tier, 0, buf, cap);
 }
 
-// Known ids: wpn_00..wpn_23, proj_00..proj_15, fx_exp_blue, fx_exp_org, the
-// NPC asset ids in rpg_data.h (npc_*), bird_00, and (Phase 4B) the hero /
-// enemy ids below.
-constexpr int kMaxWeapons = 24;
-constexpr int kMaxProjectiles = 16;
-
-// "wpn_07" -> 7 for prefix "wpn_", else -1.
-inline int Numbered(const char* id, const char* prefix, int max) {
-    const size_t p = strlen(prefix);
-    if (strncmp(id, prefix, p) != 0 || !isdigit(static_cast<unsigned char>(id[p])) ||
-        !isdigit(static_cast<unsigned char>(id[p + 1])) || id[p + 2] != 0) {
-        return -1;
-    }
-    const int v = (id[p] - '0') * 10 + (id[p + 1] - '0');
-    return v < max ? v : -1;
+inline bool MobSpritePath(int region, int n, char* buf, size_t cap) {
+    if (buf != nullptr && cap != 0) buf[0] = 0;
+    if (region < 1 || region > v2::kRegions || n < 1 || n > kMobsPerRegion) return false;
+    char rel[24];
+    snprintf(rel, sizeof(rel), "mobs/mob_%d_%d.bin", region, n);
+    return v2::AssetPath(buf, cap, rel);
 }
 
-// Phase 4B hero / enemy art ids.
-//   hero_00            one strip for every job (11 x 32 frames, HeroPose order;
-//                      fewer frames repeat the last one)
-//   hero_<job>         a job's own strip (wins over hero_00)
-//   enemy_00..enemy_05 the 6 archetypes (Foe order), boss_00 / boss_01 the two
-//                      bosses: 3 x 32 frames (idle | step | telegraph)
-constexpr int kHeroAll = -2;
-inline constexpr const char* kHeroJobKeys[5] = {"merc", "decker", "techie", "medtech", "scav"};
-
-// Job index for hero_<job>, kHeroAll for hero_00, -1 for anything else.
-inline int HeroAssetJob(const char* id) {
-    if (strcmp(id, "hero_00") == 0) return kHeroAll;
-    if (strncmp(id, "hero_", 5) != 0) return -1;
-    for (int j = 0; j < 5; j++)
-        if (strcmp(id + 5, kHeroJobKeys[j]) == 0) return j;
-    return -1;
+inline bool NpcSpritePath(int role_index, char* buf, size_t cap) {
+    if (buf != nullptr && cap != 0) buf[0] = 0;
+    if (role_index < 0 || role_index >= kNpcRoles) return false;
+    char rel[32];
+    snprintf(rel, sizeof(rel), "npcs/npc_%s.bin", kNpcRoleTable[role_index].key);
+    return v2::AssetPath(buf, cap, rel);
 }
 
-// Foe index (rpg_types.h order) for enemy_NN / boss_NN, else -1.
-inline int EnemyAssetFoe(const char* id) {
-    int n = Numbered(id, "enemy_", 6);
-    if (n >= 0) return n;
-    n = Numbered(id, "boss_", 2);
-    return n >= 0 ? 6 + n : -1;
-}
+// Square frames of a strip (1 for a single frame or an odd shape).
+constexpr int FramesOf(int w, int h) { return h > 0 && w >= h && w % h == 0 ? w / h : 1; }
 
 }  // namespace rpg::index
 

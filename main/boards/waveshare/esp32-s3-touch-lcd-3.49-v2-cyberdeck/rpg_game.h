@@ -11,19 +11,17 @@
 
 struct cJSON;
 
-// Thread-safe owner of the [ RPG ] lane game (Phase 4A).
+// Thread-safe owner of the [ RPG ] game (RPG v2 engine since PR B).
 //   - Run(): the page's LVGL timer advances / drives the engine under the
 //     lock (input, Update, rendering). No I/O ever happens there.
-//   - Phase 4B: Service() also feeds the clock (weather, RTC aging), the
-//     owned TAMA furniture (Safehouse), COLOSSEUM trophies (prestige) and
-//     delivers cooked dishes into TAMA FEED (Engine::GiveFood, no Earn).
 //   - Service(): once a second from AnyaBehaviorManager's task. Pays the
 //     engine's coins into the shared [ TAMA ] wallet (tama::earn::kRpg via
-//     TamaGame::Do), returns Data-Snack affection for Anya, refreshes the
+//     TamaGame::Do), returns GIVE ANYA affection, refreshes the
 //     pet-care buff, feeds the pedometer (+10 Athletics XP per 100 steps,
-//     last_rpg_steps: never paid twice) and writes NVS "rpg"/"save" only when
-//     the engine asked (encounter end, zone change, equip / salvage, level,
-//     boss, knockout, a step milestone), then asks SaveMirror for
+//     last_rpg_steps: never paid twice) and writes NVS "rpg"/"save" (save v3,
+//     v1 / v2 migrated on load) only when the engine asked (zone change,
+//     equip / use / salvage, level, advancement, stats, a rare pick-up, every
+//     10 kills, knockout, a step milestone), then asks SaveMirror for
 //     /sdcard/save/rpg.sav.
 //   - FlushNow(): PWR power-off / shutdown handler (try_lock, never blocks).
 class RpgGame {
@@ -49,12 +47,9 @@ public:
     // SD art present (RpgCache), for status.
     void SetAssetsLoaded(bool loaded) { assets_loaded_.store(loaded); }
     bool assets_loaded() const { return assets_loaded_.load(); }
-    void SetAssetCounts(int hero, int enemy) {
-        hero_assets_.store(hero);
-        enemy_assets_.store(enemy);
-    }
-    // Phase 4B voice actions (self.rpg.action / claim_chests). Each returns a
-    // short message; ok = false when refused. Never during an LVGL callback.
+    // Voice actions (self.rpg.action: travel / rest / salvage / advance;
+    // claim_chests and cook answer "retired"). Each returns a short message;
+    // ok = false when refused. Never during an LVGL callback.
     bool Action(const char* action, const char* arg, char* msg, int size);
 
     // self.rpg.get_status (full) and the "rpg" field of self.cyberdeck.get_status.
@@ -73,8 +68,6 @@ private:
     std::atomic<bool> assets_loaded_{false};
     rpg::SaveData* sd_fallback_ = nullptr;  // freed by Load()
     int unpaid_coins_ = 0;                  // TAMA not loaded yet: retried
-    std::atomic<int> hero_assets_{0};
-    std::atomic<int> enemy_assets_{0};
     std::atomic<int> credits_today_{0};     // earn::kRpg paid today (TAMA's counter)
 };
 

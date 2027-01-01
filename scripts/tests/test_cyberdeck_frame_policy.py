@@ -435,7 +435,7 @@ class FramePolicyWiringTest(unittest.TestCase):
 
     def test_saves_unchanged(self):
         self.assertRegex(board("tama_engine.h") + board("tama_data.h"), r"kSaveVersion\s*=\s*8\b")
-        self.assertRegex(board("rpg_save.h") + board("rpg_types.h"), r"kSaveVersion\s*=\s*2\b")
+        self.assertRegex(board("rpg_save.h") + board("rpg_types.h"), r"kSaveVersion\s*=\s*3\b")
 
 
 if __name__ == "__main__":

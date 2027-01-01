@@ -64,11 +64,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
      after each NVS flush, the pet after each NVS save but at most once a minute; never
      the blank engine before `TamaGame::loaded()`; `.tmp` + rename. PWR power-off calls
      `SaveMirror::FlushNow()` after `TamaGame::FlushNow()`.
-   - the `[ RPG ]` save (Phase 4A, rule 33; v2 Phase 4B, rule 34) is its own namespace **`rpg`**,
-     one blob `save` (`rpg::SaveData`, magic "RPG1", `rpg::kSaveVersion` 2, 256 bytes; v1 = the
-     frozen 184-byte `SaveDataV1`, migrated on load), mirrored to
+   - the `[ RPG ]` save (RPG v2 PR B, rule 56) is its own namespace **`rpg`**,
+     one blob `save` (`rpg::SaveData`, magic "RPG1", `rpg::kSaveVersion` 3, 320 bytes; the frozen
+     Phase 4 blobs `legacy::SaveDataV1` 184 bytes and `SaveDataV2` 256 bytes migrate on load to a
+     Novice in `hub_city`), mirrored to
      `/sdcard/save/rpg.sav` ("RPSV" frame, same CRC format). Restored from the card when NVS has
-     none or only a brand-new Lv 1 character while the card holds progress (rule 55;
+     none or only a brand-new Lv 1 Novice while the card holds progress (rule 55;
      `RpgGame::SetSdFallback`). Never inside `tama.sav`.
    - NVS keys are persistent API: do not rename them without a migration
 4. **Ghost speech triggers:**
@@ -942,7 +943,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       (`kActLoveSel`, `panel_dirty_`, rule 24); the bottom bar names the friend: `MATE
       <name>` (enabled adult + 5/5, else `n/5` + a hint) and is scrolled into view.
 
-33. **[ RPG ] lane vertical slice (Phase 4A).** Original names only (a host test greps the repo
+33. **[ RPG ] lane vertical slice (Phase 4A). Superseded by rule 56 (RPG v2 PR B):** the
+    engine, save, cache and asset parts below are history; the shared wallet, the page timer /
+    SFX gate, no I/O in LVGL callbacks, the franchise / halal greps and "never commit art" still
+    hold. Original names only (a host test greps the repo
     for franchise terms built from fragments); RPG consumables are halal (also grepped).
     - **Pure C++, host-tested** (`test_cyberdeck_rpg.py`): `rpg_types.h`, `rpg_data.h` (zones,
       jobs, foes, NPCs, loot tables), `rpg_engine.*` (fixed 20 ms step, `Update(ms)` clamps a
@@ -986,7 +990,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - **MCP:** `self.cyberdeck.get_status.rpg` (summary) and `self.rpg.get_status`
       (registered in the noinline `RegisterRpgTools`); voice actions since Phase 4B (rule 34).
 
-34. **[ RPG ] Phase 4B** (hero art, progression, living world, Safehouse). Original names only,
+34. **[ RPG ] Phase 4B. Superseded by rule 56** (tiers, life skills, weather, events, aging,
+    chests, Safehouse and cooking are gone; the procedural hero art in `rpg_hero_art.h` is reused)
+    (hero art, progression, living world, Safehouse). Original names only,
     halal food (both host-grepped); no ripped PNGs or converted `.bin` files committed.
     - **Hero art** (`rpg_hero_art.h`, pure constexpr): per job a 24 x 22 indexed upper body
       (`kHeroUpper`, chars `.oSszAaqBbrMmnEeW` -> `kHeroPalette`), 8 leg bitmaps, `kPoseInfo`
@@ -1857,6 +1863,63 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `FlushNow` on PWR power-off, no write before `loaded()`, settings restore only into an empty
       `cyberdeck_cfg`.
 
+56. **RPG v2 PR B: core engine, save v3, per-class 3-tier advancement, equipped weapon
+    contract.** Overwrites the Phase 4 lane RPG (rules 33-34) under the owner's PR A authorisation
+    (rule 54). tama.sav stays **v8**; NVS keys, hardware, power, audio, display and pinning are
+    untouched. Host-tested by `test_cyberdeck_rpg.py` (C++ behaviour + wiring) and
+    `test_cyberdeck_save_guard.py`.
+    - **Pure, host-tested:** `rpg_types.h`, `rpg_data.h`, `rpg_engine.*`, `rpg_save.*`,
+      `rpg_index.h`, `rpg_sprite_cache.h`, `rpg_render.*`, `rpg_art.*`, `rpg_art_looks.h` (the old
+      art enums, namespace `rpg::look`). No ESP-IDF / LVGL / `fopen` (a test greps).
+    - **Classes:** Novice (tier 0, every new / migrated character) + Vanguard STR, Striker DEX,
+      Cipher INT, Ghost LUK with titles per `kClassTable[c].titles[0..3]` (Vanguard / Ironclad /
+      Aegis Lord, Striker / Deadeye / Storm Ranger, Cipher / Arcanist / Grand Oracle, Ghost /
+      Nightblade / Phantom Reaper). `CanAdvance` / `Advance`: tier 1 Lv >= 10 in `hub_city` only
+      (picks the class, unlocks the double jump), tier 2 Lv >= 30 in hub or a camp, tier 3 Lv >=
+      60 in any safe zone; never a class change after tier 1. `CanEquipItem(player, item)`: a
+      Novice equips Common (001-030) weapons of any class + every consumable; tier >= 1 equips any
+      rarity of its own class only (advancing unequips an other-class weapon into the bag).
+    - **`GetHeroRenderDesc(PlayerState)`** (pure): `hero_sprite_path` (`hero/h_novice.bin`,
+      candidates `h_van_0` / `h_str_0` / `h_cip_0` / `h_gho_0` via `index::HeroCandidate`;
+      `h_<cls>_<1..3>`), `weapon_sprite_path` (`items/w_<cls>_<001..100>.bin`, empty unarmed),
+      `weapon_anchor_x/y` from `kClassTable[c].anchor[tier]` (x mirrored facing left),
+      `weapon_layer_behind`, `weapon_swing_deg`, `weapon_offset_x/y`; recomputed from the live
+      state, so it changes on the equip tick.
+    - **Engine:** fixed 20 ms step (`Update(ms)` clamps to `kMaxFrameMs`), milli-px, gravity, jump
+      buffer + coyote time, double jump (tier >= 1), one-way ledges (DOWN + JUMP drops through; it
+      wins over grabbing a ladder), ladders / ropes. EVADE `kEvadeIframeMs` 350 / cooldown
+      `kEvadeCooldownMs` 1800 (a press mid-evade doesn't restart it). Mobs only in
+      `Engine::SpawnMob` behind `v2::CanSpawnMob` (levels inside the map's band), NPCs only in
+      `EnterZone` behind `v2::CanSpawnNpc` (one per `npc_roles` bit); respawn 4000-8000 ms per slot.
+      Drops: `v2::RollDrop(LootTierOf(zone), class, rng)` at `kDropPct` 40; bounce, then a 72 px
+      magnet or the 2.0 s sweep if the bag has room (a full bag leaves it with one `kBagFull`).
+      Bounded `Anim` fields (`bob_y`, `hop_y`, `lunge_x`, `hit_flash_ms`, `shake_x`, `fade_alpha`,
+      `npc_prompt_bob`). A knock-out goes to the region camp. Per level 5 AP / 1 SP.
+    - **Save v3** (`rpg_save.*`, 320 bytes): `player_class`, `job_tier`, `ap`, `sp`, `str` / `dex` /
+      `intel` / `luk`, `map_id[12]` (unknown -> `hub_city`), equipped `weapon` key, 40 `InvSlot
+      {key, count, flags}` stacks (consumables up to 99, weapons 1), `reserved[80]`. `ParseSave`
+      dispatches on (version, length) and checks the header size: v1 / 184 and v2 / 256 migrate
+      (level, EXP, HP, coins, kills, defeats, gifts, steps kept; legacy weapons -> a class by kind
+      and a number inside their rarity band, Data-Snacks -> `c_001..003`, the rest -> scrap; an
+      equipped non-Common goes to the bag; AP = 5 per past level), v3 / 320 clamps. NVS and the SD
+      frame share it. `save_guard::IsFreshRpg` = Lv 1 Novice with no EXP / kills / defeats / coins /
+      gifts / drops / scrap / AP / SP / stat points / weapon / items (steps, HP, facing and the map
+      are passive). Rule 55's `PickSave`, `.tmp` / `.bak` and one-generation `.bak` are unchanged.
+    - **Assets** (`docs/RPG_V2_ASSET_SPEC.md`): `RpgCache` (device) = a pure `cache::SlotTable` (32
+      slots, 320 KB budget, LRU, a 500 ms keep window, priority first) + one loader task:
+      `ProbeSpriteFile` -> PSRAM buffers -> `LoadSpriteFile`, transparency keyed by `ApplyMask`;
+      maps stream row by row (`MapReader`) into one 192,000-byte PSRAM buffer. Missing / corrupt =
+      procedural art. The page composes under `RpgCache::Hold()`, then the `RpgGame` lock (the loader
+      never takes the game lock while holding the cache lock). `index.txt` / TMA1 are gone;
+      `scripts/convert_rpg_sprites.py` is a stub, `scripts/rpg_v2_format.py check <dir>` validates a
+      card. `rpg_v2_contract.cc` is removed.
+    - **Adapters only (PR C / PR D redo them):** `rpg_render.*` composes platforms, ladders,
+      portals, NPCs, mobs, drops and the hero + weapon; `rpg_page.*` keeps the 100 x 44 buttons
+      (ATK / JUMP / SKILL / EVADE), the 40 ms timer, the idle compose throttle, the TAMA SFX gate and
+      the drawer (GEAR / ZONE / JOB / STATS) rebuilt from `Tick()`; `self.rpg.action` = travel /
+      rest / salvage / advance, `self.rpg.claim_chests` answers "retired in RPG v2";
+      `safehouse_accent()` stays as a shim (class colour from tier 1) for the untouched display.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2152,6 +2215,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   progress after a full flash; `.bak` copies and `.tmp` / `.bak` read fallback; app-only update
   instructions (`0x20000`). On-device check pending.
 
+- **RPG v2 PR B (rule 56):** platformer engine (gravity, double jump, ladders, one-way ledges,
+  EVADE i-frames), safe zones with NPCs only and 23 maps with respawning mobs and magnet loot,
+  Novice + 4 classes x 3 tiers with the equip rule and `GetHeroRenderDesc`, rpg.sav v3 with the
+  Phase 4 migration, a bounded PSRAM RPGS cache. Screens are interim until PR C / PR D. On-device
+  check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2207,20 +2276,15 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     has counts but no browsable list yet
   - voice battles use the neutral shot meter (no timing skill); the new egg lines draw with
     the built-in chibi shapes until SD art is added
-- **RPG (Phases 4A + 4B):**
-  - nothing of Phase 4B has run on the panel yet: hero art at 2x, the 5-tab drawer, chest /
-    promotion / event chimes, Safehouse rendering + ANYA accent, SD hero / enemy strips, the
-    v1 -> v2 migration on real NVS / card, aging over real reboots and the voice actions
-  - balance (foe HP / damage, EXP curve, drop rates, life-skill XP, chest rewards) is
-    host-simulated only
-  - the drawer pauses the lane; events, weather effects and the rest buff only tick while the tab
-    is shown (aging, steps, chests and the care buff still apply)
-  - the kiosk has no SD art; enemy SD strips have 3 frames (no separate attack / hurt frames);
-    the 2x Safehouse pieces are fixed spots by the door (no free placement)
-  - cooked dishes reach TAMA only once the pet has loaded; weather and festivals need a valid
-    clock (Clear Night and no festivals without one)
-  - unified HUD polish across tabs is limited to the Safehouse accent on the ANYA HUD frame; the
-    other tabs keep their existing frames (no hitbox changes)
+- **RPG (v2 PR B):**
+  - nothing of PR B has run on the panel yet: the platformer controls / frame rate, SD hero /
+    weapon / mob / NPC / map loading and the 320 KB cache budget, the v1 / v2 -> v3 migration on a
+    real NVS / card, and the voice actions
+  - balance (mob HP / damage, EXP curve, drop rate, stat growth) is host-simulated only
+  - the page, drawer and lane art are interim adapters (PR C maps / travel art, PR D equipment
+    UI); weapon icons in the drawer are procedural, SP has no use yet, skills are one per class
+  - Phase 4 life skills, weather, events, aging, chests, cooking and the Safehouse are gone
+    (`self.rpg.claim_chests` says so); old Phase 4 SD art is ignored
 - **microSD save mirror:**
   - restores only into an empty NVS (it never overrides newer NVS data), and the card must be
     in at boot (no hot-plug); the pet file can be up to a minute older than NVS
@@ -2372,6 +2436,9 @@ All settings persist across reboots in NVS (`cyberdeck_cfg` namespace):
 ---
 
 ## 6. Component 3: Side-Scrolling Pixelated Cyberpunk RPG
+> **RPG v2 (PR B, §0.2 rule 56) replaced the lane RPG described below** with a platformer engine,
+> safe zones / 23 hunting maps, Novice + 4 classes x 3 tiers and save v3; §6.1-6.6 are the Phase 4
+> design, kept for reference until PRs C / D rewrite this section.
 Lane RPG (one walkable street per zone, auto-engage melee, telegraphed enemy strikes). **Phase 4A**
 (the vertical slice, §0.2 rule 33) and **Phase 4B** (§0.2 rule 34; items marked *(4B)*) are
 implemented; on-device checks pending. All names

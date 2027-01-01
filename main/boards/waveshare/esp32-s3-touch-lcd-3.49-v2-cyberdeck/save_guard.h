@@ -67,21 +67,22 @@ inline bool IsFreshPet(const tama::PetState& s) {
     return true;
 }
 
-// An RPG character the player never touched: Lv 1, no EXP, kills, patrols,
-// coins, materials, items, promotions or chests. Passive fields don't count:
-// aging (age_s) and the step XP (athletics_xp, the training slot's life_xp).
+// An RPG character the player never touched (save v3): Lv 1 Novice, no EXP,
+// kills, knock-outs, coins, gifts, pick-ups, materials, items, equipped weapon,
+// class advancement or spent / pending points. Passive fields don't count: the
+// step XP (athletics_xp, last_rpg_steps, steps_day), HP / MP, facing and which
+// map it stands on.
 inline bool IsFreshRpg(const rpg::SaveData& s) {
-    if (s.level > 1 || s.exp != 0 || s.kills != 0 || s.elite_kills != 0 || s.relics != 0) return false;
-    if (s.patrols != 0 || s.defeats != 0 || s.coins_earned != 0 || s.snacks_given != 0) return false;
-    if (s.bosses != 0 || s.scrap != 0 || s.blueprints != 0) return false;
-    if (s.weapon != rpg::kEmpty || s.cyber != rpg::kEmpty) return false;
+    if (s.level > 1 || s.exp != 0 || s.kills != 0 || s.defeats != 0) return false;
+    if (s.coins_earned != 0 || s.gifts_given != 0 || s.drops != 0 || s.scrap != 0) return false;
+    if (s.player_class != 0 || s.job_tier != 0 || s.ap != 0 || s.sp != 0) return false;
+    if (s.str != rpg::kBaseStat || s.dex != rpg::kBaseStat || s.intel != rpg::kBaseStat || s.luk != rpg::kBaseStat) {
+        return false;
+    }
+    if (s.weapon != rpg::kNoItem) return false;
     for (const auto& it : s.inv) {
-        if (it.cat != rpg::kEmpty) return false;
+        if (it.key != rpg::kNoItem) return false;
     }
-    for (uint8_t t : s.job_tier) {
-        if (t > 1) return false;
-    }
-    if (s.herbs != 0 || s.chips != 0 || s.plans != 0 || s.chests_total != 0) return false;
     return true;
 }
 

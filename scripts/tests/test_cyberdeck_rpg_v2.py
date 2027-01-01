@@ -482,9 +482,11 @@ class RpgV2RepoTest(unittest.TestCase):
             text = (BOARD / name).read_text()
             for banned in ("esp_", "lvgl", "lv_", "malloc", "heap_caps", "new ", "ESP_LOG"):
                 self.assertNotIn(banned, text, "%s uses %s" % (name, banned))
-        contract = (BOARD / "rpg_v2_contract.cc").read_text()
+        # PR B: the compile-only contract unit is gone; the engine / cache include the headers.
+        self.assertFalse((BOARD / "rpg_v2_contract.cc").exists())
+        wired = (BOARD / "rpg_engine.h").read_text() + (BOARD / "rpg_cache.cc").read_text()
         for inc in ("rpg_sprite_bin.h", "rpg_world_defs.h", "rpg_loot_types.h", "rpg_asset_paths.h"):
-            self.assertIn('#include "%s"' % inc, contract)
+            self.assertIn('#include "%s"' % inc, wired)
 
     def test_spec_documented(self):
         spec = (ROOT / "docs" / "RPG_V2_ASSET_SPEC.md").read_text()

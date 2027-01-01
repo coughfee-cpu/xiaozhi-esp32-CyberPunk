@@ -1,10 +1,12 @@
-# RPG v2 asset spec (PR A)
+# RPG v2 asset spec (PR A, wired in PR B)
 
 This is the microSD contract for the RPG v2 rewrite of the `[ RPG ]` tab on the
 Waveshare ESP32-S3-Touch-LCD-3.49B V2 (640 x 172 panel, 640 x 150 view). PR A
-adds only the contract: the binary formats, the SD layout, the world and loot
-tables, a reference codec and host tests. Nothing in the running firmware uses
-it yet, and the Phase 4 lane RPG keeps working until PR B replaces it.
+added the contract: the binary formats, the SD layout, the world and loot
+tables, a reference codec and host tests. PR B wires it into the firmware: the
+v2 engine (`rpg_engine.*`) spawns and drops through these tables, and
+`RpgCache` loads RPGS sprites and maps from the card into a bounded PSRAM
+cache.
 
 | Part | File |
 |------|------|
@@ -12,7 +14,9 @@ it yet, and the Phase 4 lane RPG keeps working until PR B replaces it.
 | SD root and folder names | `.../rpg_asset_paths.h` |
 | World: regions, safe zones, hunting maps | `.../rpg_world_defs.h` |
 | Loot: rarities, classes, drop weights, item paths | `.../rpg_loot_types.h` |
-| Firmware compile check of the headers | `.../rpg_v2_contract.cc` |
+| Engine: spawns, loot, classes, hero render descriptor (PR B) | `.../rpg_engine.h/.cc`, `.../rpg_data.h` |
+| SD file names for heroes, mobs, NPCs (PR B) | `.../rpg_index.h` |
+| Bounded sprite cache core (pure) + device loader (PR B) | `.../rpg_sprite_cache.h`, `.../rpg_cache.h/.cc` |
 | Python reference encoder / decoder | `scripts/rpg_v2_format.py` |
 | Host tests | `scripts/tests/test_cyberdeck_rpg_v2.py` |
 
@@ -64,8 +68,17 @@ All multi-byte values are little-endian. RGB565 is the plain 16-bit value
 
 ```
 /sdcard/rpg_assets/
-  mobs/    RPGS v1 mob sprites
-  npcs/    RPGS v1 NPC sprites
+  hero/    RPGS v1 hero strips (n square frames side by side)
+           h_novice.bin                     Novice (tier 0)
+           h_van_0.bin h_str_0.bin h_cip_0.bin h_gho_0.bin   Novice fallbacks, in this order
+           h_van_1.bin .. h_van_3.bin       Vanguard / Ironclad / Aegis Lord
+           h_str_1.bin .. h_str_3.bin       Striker / Deadeye / Storm Ranger
+           h_cip_1.bin .. h_cip_3.bin       Cipher / Arcanist / Grand Oracle
+           h_gho_1.bin .. h_gho_3.bin       Ghost / Nightblade / Phantom Reaper
+  mobs/    RPGS v1 mob sprites: mob_<region 1-6>_<1-3>.bin
+  npcs/    RPGS v1 NPC sprites: npc_<role>.bin (merchant, blacksmith,
+           alchemist, trainer, elder, storage, guard, gatekeeper, medic,
+           merchant_r)
   items/   RPGS v1 item icons
            w_van_001.bin .. w_van_100.bin   Vanguard weapons
            w_str_001.bin .. w_str_100.bin   Striker weapons
@@ -81,11 +94,11 @@ All multi-byte values are little-endian. RGB565 is the plain 16-bit value
 
 - **Everything is optional.** An empty or missing `/sdcard/rpg_assets/` just
   means procedural art and plain backdrops.
-- **Old assets can stay on the card.** Phase 4's loader only reads files that
-  `index.txt` lists, and it checks each one for the `TMA1` magic. New RPGS
-  files in the same `npcs/` folder are never misread. Phase 4's parallax strips
-  stay at `/sdcard/maps/zone_N.bin`, a different folder from v2's
-  `/sdcard/rpg_assets/maps/`.
+- **Old assets can stay on the card.** Since PR B the firmware reads only the
+  fixed RPGS names above; Phase 4's `index.txt`, TMA1 sheets (`weapons/`,
+  `enemies/`, `hero_NN.bin`) and `/sdcard/maps/zone_N.bin` strips are ignored.
+  A file with a v2 name that isn't valid RPGS (wrong magic, size or length) is
+  marked missing and drawn procedurally.
 - **Converted files stay off the repository.** `.gitignore` blocks
   `rpg_assets/`, `*.bin`, `*.rpgs`, `loot_manifest.json`, and the slicer
   folders `rpg_sheets/`, `sprite_dumps/` and `slice_out/`. A host test fails if
@@ -173,21 +186,33 @@ test checks this.
 The owner authorised replacing the Phase 4 lane RPG (CLAUDE.md rules 33-34). PR
 A only adds the contract above; the running tab is unchanged.
 
-- **PR B (core combat and loot overwrite):**
-  - Replace `rpg_types.h`, `rpg_data.h` (5 zones, jobs, foes, the 5-tier loot
-    table) and `rpg_engine.*` with a v2 engine: the 4 classes, the 6 rarities,
-    mobs spawned only through `CanSpawnMob()`, drops through `RollDrop()`.
-  - Bump `rpg_save.*` to a v3 blob. It must still migrate v1 and v2 saves, in
-    NVS and in `/sdcard/save/rpg.sav`, because rule 3 keeps the namespace and
-    keys.
-  - Replace the old asset path, `rpg_index.h` plus `rpg_cache.*` (TMA1 sheets
-    and `index.txt`), with RPGS loading through `ProbeSpriteFile()` /
-    `LoadSpriteFile()` into PSRAM. Remove `scripts/convert_rpg_sprites.py` once
-    the local slicer writes RPGS.
-  - Remove `rpg_v2_contract.cc`, because the engine then includes the headers.
+- **PR B (core engine, save v3, classes) — done:**
+  - `rpg_types.h`, `rpg_data.h` and `rpg_engine.*` are the v2 engine: fixed
+    20 ms platformer physics (gravity, coyote time, jump buffer, double jump,
+    one-way ledges, ladders / ropes), EVADE (0.35 s i-frames, 1.8 s
+    cooldown), mobs only through `CanSpawnMob()` (4-8 s respawn per slot),
+    NPCs only through `CanSpawnNpc()`, drops through `RollDrop()` with the
+    map's `LootTierOf()` tier, a 72 px loot magnet and a 2 s sweep.
+  - Novice + 4 classes x 3 tiers (Lv 10 hub / Lv 30 hub or camp / Lv 60 safe
+    zone). `CanEquipItem()`: a Novice equips Common weapons of any class and
+    all consumables; tier 1+ equips every rarity of its own class.
+    `GetHeroRenderDesc()` gives the hero / weapon paths, the per class / tier
+    hand anchor (mirrored with the facing), layer, swing and offsets.
+  - `rpg_save.*` is v3 (320 bytes). v1 / v2 blobs (NVS and `rpg.sav`)
+    migrate to a Novice in `hub_city`, keeping level, EXP, HP, coins, kills,
+    steps and the mappable items.
+  - `rpg_index.h` / `rpg_cache.*` load RPGS files through
+    `ProbeSpriteFile()` / `LoadSpriteFile()` into a 320 KB LRU PSRAM cache and
+    stream maps row by row into one 192,000-byte PSRAM buffer; `index.txt` and
+    TMA1 sheets are gone. `scripts/convert_rpg_sprites.py` is a deprecation
+    stub; `scripts/rpg_v2_format.py check <dir>` validates a card folder.
+  - `rpg_v2_contract.cc` is removed (the engine and cache include the
+    headers).
+  - `rpg_render.*` / `rpg_art.*` and `rpg_page.*` / the `self.rpg.*` tools
+    got minimal adapters only.
 - **PR C (23 hunting maps and safe-zone travel):**
-  - Replace the lane backdrop in `rpg_render.*` / `rpg_art.*` with `MapReader`
-    row streaming, and fall back to a gradient when a map is missing.
+  - Build the map scenes around the `MapReader` backdrop (PR B already streams
+    it into the far layer, procedural art when it is missing).
   - Add the hub, the 6 camps with their NPC rosters (`npc_roles`, NPCs only
     through `CanSpawnNpc()`), the fast-travel gates and level gating by
     `min_lvl`.
