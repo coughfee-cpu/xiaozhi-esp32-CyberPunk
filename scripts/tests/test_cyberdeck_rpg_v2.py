@@ -264,60 +264,99 @@ V2_TEST = textwrap.dedent(
     };
 
     static void Loot() {
-        // Boundaries of the tier tables.
-        assert(RarityForRoll(1, 0) == Rarity::kCommon && RarityForRoll(1, 6999) == Rarity::kCommon);
-        assert(RarityForRoll(1, 7000) == Rarity::kUncommon && RarityForRoll(1, 9399) == Rarity::kUncommon);
-        assert(RarityForRoll(1, 9400) == Rarity::kRare && RarityForRoll(1, 9999) == Rarity::kLegendary);
-        assert(RarityForRoll(6, 9999) == Rarity::kMythic && RarityForRoll(6, 9880) == Rarity::kMythic);
-        assert(RarityForRoll(6, 9879) == Rarity::kLegendary);
-        assert(RarityForRoll(1, 10000) == Rarity::kCommon);       // roll % 10000
-        assert(RarityForRoll(0, 9999) == RarityForRoll(1, 9999));  // tiers clamp
-        assert(RarityForRoll(99, 9999) == RarityForRoll(6, 9999));
+        // Audit balance: weapon / consumable tables + the drop-kind split.
+        assert(WeaponRarityForRoll(1, 0) == Rarity::kCommon && WeaponRarityForRoll(1, 8399) == Rarity::kCommon);
+        assert(WeaponRarityForRoll(1, 8400) == Rarity::kUncommon && WeaponRarityForRoll(1, 9849) == Rarity::kUncommon);
+        assert(WeaponRarityForRoll(1, 9850) == Rarity::kRare && WeaponRarityForRoll(1, 9989) == Rarity::kRare);
+        assert(WeaponRarityForRoll(1, 9990) == Rarity::kEpic && WeaponRarityForRoll(1, 9999) == Rarity::kEpic);
+        assert(WeaponRarityForRoll(6, 9999) == Rarity::kMythic && WeaponRarityForRoll(6, 9975) == Rarity::kMythic);
+        assert(WeaponRarityForRoll(6, 9974) == Rarity::kLegendary);
+        assert(WeaponRarityForRoll(1, 10000) == Rarity::kCommon);             // roll % 10000
+        assert(WeaponRarityForRoll(0, 9999) == WeaponRarityForRoll(1, 9999));  // tiers clamp
+        assert(WeaponRarityForRoll(99, 9999) == WeaponRarityForRoll(6, 9999));
+        assert(ConsumableRarityForRoll(3, 9999) == Rarity::kEpic && ConsumableRarityForRoll(4, 9999) == Rarity::kMythic);
         for (int t = 1; t <= kTiers; t++) {
-            int counts[kRarities] = {};
-            for (uint32_t roll = 0; roll < kWeightTotal; roll++) counts[static_cast<int>(RarityForRoll(t, roll))]++;
-            for (int r = 0; r < kRarities; r++) assert(counts[r] == kRarityWeights[t - 1][r]);
+            int w[kRarities] = {}, c[kRarities] = {};
+            for (uint32_t roll = 0; roll < kWeightTotal; roll++) {
+                w[static_cast<int>(WeaponRarityForRoll(t, roll))]++;
+                c[static_cast<int>(ConsumableRarityForRoll(t, roll))]++;
+            }
+            for (int r = 0; r < kRarities; r++) assert(w[r] == kWeaponWeights[t - 1][r] && c[r] == kConsumableWeights[t - 1][r]);
         }
-        // Random rolls follow the table; higher tiers roll rarer drops.
+        assert(DropKindForRoll(0) == DropKind::kConsumable && DropKindForRoll(5499) == DropKind::kConsumable);
+        assert(DropKindForRoll(5500) == DropKind::kScrap && DropKindForRoll(7499) == DropKind::kScrap);
+        assert(DropKindForRoll(7500) == DropKind::kWeapon && DropKindForRoll(9999) == DropKind::kWeapon);
+        // Random drops follow the tables; higher tiers roll rarer weapons.
         double prev_rare = -1;
         for (int t = 1; t <= kTiers; t++) {
-            LootRng rng(1234u + t);
-            const int N = 200000;
-            int counts[kRarities] = {}, consumables = 0;
-            for (int i = 0; i < N; i++) counts[static_cast<int>(RollRarity(t, rng))]++;
-            for (int r = 0; r < kRarities; r++) {
-                const double want = kRarityWeights[t - 1][r] / double(kWeightTotal);
-                const double got = counts[r] / double(N);
-                assert(got > want - 0.006 && got < want + 0.006);
-            }
-            int rare = 0;
             LootRng drops(99u + t);
+            const int N = 300000;
+            int kinds[kDropKinds] = {}, wr[kRarities] = {}, weapons = 0;
             for (int i = 0; i < N; i++) {
-                const ItemId id = RollDrop(t, ItemClass::kCipher, drops);
-                assert(ItemValid(id));
-                assert(id.cls == ItemClass::kCipher || id.cls == ItemClass::kConsumable);
-                consumables += id.cls == ItemClass::kConsumable;
-                rare += RarityOfNum(id.num) >= Rarity::kRare;
+                const KillDrop d = RollKillDrop(t, ItemClass::kCipher, drops);
+                kinds[static_cast<int>(d.kind)]++;
+                if (d.kind == DropKind::kScrap) continue;
+                assert(ItemValid(d.id));
+                const Rarity r = RarityOfNum(d.id.num);
+                if (d.kind == DropKind::kWeapon) {
+                    assert(d.id.cls == ItemClass::kCipher);
+                    wr[static_cast<int>(r)]++;
+                    weapons++;
+                } else {
+                    assert(d.id.cls == ItemClass::kConsumable && CanonicalItem(d.id).num == d.id.num);
+                    if (t < 4) assert(r <= Rarity::kEpic);
+                }
+                if (t < 4) assert(!(d.kind == DropKind::kWeapon && r == Rarity::kMythic));
+                if (t < 3) assert(!(d.kind == DropKind::kWeapon && r == Rarity::kLegendary));
             }
-            const double cshare = consumables / double(N), want_c = kConsumableShare[t - 1] / double(kWeightTotal);
-            assert(cshare > want_c - 0.01 && cshare < want_c + 0.01);
-            assert(rare / double(N) > prev_rare);
-            prev_rare = rare / double(N);
-            if (t == 1) for (int i = 0; i < 20000; i++) assert(RarityOfNum(RollDrop(1, ItemClass::kGhost, drops).num) != Rarity::kMythic);
+            for (int k = 0; k < kDropKinds; k++) {
+                const double got = kinds[k] / double(N), want = kDropSplit[k] / double(kWeightTotal);
+                assert(got > want - 0.01 && got < want + 0.01);
+            }
+            for (int r = 0; r < kRarities; r++) {
+                const double got = wr[r] / double(weapons), want = kWeaponWeights[t - 1][r] / double(kWeightTotal);
+                assert(got > want - 0.008 && got < want + 0.008);
+            }
+            const double rare = (wr[2] + wr[3] + wr[4] + wr[5]) / double(weapons);
+            assert(rare > prev_rare);
+            prev_rare = rare;
         }
-        // Deterministic with an injected RNG: consumable? no; rarity roll 9400 -> Rare (tier 1); num 56 + 3.
-        const uint32_t seq[] = {9999, 9400, 3};
+        // Deterministic with an injected RNG.
+        const uint32_t seq[] = {9999, 9850, 3};  // weapon, Rare (tier 1), num 56 + 3
         Seq s{seq, 3};
-        ItemId id = RollDrop(1, ItemClass::kStriker, s);
-        assert(id.cls == ItemClass::kStriker && id.num == 59 && RarityOfNum(59) == Rarity::kRare);
-        const uint32_t seq2[] = {0, 0, 0};
+        KillDrop d = RollKillDrop(1, ItemClass::kStriker, s);
+        assert(d.kind == DropKind::kWeapon && d.id.cls == ItemClass::kStriker && d.id.num == 59);
+        const uint32_t seq2[] = {0, 0, 1};       // consumable, Common, HP
         Seq s2{seq2, 3};
-        id = RollDrop(3, ItemClass::kConsumable, s2);  // consumable, Common, #1
-        assert(id.cls == ItemClass::kConsumable && id.num == 1);
-        const uint32_t seq3[] = {9999, 0, 0};
+        d = RollKillDrop(3, ItemClass::kStriker, s2);
+        assert(d.kind == DropKind::kConsumable && d.id.cls == ItemClass::kConsumable && d.id.num == 1);
+        const uint32_t seq3[] = {0, 0, 3};       // consumable, Common, MP
         Seq s3{seq3, 3};
-        id = RollDrop(2, ItemClass::kConsumable, s3);  // not a weapon class -> Vanguard
-        assert(id.cls == ItemClass::kVanguard && id.num == 1);
+        assert(RollKillDrop(3, ItemClass::kStriker, s3).id.num == 3);
+        const uint32_t seq4[] = {5500};          // scrap: nothing else rolled
+        Seq s4{seq4, 1};
+        assert(RollKillDrop(2, ItemClass::kStriker, s4).kind == DropKind::kScrap && s4.i == 1);
+        const uint32_t seq5[] = {9999, 0, 0};    // not a weapon class -> Vanguard
+        Seq s5{seq5, 3};
+        d = RollKillDrop(2, ItemClass::kConsumable, s5);
+        assert(d.id.cls == ItemClass::kVanguard && d.id.num == 1);
+        // Canonical consumables: 12 keys, one per rarity and HP / MP.
+        const int want_hp[kRarities] = {1, 31, 56, 76, 89, 97}, want_mp[kRarities] = {3, 33, 57, 78, 90, 99};
+        for (int r = 0; r < kRarities; r++) {
+            assert(ConsumableNum(static_cast<Rarity>(r), false) == want_hp[r]);
+            assert(ConsumableNum(static_cast<Rarity>(r), true) == want_mp[r]);
+        }
+        int distinct = 0;
+        bool seen[kItemsPerClass + 1] = {};
+        for (int n = 1; n <= kItemsPerClass; n++) {
+            const ItemId c = CanonicalItem(ItemId{ItemClass::kConsumable, static_cast<uint8_t>(n)});
+            assert(RarityOfNum(c.num) == RarityOfNum(n) && (c.num % 3 == 0) == (n % 3 == 0));
+            if (!seen[c.num]) distinct++;
+            seen[c.num] = true;
+        }
+        assert(distinct == 12);
+        const ItemId wpn{ItemClass::kGhost, 42};
+        assert(CanonicalItem(wpn).num == 42 && CanonicalItem(wpn).cls == ItemClass::kGhost);
         // Bands.
         assert(RarityOfNum(1) == Rarity::kCommon && RarityOfNum(30) == Rarity::kCommon);
         assert(RarityOfNum(31) == Rarity::kUncommon && RarityOfNum(96) == Rarity::kLegendary);

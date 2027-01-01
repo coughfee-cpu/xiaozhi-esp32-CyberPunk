@@ -212,6 +212,7 @@ void Engine::Load(const SaveData& s) {
         s_.weapon = kNoItem;
         if (AddItem(key) < 0) s_.scrap = static_cast<uint16_t>(std::min(kMaxScrap, s_.scrap + 1));
     }
+    CompactConsumables();
     hp_ = s_.hp == 0 ? max_hp() : std::clamp<int>(s_.hp, 1, max_hp());
     mp_ = s_.mp == 0 ? max_mp() : std::clamp<int>(s_.mp, 0, max_mp());
     facing_ = s_.facing == 1 ? Facing::kLeft : Facing::kRight;
@@ -219,6 +220,32 @@ void Engine::Load(const SaveData& s) {
     ev_count_ = 0;
     msg_[0] = 0;
     save_wanted_ = false;
+    save_routine_ = false;
+}
+
+// Audit: older saves hold consumables under any of the 100 numbers. Map each
+// stack onto its canonical key and merge equal keys (up to kMaxStack per slot;
+// the rest stays in its own slot). Same save layout, same item counts.
+void Engine::CompactConsumables() {
+    for (int i = 0; i < kInvSlots; i++) {
+        InvSlot& it = s_.inv[i];
+        if (it.key == kNoItem) continue;
+        const v2::ItemId id = v2::ItemFromKey(it.key);
+        if (!v2::ItemValid(id) || v2::IsWeapon(id.cls)) continue;
+        it.key = static_cast<uint16_t>(v2::ItemKey(v2::CanonicalItem(id)));
+    }
+    for (int i = 0; i < kInvSlots; i++) {
+        InvSlot& dst = s_.inv[i];
+        if (dst.key == kNoItem || v2::IsWeapon(v2::ItemFromKey(dst.key).cls)) continue;
+        for (int j = i + 1; j < kInvSlots && dst.count < kMaxStack; j++) {
+            InvSlot& src = s_.inv[j];
+            if (src.key != dst.key) continue;
+            const int move = std::min<int>(src.count, kMaxStack - dst.count);
+            dst.count = static_cast<uint8_t>(dst.count + move);
+            src.count = static_cast<uint8_t>(src.count - move);
+            if (src.count == 0) src = InvSlot{kNoItem, 0, 0};
+        }
+    }
 }
 
 void Engine::Update(uint32_t ms) {
@@ -483,7 +510,7 @@ void Engine::KillMob(int i) {
     GainExp(exp);
     const int key = RollKillDrop();
     if (key >= 0) SpawnDrop(static_cast<uint16_t>(key), m.x / 1000, m.y);
-    if (s_.kills % 10 == 0) save_wanted_ = true;
+    save_routine_ = true;  // audit: routine progress, written at most every 30 s (SaveThrottle)
 }
 
 int Engine::RollKillDrop() {
@@ -494,7 +521,15 @@ int Engine::RollKillDrop() {
     v2::ItemClass wc = static_cast<v2::ItemClass>(Rand() % v2::kWeaponClasses);
     if (s_.job_tier >= 1 && Rand() % 100 < 60) wc = ClassOf(cls()).weapon;  // mostly the player's own class
     auto rng = [this]() { return Rand(); };
-    return v2::ItemKey(v2::RollDrop(tier, wc, rng));
+    const v2::KillDrop d = v2::RollKillDrop(tier, wc, rng);
+    if (d.kind == v2::DropKind::kScrap) {
+        // Audit balance: a fifth of the drops is scrap, straight into the pouch.
+        const int n = ScrapPerDrop(tier);
+        s_.scrap = static_cast<uint16_t>(std::min(kMaxScrap, s_.scrap + n));
+        Push(EventType::kScrap, n);
+        return -1;
+    }
+    return v2::ItemKey(d.id);
 }
 
 void Engine::SpawnDrop(uint16_t key, int x, int y) {
@@ -560,7 +595,7 @@ void Engine::GainExp(int exp) {
         mp_ = max_mp();
         Push(EventType::kLevelUp, s_.level);
         Say("Level %d! +%d AP", s_.level, kApPerLevel);
-        save_wanted_ = true;
+        save_routine_ = true;
     }
     if (s_.level >= kMaxLevel) s_.exp = 0;
 }
@@ -579,11 +614,11 @@ void Engine::SpawnMob(int slot) {
     m.kind = static_cast<uint8_t>(Rand() % kMobsPerRegion);
     m.level = static_cast<uint8_t>(RandRange(z.min_lvl, z.max_lvl));
     const MobInfo& info = kMobTable[z.region_id - 1][m.kind];
-    const int over = m.level - z.min_lvl;
-    m.max_hp = info.hp + info.hp * over / 8;
+    // Audit balance: stats follow the mob's level (rpg_data.h MobHp / MobAtk / MobExp).
+    m.max_hp = MobHp(m.level, info.pct);
     m.hp = m.max_hp;
-    m.atk = static_cast<int16_t>(info.atk + over / 2);
-    m.exp = static_cast<uint16_t>(info.exp + info.exp * over / 10);
+    m.atk = static_cast<int16_t>(MobAtk(m.level, info.pct));
+    m.exp = static_cast<uint16_t>(MobExp(z.region_id, m.level, info.pct));
     m.coins = info.coins;
     m.x = RandRange(sp.x0, sp.x1) * 1000;
     m.y = map_.plat[sp.platform].y;
@@ -703,7 +738,7 @@ void Engine::StepDrops() {
             Push(EventType::kLoot, d.key, rarity);
             char name[40];
             Say("+ %s", ItemName(d.key, name, sizeof(name)));
-            if (rarity >= static_cast<int>(v2::Rarity::kRare)) save_wanted_ = true;
+            save_routine_ = true;
         } else {
             d.x += static_cast<int>(dx * step / l1);
             d.y += static_cast<int>(dy * step / l1);
@@ -1017,8 +1052,10 @@ int Engine::bag_used() const {
 }
 
 int Engine::AddItem(uint16_t key, int count) {
-    const v2::ItemId id = v2::ItemFromKey(key);
+    // Audit: consumables stack on one key per rarity and HP / MP type.
+    const v2::ItemId id = v2::CanonicalItem(v2::ItemFromKey(key));
     if (!v2::ItemValid(id) || count <= 0) return -1;
+    key = static_cast<uint16_t>(v2::ItemKey(id));
     if (!v2::IsWeapon(id.cls)) {
         for (int i = 0; i < kInvSlots; i++) {
             if (s_.inv[i].key == key && s_.inv[i].count + count <= kMaxStack) {
@@ -1087,7 +1124,7 @@ bool Engine::UseItem(int slot) {
     char name[40];
     Say("Used %s", ItemName(s_.inv[slot].key, name, sizeof(name)));
     if (--s_.inv[slot].count == 0) s_.inv[slot] = InvSlot{kNoItem, 0, 0};
-    save_wanted_ = true;
+    save_routine_ = true;
     return true;
 }
 
@@ -1109,9 +1146,9 @@ int Engine::SalvageAll() {
         const v2::ItemId id = v2::ItemFromKey(it.key);
         if (!v2::IsWeapon(id.cls)) continue;
         const v2::Rarity r = v2::RarityOfNum(id.num);
-        if (r > v2::Rarity::kUncommon) continue;
-        scrap += r == v2::Rarity::kCommon ? 1 : 3;
-        coins += r == v2::Rarity::kCommon ? 2 : 5;
+        if (!Salvageable(player_state(), id)) continue;
+        scrap += r == v2::Rarity::kCommon ? 1 : r == v2::Rarity::kUncommon ? 3 : 6;
+        coins += r == v2::Rarity::kCommon ? 2 : r == v2::Rarity::kUncommon ? 5 : 10;
         it = InvSlot{kNoItem, 0, 0};
         n++;
     }
@@ -1155,7 +1192,7 @@ int Engine::FeedSteps(uint32_t daily_steps, int day) {
         const int before = max_hp();
         s_.athletics_xp += static_cast<uint32_t>(xp);
         hp_ += max_hp() - before;
-        save_wanted_ = true;  // at most once per 100 steps
+        save_routine_ = true;  // at most once per 100 steps
     }
     return xp;
 }
@@ -1179,9 +1216,9 @@ UiRequest Engine::TakeUiRequest() {
 }
 
 void Engine::Push(EventType type, int a, int b) {
-    Event& e = events_[(ev_head_ + ev_count_) % 16];
-    if (ev_count_ == 16) {
-        ev_head_ = (ev_head_ + 1) % 16;  // oldest dropped
+    Event& e = events_[(ev_head_ + ev_count_) % kEventQueue];
+    if (ev_count_ == kEventQueue) {
+        ev_head_ = (ev_head_ + 1) % kEventQueue;  // oldest dropped
     } else {
         ev_count_++;
     }
@@ -1193,7 +1230,7 @@ void Engine::Push(EventType type, int a, int b) {
 bool Engine::TakeEvent(Event& out) {
     if (ev_count_ == 0) return false;
     out = events_[ev_head_];
-    ev_head_ = (ev_head_ + 1) % 16;
+    ev_head_ = (ev_head_ + 1) % kEventQueue;
     ev_count_--;
     return true;
 }

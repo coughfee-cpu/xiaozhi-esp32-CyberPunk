@@ -278,6 +278,13 @@ const lv_image_dsc_t* RpgPage::IconFor(uint16_t key) const {
 // Rule 35: a sprite still loading keeps the one already shown (held in
 // assets_), a missing one falls back to procedural art.
 void RpgPage::FillSdArt(const Engine& eng) {
+    // Audit fix (no dangling pointers): every SD image is fetched again here,
+    // right before ComposeLane and under the same RpgCache::Hold(). Nothing
+    // keeps a pixel pointer from an earlier compose; only the PATH of the
+    // image drawn last is kept (held_*), and SpriteHeld draws it while the
+    // new one loads only if it is still resident (rpg::cache::SlotTable::
+    // Resolve). Mob / NPC holds are dropped on a zone change: another
+    // region's art never stands in for this one's.
     auto& c = RpgCache::GetInstance();
     auto take = [](const RpgCache::Image& i) {
         render::Img r;
@@ -291,55 +298,51 @@ void RpgPage::FillSdArt(const Engine& eng) {
     };
     char path[v2::kPathMax];
     RpgCache::Image img;
-    // Hero: the first candidate that isn't missing (Novice fallbacks in order).
-    assets::LoadState hs = assets::LoadState::kMissing;
-    for (int n = 0; index::HeroCandidate(eng.cls(), eng.tier(), n, path, sizeof(path)); n++) {
-        hs = c.Sprite(path, true, &img);
-        if (hs != assets::LoadState::kMissing) break;
+    if (eng.zone() != held_zone_) {
+        held_zone_ = eng.zone();
+        for (auto& h : held_mob_) h[0] = 0;
+        for (auto& h : held_npc_) h[0] = 0;
     }
-    if (hs == assets::LoadState::kReady) {
-        assets_.sd_hero = take(img);
-    } else if (hs == assets::LoadState::kMissing) {
-        assets_.sd_hero = render::Img{};
-    }  // loading: hold
+    // Hero: the first candidate that isn't missing (Novice fallbacks in order).
+    bool hero_found = false;
+    for (int n = 0; index::HeroCandidate(eng.cls(), eng.tier(), n, path, sizeof(path)); n++) {
+        if (c.Sprite(path, true, nullptr) != assets::LoadState::kMissing) {
+            hero_found = true;
+            break;
+        }
+    }
+    if (!hero_found) held_hero_[0] = 0;
+    assets_.sd_hero = hero_found && c.SpriteHeld(path, true, held_hero_, sizeof(held_hero_), &img) ? take(img)
+                                                                                                    : render::Img{};
     // Weapon icon (only drawn with an SD hero; the procedural hero holds its own).
     const uint16_t w = eng.save().weapon;
     if (w == kNoItem || !v2::ItemPath(v2::ItemFromKey(w), path, sizeof(path))) {
+        held_weapon_[0] = 0;
         assets_.sd_weapon = render::Img{};
     } else {
-        const assets::LoadState ws = c.Sprite(path, true, &img);
-        if (ws == assets::LoadState::kReady) {
-            assets_.sd_weapon = take(img);
-        } else if (ws == assets::LoadState::kMissing) {
-            assets_.sd_weapon = render::Img{};
-        }
+        assets_.sd_weapon =
+            c.SpriteHeld(path, true, held_weapon_, sizeof(held_weapon_), &img) ? take(img) : render::Img{};
     }
     const int region = eng.zone_def().region_id;
     for (int k = 0; k < kMobsPerRegion; k++) {
         if (region < 1 || !index::MobSpritePath(region, k + 1, path, sizeof(path))) {
+            held_mob_[k][0] = 0;
             assets_.sd_mob[k] = render::Img{};
             continue;
         }
-        const assets::LoadState s = c.Sprite(path, false, &img);
-        if (s == assets::LoadState::kReady) {
-            assets_.sd_mob[k] = take(img);
-        } else if (s == assets::LoadState::kMissing) {
-            assets_.sd_mob[k] = render::Img{};
-        }
+        assets_.sd_mob[k] =
+            c.SpriteHeld(path, false, held_mob_[k], sizeof(held_mob_[k]), &img) ? take(img) : render::Img{};
     }
     for (int r = 0; r < kNpcRoles; r++) {
         bool here = false;
         for (int i = 0; i < kMaxNpcSpots; i++) here = here || (eng.npc(i).active && eng.npc(i).role == r);
         if (!here || !index::NpcSpritePath(r, path, sizeof(path))) {
+            held_npc_[r][0] = 0;
             assets_.sd_npc[r] = render::Img{};
             continue;
         }
-        const assets::LoadState s = c.Sprite(path, false, &img);
-        if (s == assets::LoadState::kReady) {
-            assets_.sd_npc[r] = take(img);
-        } else if (s == assets::LoadState::kMissing) {
-            assets_.sd_npc[r] = render::Img{};
-        }
+        assets_.sd_npc[r] =
+            c.SpriteHeld(path, false, held_npc_[r], sizeof(held_npc_[r]), &img) ? take(img) : render::Img{};
     }
     const assets::LoadState ms = c.Map(eng.zone(), &img);
     assets_.sd_map = ms == assets::LoadState::kReady ? take(img) : render::Img{};

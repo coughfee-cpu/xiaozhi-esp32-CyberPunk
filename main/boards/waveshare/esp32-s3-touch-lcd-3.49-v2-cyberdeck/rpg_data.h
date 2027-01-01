@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include "rpg_balance_tables.h"
 #include "rpg_loot_types.h"
 #include "rpg_save.h"
 #include "rpg_types.h"
@@ -60,10 +61,12 @@ constexpr int kMapMargin = 12;        // the player never leaves [margin, width 
 
 // ------------------------------------------------------------------ levels
 constexpr int kMaxLevel = v2::kMaxLevel;  // 120
-// Experience to the next level.
+static_assert(kMaxLevel == balance::kMaxLevel, "EXP table length");
+// Experience to the next level: the generated table (scripts/rpg_balance.py,
+// rpg_balance_tables.h). 0 at the level cap.
 constexpr uint32_t ExpToNext(int level) {
-    const uint32_t l = static_cast<uint32_t>(level < 1 ? 1 : level);
-    return 12u + l * 10u + l * l * 4u;
+    const int l = level < 1 ? 1 : (level > kMaxLevel ? kMaxLevel : level);
+    return balance::kExpToNext[l];
 }
 constexpr int kApPerLevel = 5;
 constexpr int kSpPerLevel = 1;
@@ -153,34 +156,57 @@ constexpr int kGiftAffection = 15;  // GIVE ANYA a consumable
 struct MobInfo {
     const char* name;
     uint8_t look;      // rpg::look::Foe body
-    uint16_t hp;       // at the map's min level
-    uint8_t atk;
     uint8_t speed;     // px / s patrol
-    uint8_t exp;
     uint8_t coins;     // shared wallet (earn::kRpg), per kill
     uint8_t half_w;    // hit box
     uint8_t h;
+    uint8_t pct;       // audit balance: HP, damage and EXP scale (90 / 100 / 110)
 };
 constexpr int kMobsPerRegion = 3;
 inline constexpr MobInfo kMobTable[v2::kRegions][kMobsPerRegion] = {
-    {{"Alley Rat-Bot", 0, 24, 4, 28, 6, 1, 9, 20}, {"Pigeon Drone", 1, 20, 5, 36, 7, 1, 8, 18},
-     {"Scrap Crawler", 2, 32, 5, 20, 8, 2, 10, 16}},
-    {{"Moss Sprite", 4, 60, 9, 30, 14, 2, 8, 20}, {"Bark Beetle", 2, 80, 10, 22, 16, 2, 11, 16},
-     {"Vine Stalker", 0, 70, 11, 34, 17, 3, 9, 24}},
-    {{"Dust Scorpion", 2, 140, 16, 30, 26, 3, 11, 16}, {"Rust Golem", 3, 190, 18, 18, 30, 4, 11, 26},
-     {"Sand Wisp", 4, 120, 17, 40, 28, 3, 8, 20}},
-    {{"Frost Drone", 1, 240, 24, 38, 42, 4, 8, 18}, {"Ice Shell", 3, 320, 26, 16, 48, 5, 11, 24},
-     {"Cryo Specter", 4, 260, 27, 34, 46, 5, 8, 22}},
-    {{"Sludge Crawler", 2, 380, 33, 22, 64, 6, 11, 16}, {"Lab Sentinel", 5, 440, 36, 30, 70, 6, 9, 26},
-     {"Void Spark", 4, 360, 35, 44, 66, 6, 8, 20}},
-    {{"Sky Sentinel", 5, 560, 44, 34, 90, 8, 9, 26}, {"Clockwork Knight", 3, 680, 48, 22, 100, 9, 11, 26},
-     {"Star Wisp", 4, 520, 46, 46, 94, 8, 8, 20}},
+    {{"Alley Rat-Bot", 0, 28, 1, 9, 20, 90}, {"Pigeon Drone", 1, 36, 1, 8, 18, 100}, {"Scrap Crawler", 2, 20, 2, 10, 16, 110}},
+    {{"Moss Sprite", 4, 30, 2, 8, 20, 90}, {"Bark Beetle", 2, 22, 2, 11, 16, 110}, {"Vine Stalker", 0, 34, 3, 9, 24, 100}},
+    {{"Dust Scorpion", 2, 30, 3, 11, 16, 100}, {"Rust Golem", 3, 18, 4, 11, 26, 110}, {"Sand Wisp", 4, 40, 3, 8, 20, 90}},
+    {{"Frost Drone", 1, 38, 4, 8, 18, 90}, {"Ice Shell", 3, 16, 5, 11, 24, 110}, {"Cryo Specter", 4, 34, 5, 8, 22, 100}},
+    {{"Sludge Crawler", 2, 22, 6, 11, 16, 100}, {"Lab Sentinel", 5, 30, 6, 9, 26, 110}, {"Void Spark", 4, 44, 6, 8, 20, 90}},
+    {{"Sky Sentinel", 5, 34, 8, 9, 26, 100}, {"Clockwork Knight", 3, 22, 9, 11, 26, 110}, {"Star Wisp", 4, 46, 8, 8, 20, 90}},
 };
-constexpr int kDropPct = 40;          // chance a kill drops an item
+
+// ---- audit balance: mob stats follow the level, not a fixed table --------
+// A mob of level L takes ~kMobHits hits from an on-level player (all AP in
+// the class's main stat, an on-level weapon) and hits for ~kMobHitPct % of
+// that player's max HP after defense. Pure constexpr, host-tested.
+constexpr int kMobHits = 3;
+constexpr int kMobHitPct = 7;
+constexpr int TierAtLevel(int level) { return level >= 60 ? 3 : level >= 30 ? 2 : level >= 10 ? 1 : 0; }
+// A Novice under Lv 5 usually fights unarmed; then roughly the power of the
+// weapons that drop around that level.
+constexpr int ExpectedWeaponPower(int level) { return level < 5 ? 0 : 6 + level / 2; }
+// Mirrors Engine::atk() / max_hp() / defense() for that expected build.
+constexpr int ExpectedAtk(int level) {
+    const int main = kBaseStat + kApPerLevel * (level - 1) + kTierMainStat[TierAtLevel(level)];
+    return 4 + level * 2 + main * 3 / 2 + ExpectedWeaponPower(level) * 2;
+}
+constexpr int ExpectedMaxHp(int level) { return 50 + level * 10 + kBaseStat * 2 + kTierHp[TierAtLevel(level)]; }
+constexpr int ExpectedDefense(int level) { return level / 2 + kBaseStat / 6; }
+constexpr int MobHp(int level, int pct) { return ExpectedAtk(level) * kMobHits * pct / 100; }
+constexpr int MobAtk(int level, int pct) {
+    return (ExpectedMaxHp(level) * kMobHitPct * pct + 5000) / 10000 + ExpectedDefense(level);  // rounded
+}
+// EXP of a mob of `level` in `region` (1..6): the region base, +5 % per level
+// above the region's lowest level (max +100 %), scaled by the mob's pct.
+constexpr int MobExp(int region, int level, int pct) {
+    const int r = region < 1 ? 0 : (region > balance::kRegions ? balance::kRegions - 1 : region - 1);
+    int over = level - balance::kRegionMinLevel[r];
+    over = over < 0 ? 0 : (over > balance::kExpStepCap ? balance::kExpStepCap : over);
+    return balance::kRegionBaseExp[r] * (100 + balance::kExpStepPct * over) / 100 * pct / 100;
+}
+constexpr int kDropPct = 35;          // audit: chance a kill drops anything (kDropSplit decides what)
 constexpr int kCareExpBonusPct = 10;  // good pet care: +10 % EXP ...
-constexpr int kCareDropBonusPct = 10; // ... +10 % drop chance ...
+constexpr int kCareDropBonusPct = 10; // ... +10 % drop chance (45 %) ...
 constexpr int kCareCritBonus = 5;     // ... and +5 % crit
 constexpr int kMaxScrap = 999;
+constexpr int ScrapPerDrop(int tier) { return 1 + tier / 2; }  // a scrap drop: 1..4 by region
 
 // ------------------------------------------------------------------ npcs
 // One NPC per role bit of rpg_world_defs.h's npc_roles (safe zones only).

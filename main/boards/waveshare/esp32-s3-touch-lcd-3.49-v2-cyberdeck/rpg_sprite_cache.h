@@ -20,6 +20,12 @@
 //   - Commit() keeps used_bytes() <= kBudgetBytes by evicting the least
 //     recently used ready slots; a sprite that still doesn't fit is dropped
 //     (missing -> procedural art).
+//   - Resolve() (audit fix): the page never keeps a pixel pointer between
+//     frames. It keeps the PATH of the image it drew last (`held`) and asks
+//     again every compose: a ready entry is touched and drawn; while the
+//     wanted path loads, the held path is drawn only if it is still resident
+//     (Peek touches it, so it can't be evicted under the page); an evicted
+//     held entry is dropped, never drawn.
 namespace rpg::cache {
 
 constexpr int kSlots = 32;
@@ -65,6 +71,43 @@ public:
     assets::LoadState StateOf(const char* path) const {
         const int i = Find(path);
         return i < 0 ? assets::LoadState::kUnloaded : slots_[i].state;
+    }
+    // A ready entry for `path`, touched so it stays resident; -1 when it is
+    // absent or not ready. Never queues a load.
+    int Peek(const char* path, uint32_t now) {
+        if (path == nullptr || path[0] == 0) return -1;
+        const int i = Find(path);
+        if (i < 0 || slots_[i].state != assets::LoadState::kReady) return -1;
+        slots_[i].last_use = now;
+        return i;
+    }
+    // The slot to draw for `want` this frame, or -1 (procedural / nothing).
+    // `held` (held_size bytes) is the path drawn last time: updated to `want`
+    // once it is ready, cleared when `want` is missing or the held entry is
+    // gone. Only index / pointer reads of the returned slot are valid, and
+    // only until the caller releases the wrapper's lock.
+    int Resolve(const char* want, char* held, size_t held_size, uint32_t now, bool priority) {
+        const int i = Request(want, now, priority);
+        const Slot* s = Get(i);
+        if (s != nullptr && s->state == assets::LoadState::kReady) {
+            if (held != nullptr && held_size > 0) {
+                strncpy(held, want, held_size - 1);
+                held[held_size - 1] = 0;
+            }
+            return i;
+        }
+        if (held == nullptr || held_size == 0) return -1;
+        if (s != nullptr && s->state == assets::LoadState::kMissing) {
+            held[0] = 0;  // confirmed missing: procedural art, no stale frame
+            return -1;
+        }
+        // Loading, queued or the table is busy: the previous image, if resident.
+        if (held[0] != 0 && (want == nullptr || strcmp(held, want) != 0)) {
+            const int h = Peek(held, now);
+            if (h >= 0) return h;
+        }
+        held[0] = 0;
+        return -1;
     }
     int Find(const char* path) const {
         for (int i = 0; i < kSlots; i++) {

@@ -46,6 +46,7 @@ enum class EventType : uint8_t {
     kEquip,     // a = item key or -1 (unequipped)
     kMessage,   // see Engine::message()
     kBagFull,   // a drop waits on the ground
+    kScrap,     // a = scrap added (audit: scrap drops go straight to the pouch)
 };
 
 }  // namespace rpg

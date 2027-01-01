@@ -32,6 +32,8 @@ RPG_TEST = textwrap.dedent(
     #include <cstdio>
     #include <cstdlib>
     #include <cstring>
+    #include <algorithm>
+    #include <cmath>
     #include <set>
     #include <string>
     #include <vector>
@@ -603,7 +605,11 @@ RPG_TEST = textwrap.dedent(
             drops++;
             counts[static_cast<int>(v2::RarityOfNum(v2::ItemFromKey(static_cast<uint16_t>(k)).num))]++;
         }
-        assert(drops > 20000 * (kDropPct - 5) / 100 && drops < 20000 * (kDropPct + 5) / 100);
+        // Audit balance: kDropPct of kills drop; a fifth of the drops is scrap
+        // (straight to the pouch, -1 here), so items are ~28 % of kills.
+        const int item_pct = kDropPct * (v2::kWeightTotal - v2::kDropSplit[1]) / v2::kWeightTotal;
+        assert(drops > 20000 * (item_pct - 3) / 100 && drops < 20000 * (item_pct + 3) / 100);
+        assert(roll.save().scrap > 0);
         assert(counts[0] > counts[1] && counts[1] > counts[2]);
         puts("loot ok");
     }
@@ -693,6 +699,200 @@ RPG_TEST = textwrap.dedent(
         puts("render ok");
     }
 
+    // ---- audit: EXP table, mob balance, steps
+    static void TestBalance() {
+        // The generated table: 119 rising entries, 0 at the cap.
+        assert(ExpToNext(kMaxLevel) == 0 && ExpToNext(0) == ExpToNext(1));
+        for (int l = 2; l < kMaxLevel; l++) assert(ExpToNext(l) > ExpToNext(l - 1));
+        // Kills per level against the best mob EXP for that level (the script's model).
+        auto kills = [](int l) {
+            double best = 0;
+            for (int r = 1; r <= 6; r++) {
+                if (balance::kRegionMinLevel[r - 1] <= l) best = std::max(best, double(MobExp(r, l, 100)));
+            }
+            return ExpToNext(l) / best;
+        };
+        double total = 0;
+        double at10 = 0, at30 = 0, at60 = 0;
+        for (int l = 1; l < kMaxLevel; l++) {
+            total += kills(l);
+            if (l == 9) at10 = total;
+            if (l == 29) at30 = total;
+            if (l == 59) at60 = total;
+        }
+        // Hours at 12 kills per minute (integer MobExp rounding allows a little slack).
+        auto hours = [](double k) { return k / 12.0 / 60.0; };
+        printf("balance: Lv10 %.2f h, Lv30 %.2f h, Lv60 %.2f h, Lv120 %.1f h\n", hours(at10), hours(at30), hours(at60),
+               hours(total));
+        assert(hours(at10) > 5.0 / 60 && hours(at10) < 15.0 / 60);   // Novice: 5-15 min
+        assert(hours(at30) > 2.0 && hours(at30) < 5.0);
+        assert(hours(at60) > 14.0 && hours(at60) < 26.0);
+        assert(hours(total) > 200.0);
+        assert(kills(9) < kills(10) && kills(29) < kills(30) && kills(59) < kills(60));
+        // Mobs: 2-4 hits from the expected on-level build; hits ~6-8 % of max HP.
+        for (int lvl = 1; lvl <= kMaxLevel; lvl++) {
+            for (int pct : {90, 100, 110}) {
+                const double hits = double(MobHp(lvl, pct)) / ExpectedAtk(lvl);
+                assert(hits >= 2.0 && hits <= 4.0);
+                const double hit_pct = 100.0 * (MobAtk(lvl, pct) - ExpectedDefense(lvl)) / ExpectedMaxHp(lvl);
+                assert(hit_pct >= 5.5 && hit_pct <= 8.5);
+                assert(MobHp(lvl, pct) < 32767 && MobAtk(lvl, pct) < 32767);
+            }
+        }
+        assert(MobExp(1, 1, 100) == 8 && MobExp(6, 88, 100) == 160 && MobExp(6, 120, 100) == 320);
+        assert(MobExp(2, 11, 100) == 20 && MobExp(1, 40, 100) == 16);  // below min: base; cap +100 %
+        // A spawned mob uses the formulas (engine wiring), and the engine's
+        // expected build really lands in the 2-4 hit window.
+        Engine e;
+        e.Seed(3);
+        SaveData s = At(40, PlayerClass::kVanguard, 2, "map_3_3");
+        s.str = static_cast<uint16_t>(kBaseStat + kApPerLevel * 39);
+        s.weapon = Key(v2::ItemClass::kVanguard, 20);  // Common #20: power 25 ~ ExpectedWeaponPower(40) 26
+        e.Load(s);
+        assert(std::abs(e.atk() - ExpectedAtk(40)) * 10 <= ExpectedAtk(40));
+        int alive = 0;
+        for (int i = 0; i < kMaxMobs; i++) {
+            const Mob& m = e.mob(i);
+            if (!m.active || !m.alive) continue;
+            alive++;
+            const int pct = kMobTable[2][m.kind].pct;
+            assert(m.max_hp == MobHp(m.level, pct) && m.atk == MobAtk(m.level, pct) && m.exp == MobExp(3, m.level, pct));
+            assert(m.level >= 39 && m.level <= 45);
+        }
+        assert(alive > 0);
+        // Steps: Athletics HP only (+50 cap), never level EXP.
+        Engine w;
+        w.Load(NewSave());
+        const uint32_t exp0 = w.save().exp;
+        const int hp0 = w.max_hp();
+        w.FeedSteps(1000000, 20270101);
+        assert(w.save().exp == exp0 && w.save().level == 1 && w.max_hp() == hp0 + 50);
+        puts("balance ok");
+    }
+
+    // ---- audit: stacking, salvage, save throttle, event queue
+    static void TestBagAndSaves() {
+        Engine e;
+        e.Load(NewSave());
+        // Any consumable number lands on its canonical key: c_002 + c_004 + c_001 = one Common HP stack.
+        const int a = e.AddItem(Key(v2::ItemClass::kConsumable, 2));
+        assert(a >= 0 && e.AddItem(Key(v2::ItemClass::kConsumable, 4)) == a && e.AddItem(Key(v2::ItemClass::kConsumable, 1)) == a);
+        assert(e.save().inv[a].key == Key(v2::ItemClass::kConsumable, 1) && e.save().inv[a].count == 3);
+        const int mp = e.AddItem(Key(v2::ItemClass::kConsumable, 6));
+        assert(mp != a && e.save().inv[mp].key == Key(v2::ItemClass::kConsumable, 3));
+        // 300 random drops fill at most 12 consumable stacks.
+        Engine f;
+        f.Seed(5);
+        f.Load(NewSave());
+        for (int i = 0; i < 300; i++) f.AddItem(Key(v2::ItemClass::kConsumable, 1 + i % 100));
+        assert(f.bag_used() <= 12);
+        // Older saves: scattered consumable numbers merge on load, counts kept.
+        SaveData old = NewSave();
+        old.inv[0] = InvSlot{Key(v2::ItemClass::kConsumable, 2), 60, 0};
+        old.inv[1] = InvSlot{Key(v2::ItemClass::kGhost, 7), 1, 0};
+        old.inv[2] = InvSlot{Key(v2::ItemClass::kConsumable, 5), 50, 0};
+        old.inv[3] = InvSlot{Key(v2::ItemClass::kConsumable, 57), 4, 0};
+        Engine g;
+        g.Load(old);
+        int c1 = 0, stacks1 = 0, c57 = 0;
+        for (const InvSlot& it : g.save().inv) {
+            if (it.key == Key(v2::ItemClass::kConsumable, 1)) { c1 += it.count; stacks1++; assert(it.count <= kMaxStack); }
+            if (it.key == Key(v2::ItemClass::kConsumable, 57)) c57 += it.count;
+            assert(it.key != Key(v2::ItemClass::kConsumable, 2) && it.key != Key(v2::ItemClass::kConsumable, 5));
+        }
+        assert(c1 == 110 && stacks1 == 2 && c57 == 4 && g.save().inv[1].key == Key(v2::ItemClass::kGhost, 7));
+        // SALVAGE ALL: Common / Uncommon always; Rare only of another class once classed; Epic+ never.
+        PlayerState nov;
+        assert(Salvageable(nov, v2::ItemId{v2::ItemClass::kGhost, 40}) && !Salvageable(nov, v2::ItemId{v2::ItemClass::kGhost, 60}));
+        PlayerState van;
+        van.cls = PlayerClass::kVanguard;
+        van.tier = 1;
+        assert(Salvageable(van, v2::ItemId{v2::ItemClass::kGhost, 60}));           // other class, Rare
+        assert(!Salvageable(van, v2::ItemId{v2::ItemClass::kVanguard, 60}));       // own class, Rare
+        assert(Salvageable(van, v2::ItemId{v2::ItemClass::kVanguard, 40}));        // own class, Uncommon
+        assert(!Salvageable(van, v2::ItemId{v2::ItemClass::kGhost, 80}));          // Epic
+        assert(!Salvageable(van, v2::ItemId{v2::ItemClass::kConsumable, 1}));      // never consumables
+        Engine h;
+        h.Load(At(12, PlayerClass::kVanguard, 1, "hub_city"));
+        h.AddItem(Key(v2::ItemClass::kGhost, 60));
+        h.AddItem(Key(v2::ItemClass::kVanguard, 60));
+        h.AddItem(Key(v2::ItemClass::kStriker, 80));
+        h.AddItem(Key(v2::ItemClass::kCipher, 5));
+        h.AddItem(Key(v2::ItemClass::kConsumable, 1));
+        const int scrap0 = h.save().scrap;
+        assert(h.SalvageAll() == 2 && h.bag_used() == 3 && h.save().scrap == scrap0 + 6 + 1);
+        // Save throttle: urgent now, routine at most every 30 s.
+        SaveThrottle t;
+        assert(!t.Due(false, false, 0) && t.Due(false, true, 0));
+        t.Wrote(1000);
+        assert(!t.Due(false, true, 1000 + kRoutineSaveMs - 1) && t.Due(false, true, 1000 + kRoutineSaveMs));
+        assert(t.Due(true, false, 1001));
+        t.Wrote(0xFFFFF000u);
+        assert(t.Due(false, true, 0xFFFFF000u + kRoutineSaveMs));  // wraps
+        // Engine flags: a kill / pickup is routine; equip and defeat are urgent.
+        Engine k;
+        k.Seed(9);
+        k.Load(At(5, PlayerClass::kNovice, 0, "map_1_1"));
+        assert(!k.save_wanted());
+        const int slot = k.AddItem(Key(v2::ItemClass::kGhost, 3));
+        k.FeedSteps(500, 20270101);
+        assert(k.save_routine() && !k.save_urgent());
+        k.ClearSaveWanted();
+        assert(k.Equip(slot) && k.save_urgent());
+        // Event queue: 32 deep.
+        static_assert(kEventQueue == 32, "audit: event queue");
+        puts("bag ok");
+    }
+
+    // ---- audit: the page never draws an evicted sprite (Bug 1)
+    static void TestResolve() {
+        static std::set<const uint16_t*> freed_px;
+        freed_px.clear();
+        cache::SlotTable t([](void*, uint16_t* px) { freed_px.insert(px); }, nullptr);
+        static uint16_t big[40][4];
+        const char* A = "/sdcard/rpg_assets/mobs/mob_1_1.bin";
+        const char* B = "/sdcard/rpg_assets/mobs/mob_2_1.bin";
+        char held[v2::kPathMax] = {};
+        uint32_t now = 0;
+        // A loads and is drawn; held = A.
+        assert(t.Resolve(A, held, sizeof(held), now, false) < 0 && held[0] == 0);
+        const int sa = t.NextToLoad();
+        t.Commit(sa, big[0], 64, 64, now);
+        assert(t.Resolve(A, held, sizeof(held), now, false) == sa && strcmp(held, A) == 0);
+        // B is wanted and still loading: A is drawn (and touched) every frame, so
+        // budget pressure never evicts it while it is on screen.
+        for (int f = 0; f < 60; f++) {
+            now += 40;
+            assert(t.Resolve(B, held, sizeof(held), now, false) == sa);
+            char p[64];
+            snprintf(p, sizeof(p), "/sdcard/rpg_assets/items/w_van_%03d.bin", f + 1);
+            const int s = t.Request(p, now, false);
+            if (s >= 0 && t.NextToLoad() == s) t.Commit(s, big[1 + f % 39], 128, 128, now);
+        }
+        assert(freed_px.count(big[0]) == 0 && t.Get(sa) && t.Get(sa)->px == big[0]);
+        // No compose for > kKeepMs (drawer open, tab hidden): A may be evicted;
+        // then it is dropped, never returned.
+        now += cache::kKeepMs + 100;
+        for (int f = 0; f < 30; f++) {
+            char p[64];
+            snprintf(p, sizeof(p), "/sdcard/rpg_assets/items/w_str_%03d.bin", f + 1);
+            const int s = t.Request(p, now, false);
+            if (s >= 0 && t.NextToLoad() == s) t.Commit(s, big[1 + f % 39], 128, 128, now);
+        }
+        assert(freed_px.count(big[0]) == 1);
+        const int r = t.Resolve(B, held, sizeof(held), now, false);
+        assert(r < 0 && held[0] == 0);
+        // Whatever Resolve returns is never freed memory.
+        const int back = t.Resolve(A, held, sizeof(held), now, false);
+        assert(back < 0 || freed_px.count(t.Get(back)->px) == 0);
+        // Missing: the held path is cleared at once (procedural art, no stale frame).
+        char held2[v2::kPathMax] = "/sdcard/rpg_assets/items/w_str_030.bin";
+        const int m = t.Request("/sdcard/rpg_assets/mobs/mob_9_9.bin", now, false);
+        t.Fail(m);
+        assert(t.Resolve("/sdcard/rpg_assets/mobs/mob_9_9.bin", held2, sizeof(held2), now, false) < 0 && held2[0] == 0);
+        puts("resolve ok");
+    }
+
     int main() {
         TestEquipRules();
         TestAdvancement();
@@ -702,6 +902,9 @@ RPG_TEST = textwrap.dedent(
         TestPhysics();
         TestLoot();
         TestRenderAndCache();
+        TestBalance();
+        TestBagAndSaves();
+        TestResolve();
         puts("rpg ok");
         return 0;
     }
@@ -760,7 +963,7 @@ class RpgPureTest(unittest.TestCase):
         self.assertEqual(eng.count("npcs_[i].active = true;"), 1)
         self.assertEqual(eng.count("m.active = true;"), 1)
         self.assertIn("v2::LootTierOf(zone_def())", eng)
-        self.assertIn("v2::RollDrop(tier, wc, rng)", eng)
+        self.assertIn("v2::RollKillDrop(tier, wc, rng)", eng)
 
     def test_no_big_static_buffers(self):
         # Rule 5 of the request: maps / sheets never live in static RAM.
@@ -819,11 +1022,45 @@ class RpgWiringTest(unittest.TestCase):
         # SD pixels are read under the cache lock, then the frame is composed.
         tick = _body(self.page, "void RpgPage::Tick() {", "\n}\n")
         self.assertLess(tick.index("RpgCache::GetInstance().Hold()"), tick.index("render::ComposeLane("))
+        self.assertLess(tick.index("RpgCache::GetInstance().Hold()"), tick.index("FillSdArt(eng);"))
+
+    def test_sd_art_never_held_as_a_pointer(self):
+        # Audit Bug 1: every SD image is fetched again each compose through
+        # SpriteHeld (the held PATH, never a pixel pointer from an earlier frame).
+        fill = _body(self.page, "void RpgPage::FillSdArt(const Engine& eng) {", "\n}\n")
+        self.assertEqual(fill.count("c.SpriteHeld("), 4)  # hero, weapon, mobs, NPCs
+        self.assertNotIn("// loading: hold", fill)
+        for asset in ("sd_hero", "sd_weapon", "sd_mob[k]", "sd_npc[r]"):
+            self.assertRegex(fill, r"assets_\." + asset.replace("[", r"\[").replace("]", r"\]") + r" =\s")
+        self.assertIn("for (auto& h : held_mob_) h[0] = 0;", fill)  # zone change drops mob holds
+        cache = read("rpg_cache.cc")
+        held = _body(cache, "bool RpgCache::SpriteHeld(", "\n}\n")
+        self.assertIn("table_.Resolve(path, held, held_size, NowMs(), priority)", held)
+        core = read("rpg_sprite_cache.h")
+        self.assertIn("int Peek(const char* path, uint32_t now)", core)
+
+    def test_balance_tables_are_generated(self):
+        import subprocess as sp
+        r = sp.run([sys.executable, str(ROOT / "scripts" / "rpg_balance.py"), "--check"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = read("rpg_data.h")
+        self.assertIn('#include "rpg_balance_tables.h"', data)
+        self.assertIn("return balance::kExpToNext[l];", data)
+        self.assertIn("constexpr int kDropPct = 35;", data)
+        self.assertIn("constexpr int kCareDropBonusPct = 10;", data)
+        loot = read("rpg_loot_types.h")
+        self.assertIn("constexpr uint16_t kDropSplit[kDropKinds] = {5500, 2000, 2500};", loot)
+        self.assertIn("{4500, 3100, 1700, 560, 115, 25},", loot)
+        self.assertNotIn("kConsumableShare", loot)
+        self.assertIn("constexpr uint16_t kRpgDailyCapValue = 250;", read("tama_earn.h"))  # coin cap untouched
 
     def test_game_glue(self):
         service = _body(self.game, "int RpgGame::Service(", "\nnamespace {")
         self.assertIn("tama::earn::kRpg", service)
-        self.assertIn("save_wanted()", service)
+        # Audit: routine saves go through the 30 s throttle; FlushNow bypasses it.
+        self.assertIn("save_throttle_.Due(engine_.save_urgent(), engine_.save_routine(), now_ms)", service)
+        self.assertIn("save_throttle_.Wrote(now_ms);", service)
+        self.assertNotIn("save_throttle_", _body(self.game, "void RpgGame::FlushNow() {", "\n}\n"))
         self.assertIn("SaveMirror::GetInstance().RequestRpg();", service)
         self.assertIn('constexpr const char* kNamespace = "rpg";', self.game)
         self.assertIn("save_guard::PickSave(nvs_have, sd_have)", self.game)

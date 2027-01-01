@@ -155,6 +155,27 @@ SaveData MigrateLegacy(const legacy::SaveDataV1& old);
 std::vector<uint8_t> FrameSave(const SaveData& s);
 bool UnframeSave(const uint8_t* data, size_t size, SaveData& out);
 
+// Audit fix (NVS stall): a flash write pauses both CPU caches, and early
+// levelling asked for one every few kills. Urgent saves (defeat, zone,
+// advancement, stats, equip, gifts, salvage) go out on the next service tick;
+// routine progress (kills, level-ups, pickups, potions, steps) at most once
+// per kRoutineSaveMs. PWR power-off / shutdown flush (FlushNow) bypasses it.
+// Pure; now_ms is any monotonic millisecond clock.
+constexpr uint32_t kRoutineSaveMs = 30000;
+struct SaveThrottle {
+    uint32_t last_ms = 0;
+    bool wrote = false;
+    bool Due(bool urgent, bool routine, uint32_t now_ms) const {
+        if (urgent) return true;
+        if (!routine) return false;
+        return !wrote || now_ms - last_ms >= kRoutineSaveMs;
+    }
+    void Wrote(uint32_t now_ms) {
+        last_ms = now_ms;
+        wrote = true;
+    }
+};
+
 }  // namespace rpg
 
 #endif  // CYBERDECK_RPG_SAVE_H

@@ -129,6 +129,12 @@ private:
     Tab tab_ = Tab::kGear;
     int sel_ = -1;               // GEAR: selected inventory slot
     int art_zone_ = -1, art_cls_ = -1, art_tier_ = -1, art_wpn_ = -2;
+    // Audit fix: paths (never pointers) of the SD images drawn last; see FillSdArt.
+    char held_hero_[rpg::v2::kPathMax] = {};
+    char held_weapon_[rpg::v2::kPathMax] = {};
+    char held_mob_[rpg::kMobsPerRegion][rpg::v2::kPathMax] = {};
+    char held_npc_[rpg::kNpcRoles][rpg::v2::kPathMax] = {};
+    int held_zone_ = -1;
     uint32_t accent_ = 0;
     int hud_badge_ = -1;
     uint32_t msg_seq_ = 0;

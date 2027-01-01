@@ -1023,14 +1023,25 @@ Each level gives 5 AP (STATS tab) and 1 SP. The hero sprite comes from
 anchored to the hand per class and tier and mirrored with the facing. Missing files = procedural
 art.
 
-**Loot.** 6 rarities by item number (Common 1-30 ... Mythic 97-100), weighted by the map's region
-tier (`rpg_loot_types.h`). GEAR: tap a slot, then EQUIP / USE / GIVE ANYA (a consumable, +15
-affection) or UNEQUIP; SALVAGE turns unequipped Common / Uncommon weapons into scrap and credits.
+**Loot.** 35 % of kills drop something (45 % with the pet-care buff): a consumable (55 %), scrap
+(20 %) or a weapon (25 %). 6 rarities by item number (Common 1-30 ... Mythic 97-100), weighted by
+the map's region tier (`rpg_loot_types.h`): Legendary weapons start in region 3, Mythic in region 4
+(a Mythic about every 6 h of hunting in region 6). Consumables stack: one item per rarity for HP and
+one for MP. GEAR: tap a slot, then EQUIP / USE / GIVE ANYA (a consumable, +15 affection) or
+UNEQUIP; SALVAGE turns Common / Uncommon weapons, and Rare weapons of another class once you
+have one, into scrap and credits (Epic or better is never salvaged).
+
+**Levels.** The EXP table (`scripts/rpg_balance.py` -> `rpg_balance_tables.h`) plans kills per
+level: Lv 10 in ~10 min, Lv 30 in ~3 h, Lv 60 in ~18 h, Lv 120 in ~250 h at about 12 kills a
+minute. Mob HP, damage and EXP follow the mob's level: an on-level character needs 2-4 hits, and a
+hit takes ~7 % of max HP. Steps never give level EXP.
 
 **Shared progress.** Credits go to the TAMA wallet (daily cap 250 from the RPG). A pet in good
 care gives +10 % EXP and +5 % crit; every 100 real steps give +10 Athletics XP (more max HP).
 
 **Saves.** NVS namespace `rpg`, mirrored to `/sdcard/save/rpg.sav` (save **v3**, 320 bytes).
+Kills, level-ups, pickups, potions and steps are saved at most every 30 s; defeats, travel,
+advancing, stat points, equipment, gifts and salvage at once; PWR power-off always saves.
 Phase 4 saves (v1 184 bytes, v2 256 bytes) migrate on load: level, EXP, HP, coins, kills, steps and
 the items that map to v2 keys are kept (weapons by kind / rarity, Data-Snacks as consumables,
 cyberware / materials as scrap); the character becomes a Novice in `hub_city` with 5 AP per past
