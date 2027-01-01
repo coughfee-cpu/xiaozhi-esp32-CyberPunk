@@ -38,6 +38,11 @@ public:
         since_touch_ms_ = since_scene_touch_ms;
     }
     bool idle_redraw() const { return idle_block_ == framepolicy::IdleBlock::kNone; }
+    rpg::MoveStats TakeMoveStats() {  // PR #73: UI frame movement counters
+        const rpg::MoveStats m = move_stats_;
+        move_stats_ = rpg::MoveStats{};
+        return m;
+    }
     framepolicy::IdleBlock idle_block() const { return idle_block_; }
     // PR #55: last lane press or thumb button (lv_tick ms); MENU and drawer
     // rows don't count (they never start 5 s of 25 fps composing).
@@ -103,6 +108,8 @@ private:
     rpg::render::LaneAssets assets_{};
     rpg::render::FxList fx_{};
 
+    rpg::MoveStats move_stats_;   // PR #73: summed from the engine each tick
+    int still_ticks_ = 0;         // PR #73: ticks in a row with nothing moving
     std::function<void(Sfx)> sfx_;
     uint32_t wallet_ = 0;
     uint32_t tick_ = 0;

@@ -28,6 +28,7 @@ constexpr int kHurtIframeMs = 800;    // after a hit (knock-back, blink)
 constexpr int kCoyoteMs = 100;        // a jump still counts this long after a ledge
 constexpr int kAttackBufferMs = 200;  // PR C: an ATTACK tapped during the cooldown fires when it ends
 constexpr int kJumpBufferMs = 100;    // a jump pressed this early fires on landing
+constexpr int kJumpCarryMs = 220;     // PR #73: a jump keeps a LEFT / RIGHT released this recently
 constexpr int kDropThroughMs = 250;   // one-way platforms ignored after DOWN + JUMP
 constexpr int kMobRespawnMinMs = 4000;
 constexpr int kMobRespawnMaxMs = 8000;

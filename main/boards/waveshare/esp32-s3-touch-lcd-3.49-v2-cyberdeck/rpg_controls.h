@@ -222,9 +222,21 @@ public:
         Flash(active_, now);
     }
     void Move(int x, int y, uint32_t now) {
-        (void)now;
         if (active_ == Control::kNone) return;
         if (active_ == Control::kDpad) {
+            // PR #73: slide-to-jump. A walking thumb that slides onto JUMP
+            // jumps once per entry and keeps its direction (the engine carries
+            // it through the arc), so one finger can run and jump.
+            const bool in_jump = kJumpHit.Contains(x, y);
+            if (in_jump && !slid_jump_) {
+                presses_ |= PressBit(Press::kJump);
+                Flash(Control::kJump, now);
+            }
+            slid_jump_ = in_jump;
+            // PR #73: past the pad's right edge (toward the buttons) a LEFT /
+            // RIGHT walk keeps its direction; inside the pad, and above /
+            // below / left of it, the direction follows the thumb (PR C).
+            if (x >= kDpadHit.x + kDpadHit.w && (dir_ == Dir::kLeft || dir_ == Dir::kRight)) return;
             // Captured: the direction follows the thumb even past the region.
             const Dir d = DpadDirOf(x, y, dir_);
             if (d != dir_) dir_changed_ = true;
@@ -255,6 +267,7 @@ public:
         hold_ = 0;
         attack_held_ = false;
         dir_changed_ = false;
+        slid_jump_ = false;
     }
     void Cancel() {
         active_ = Control::kNone;
@@ -263,6 +276,7 @@ public:
         tap_hold_ = 0;
         attack_held_ = false;
         dir_changed_ = false;
+        slid_jump_ = false;
         inside_ = false;
         presses_ = 0;
         menu_ = false;
@@ -327,6 +341,7 @@ private:
     uint8_t presses_ = 0;
     bool attack_held_ = false;
     bool dir_changed_ = false;
+    bool slid_jump_ = false;    // PR #73: the D-pad thumb is on JUMP
     bool inside_ = false;
     bool menu_ = false;
     int potion_ = 0;

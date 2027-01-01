@@ -176,6 +176,39 @@ struct Mob {
 };
 constexpr int kMaxMobs = kMaxSpawns;
 
+// PR #73: ranged weapons (bow / gun / focus: reach >= kRangedReach) fire a
+// real projectile from the hand; it flies, hits the first mob on its path
+// (swept, so it never tunnels) and despawns on a hit, at its range or the map
+// edge. A fixed pool: a shot fired with the pool full replaces the oldest.
+constexpr int kRangedReach = 100;
+constexpr int kMaxShots = 4;
+constexpr int kShotSpeed = 480000;      // milli-px / s (~10 px per 20 ms step)
+constexpr int kShotRangeExtra = 90;     // px flown past the weapon's reach
+constexpr int kShotMuzzleX = 14;        // px ahead of the feet
+constexpr int kShotHandY = 18;          // px above the feet
+constexpr int kShotHitY = 24;           // same lane as Attack()
+constexpr int kEvShotBit = 0x40;        // kHit / kCrit b: the hit came from a shot
+struct Shot {
+    bool on = false;
+    int x = 0;            // milli-px (map)
+    int16_t y = 0;        // feet line it was fired from (px)
+    int8_t dir = 1;
+    uint8_t wcls = 0;     // v2::ItemClass of the weapon (art)
+    int16_t left = 0;     // px still to fly
+    int16_t dmg = 1;
+    bool crit = false;
+    uint16_t serial = 0;  // oldest = smallest
+};
+
+// PR #73: movement diagnostics (UI frame on the RPG tab), reset on read.
+struct MoveStats {
+    uint16_t left_steps = 0, right_steps = 0;  // steps with LEFT / RIGHT held
+    uint16_t turns = 0;                         // held direction flipped
+    uint16_t vx_against = 0;                    // vx opposite to the held key (knockback / evade only)
+    uint16_t screen_against = 0;                // hero moved on screen against the held key
+    uint16_t carried_jumps = 0;                 // jumps that kept a just-released direction
+};
+
 struct NpcActor {
     bool active = false;
     uint8_t role = 0;          // kNpcRoleTable index
@@ -300,8 +333,20 @@ public:
     // PR #72: the view's left edge in map px, eased toward CameraTarget() a
     // little every step (turning used to jump the whole view 128 px, which
     // read as the hero lurching the wrong way).
+    // PR #73: a dead-zone camera (the hero stays between kCamWinL and
+    // kCamWinR on screen; the view moves only as far as the hero pushes it),
+    // so the world never scrolls against the way the hero walks.
     int camera_x() const { return cam_mpx_ / 1000; }
     int CameraTarget() const;
+    const Shot& shot(int i) const { return shots_[i]; }
+    int shots_active() const;
+    bool ranged_weapon() const { return reach() >= kRangedReach; }
+    int air_carry() const { return air_carry_; }   // -1 / 0 / +1
+    MoveStats TakeMoveStats() {
+        const MoveStats m = move_;
+        move_ = MoveStats{};
+        return m;
+    }
     bool on_ground() const { return on_ground_; }
     bool climbing() const { return climbing_; }
     int standing_platform() const { return on_ground_ ? plat_ : -1; }
@@ -347,7 +392,10 @@ private:
     void StepDrops();
     void StepAnims();
     void Attack(int mult_pct, int range, bool aoe, bool skill);
-    void DamageMob(int i, int dmg, bool crit);
+    bool MobInReach(int dir, int range) const;
+    void FireShot();
+    void StepShots();
+    void DamageMob(int i, int dmg, bool crit, bool shot = false);
     void KillMob(int i);
     void HurtPlayer(int dmg, int from_x);
     void Interact();
@@ -393,7 +441,14 @@ private:
     uint8_t hold_ = 0;
     uint8_t presses_ = 0;
     int acc_ms_ = 0;
-    int cam_mpx_ = 0;   // PR #72: eased camera (milli-px)
+    int cam_mpx_ = 0;   // PR #72 / #73: camera (milli-px)
+    Shot shots_[kMaxShots];
+    uint16_t shot_serial_ = 0;
+    int last_dir_ = 0;          // PR #73: last held horizontal direction
+    int since_dir_ms_ = 100000; // ms since it was released
+    int air_carry_ = 0;         // direction kept through this jump
+    int prev_sx_ = -100000;     // hero screen x last step (diagnostics)
+    MoveStats move_;
     void StepCamera(bool snap);
     uint32_t tick_ms_ = 0;
     bool care_buff_ = false;

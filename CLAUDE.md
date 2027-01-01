@@ -2083,6 +2083,37 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       stretch); `index.txt` points those zones at their own files, `camp_5` / `camp_6` keep the
       hunting-map rename.
 
+61. **RPG v2 ranged shots, dead-zone camera, jump carry (PR #73)**, from the PR #72 board log (art
+    9 ok / 0 missing, `lost releases 0`, yet LEFT still "kept going right"; bows / guns only swung;
+    no running jumps on the single-touch panel; `rpg ms lane 7.9 hud 2.5 hash 2.6`). rpg.sav v3,
+    tama.sav v8, NVS keys, hardware, power, audio, pinning, the control layout (rule 58) and the
+    FX / particle caps (12 / 16) untouched. Host-tested by `test_cyberdeck_pr73.py`.
+    - **"LEFT keeps going right" (supersedes rule 60's eased camera):** the look-ahead target moved
+      128 px on every turn and PR #72 panned toward it ~10x faster than the hero walks, so after a
+      LEFT press the world scrolled right and the hero slid right on screen for ~0.4 s while walking
+      left. Now a **dead-zone camera** (`kCamWinL` 240 / `kCamWinR` 400 screen px): the view moves
+      only as far as the hero pushes past the window, never against the walk; a new map centres the
+      hero. Melee and ranged auto-turn (a mob behind) never run while LEFT / RIGHT is held.
+      `MoveStats` (engine, reset on read) -> `UI frame` `move L a R b turns t against vx v screen s,
+      carried jumps c`: `screen` must stay 0, `vx` counts knockback only.
+    - **Ranged weapons** (weapon reach >= `kRangedReach` 100: Striker bows / guns, Cipher foci) fire
+      a real projectile (`Engine::FireShot`): muzzle 14 px ahead, 18 px up, `kShotSpeed` 480 px/s,
+      range = reach + 90 px, fixed pool `kMaxShots` 4 (full = the oldest replaced), swept hit test
+      per step (never tunnels), damage rolled at the shot, applied on impact (`DamageMob(..., shot)`,
+      `kEvShotBit` in the event's b), despawn on a hit / range / map edge. `EventType::kShot` = a
+      muzzle-flash FX (kind 6) + 3 sparks and a click; shots are drawn from engine state (class
+      projectile art, `ProjectileFlip`, a short trail). Skills stay hitscan with the old cosmetic
+      shot. Melee is unchanged.
+    - **Jump carry:** a ground jump keeps the held direction, or one released at most
+      `kJumpCarryMs` 220 ms before it, for the whole arc (`air_carry_`, air control 85 %); the
+      other key in the air takes over; landing ends it; walking off a ledge carries too.
+      **Slide-to-jump** (`Mapper`): a D-pad thumb sliding onto JUMP presses it once per entry, and a
+      LEFT / RIGHT walk keeps its direction past the pad's right edge (inside the pad, and above /
+      below / left of it, the direction still follows the thumb).
+    - **Frame cost:** the hash runs only in the idle throttle or after `kHashAfterStillTicks` 25 (1 s)
+      still ticks (`NeedHash(idle_redraw, still_ticks)`), never during play; `Blit` has a scale-1
+      fast path (clip once per blit, no per-pixel bounds / scale loops; host-checked pixel-identical).
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2403,8 +2434,12 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   dark until it streams in, SaveMirror waits), eased camera on turns, lost-release and short-tap
   handling, ATTACK taps buffered to the end of the cooldown, weapons point the way the hero faces
   with the handle in the hand, the hash skipped while animating + per-stage tick times in
-  `UI frame`, 8-frame hero strips and dedicated hub / camp 1-4 maps from the slicer. On-device
-  check pending.
+  `UI frame`, 8-frame hero strips and dedicated hub / camp 1-4 maps from the slicer. Board-checked:
+  art / maps load cleanly (PR #72 log).
+
+- **RPG v2 ranged shots + camera (rule 61, PR #73):** bows / guns / foci fire real projectiles,
+  a dead-zone camera ends "LEFT keeps going right", running jumps and slide-to-jump on the
+  single-touch panel, no frame hash during play, a faster sprite blit. On-device check pending.
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
@@ -2472,6 +2507,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - PR C (rule 58) is host-tested only: tap comfort on the real panel, the compose time of the full
     640 px view + HUD (estimated ~6-9 ms at 25 fps), the swing angles' look with SD weapon icons,
     and the map fade timing need a board run; single touch means no walking while attacking
+  - rule 61 is host-tested only (shot speed / range feel, the dead-zone window, the jump carry
+    window and the lane ms saved need a board run);
   - rule 59 / 60 are host-tested only; tier 1-3 heroes (`h_<cls>_1..3`) are still single frames
     from the tier sheets (only Novice + tier 0 have 8-frame strips); `camp_5` / `camp_6` reuse
     hunting maps; the frame-time gain of rule 60 is an estimate until the `rpg ms` line is read

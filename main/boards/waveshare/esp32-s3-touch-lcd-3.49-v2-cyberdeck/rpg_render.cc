@@ -350,6 +350,28 @@ void DrawText(uint16_t* frame, int w, int h, int x, int y, const char* text, uin
 void Blit(uint16_t* frame, int fw, int fh, const Img& img, int x, int y, int scale, bool mirror, uint16_t flash) {
     if (!img.ok()) return;
     const int stride = img.stride > 0 ? img.stride : img.w;
+    if (scale == 1) {
+        // PR #73: the common case (every sprite on the view) clips once per
+        // blit instead of testing every pixel; same output as the loop below.
+        const int sy0 = std::max(0, -y), sy1 = std::min(img.h, fh - y);
+        const int sx0 = std::max(0, -x), sx1 = std::min(img.w, fw - x);
+        for (int sy = sy0; sy < sy1; sy++) {
+            const uint16_t* src = img.px + sy * stride;
+            uint16_t* row = frame + (y + sy) * fw + x;
+            if (mirror) {
+                for (int sx = sx0; sx < sx1; sx++) {
+                    const uint16_t c = src[img.w - 1 - sx];
+                    if (c != art::kKey) row[sx] = flash != 0 ? flash : c;
+                }
+            } else {
+                for (int sx = sx0; sx < sx1; sx++) {
+                    const uint16_t c = src[sx];
+                    if (c != art::kKey) row[sx] = flash != 0 ? flash : c;
+                }
+            }
+        }
+        return;
+    }
     for (int sy = 0; sy < img.h; sy++) {
         for (int sx = 0; sx < img.w; sx++) {
             uint16_t c = img.px[sy * stride + (mirror ? img.w - 1 - sx : sx)];
@@ -472,7 +494,7 @@ void FxList::Add(const Fx& f) {
 void FxList::OnEvent(const Event& ev, const Engine& e) {
     const int hx = e.player_x(), hy = e.player_y() - kHeroH - 4;
     auto mob_top = [&](int i) {
-        const Mob& m = e.mob(std::clamp(i, 0, kMaxMobs - 1));
+        const Mob& m = e.mob(std::clamp(i & ~kEvShotBit, 0, kMaxMobs - 1));
         return std::pair<int, int>(m.x / 1000, m.y - art::kCell - 2);
     };
     Fx f;
@@ -481,7 +503,9 @@ void FxList::OnEvent(const Event& ev, const Engine& e) {
         case EventType::kCrit: {
             const auto [mx, my] = mob_top(ev.b);
             const bool crit = ev.type == EventType::kCrit;
-            if (RangedClass(e.cls())) {
+            // A hitscan skill of a ranged class still draws its shot; PR #73
+            // weapon shots are real projectiles (drawn from the engine).
+            if (RangedClass(e.cls()) && (ev.b & kEvShotBit) == 0) {
                 Fx s;
                 s.kind = 5;
                 s.x = static_cast<int16_t>(hx);
@@ -575,6 +599,23 @@ void FxList::OnEvent(const Event& ev, const Engine& e) {
             for (int k = 0; k < 4; k++) {
                 parts.Emit(hx + dir * (10 + k * 3), e.player_y() - 22 + k * 5, dir * (40 - k * 6), 10 + k * 6, 180,
                            k % 2 ? kCyan : kWhite, 1);
+            }
+            break;
+        }
+        case EventType::kShot: {
+            // PR #73: muzzle flash + sparks at the hand, in the firing direction.
+            const int dir = ev.b < 0 ? -1 : 1;
+            const int mx = hx + dir * kShotMuzzleX, my = e.player_y() - kShotHandY;
+            Fx m;
+            m.kind = 6;
+            m.x = static_cast<int16_t>(mx);
+            m.y = static_cast<int16_t>(my);
+            m.value = static_cast<int16_t>(dir);
+            m.life = 90;
+            m.color = kYellow;
+            Add(m);
+            for (int k = 0; k < 3; k++) {
+                parts.Emit(mx + dir * 2, my - 1 + k, dir * (50 + k * 15), (k - 1) * 10, 140, k == 1 ? kWhite : kYellow, 1);
             }
             break;
         }
@@ -821,6 +862,18 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
         }
     }
     // ---- effects
+    // ---- PR #73: ranged weapon projectiles (engine state, never FX), tip
+    // ahead in the travel direction; a 2 px trail so a 10 px-per-step shot reads.
+    for (int i = 0; i < kMaxShots; i++) {
+        const Shot& s = e.shot(i);
+        if (!s.on) continue;
+        const int sx = s.x / 1000 - cam, sy = s.y - kShotHandY;
+        if (sx < -art::kProjectile || sx > kLaneW + art::kProjectile) continue;
+        const Img& img = a.proj[(s.wcls + 1) % 4];  // same art index as the class shots
+        Fill(frame, sx - s.dir * 9, sy, sx - s.dir * 5, sy, art::Rgb(0x7A8CA8));
+        Blit(frame, kLaneW, kLaneH, img, sx - art::kProjectile / 2, sy - art::kProjectile / 2, 1,
+             tama::ProjectileFlip(img.faces_left, s.dir));
+    }
     for (const Fx& f : fx.fx) {
         if (f.kind == 0) continue;
         const int x = f.x - cam;
@@ -848,6 +901,13 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
                 }
                 const int rise = f.age * 10 / std::max<int>(1, f.life);
                 DrawText(frame, kLaneW, kLaneH, x - TextWidth(text, 1) / 2, f.y - rise, text, f.color, 1);
+                break;
+            }
+            case 6: {  // PR #73: muzzle flash, a 5 px star shrinking to a dot
+                const int r = f.age * 3 < f.life ? 2 : 1;
+                Fill(frame, x - r, f.y, x + r, f.y, f.color);
+                Fill(frame, x, f.y - r, x, f.y + r, f.color);
+                Fill(frame, x + f.value * (r + 1), f.y, x + f.value * (r + 2), f.y, kWhite);
                 break;
             }
             case 5: {

@@ -1153,12 +1153,20 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
 // failure also has its own "UI diag: RPG asset|map ..." line from RpgCache.
 static std::string __attribute__((noinline)) RpgArtDiag(RpgPage& page) {
     const RpgCache& rc = RpgCache::GetInstance();
-    char buf[224];
+    char buf[320];
     int n = snprintf(buf, sizeof(buf), ", rpg art %d ok %d missing %d bad, map %s, index %d", rc.loaded(),
                      rc.missing(), rc.rejected(), rc.map_text(), rc.aliases());
     // PR #72: stage times of the page tick + recovered lost releases.
     if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) n += page.profile().Format(buf + n, sizeof(buf) - n);
-    if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) snprintf(buf + n, sizeof(buf) - n, ", lost releases %d", page.stuck_releases());
+    if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) n += snprintf(buf + n, sizeof(buf) - n, ", lost releases %d", page.stuck_releases());
+    // PR #73: movement counters since the last line (screen-against must stay
+    // 0: the hero never slides against the held key; vx-against = knockback).
+    const rpg::MoveStats m = page.TakeMoveStats();
+    if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) {
+        snprintf(buf + n, sizeof(buf) - n, ", move L %u R %u turns %u against vx %u screen %u, carried jumps %u",
+                 unsigned(m.left_steps), unsigned(m.right_steps), unsigned(m.turns), unsigned(m.vx_against),
+                 unsigned(m.screen_against), unsigned(m.carried_jumps));
+    }
     return std::string(buf);
 }
 

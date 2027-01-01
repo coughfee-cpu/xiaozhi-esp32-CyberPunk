@@ -273,27 +273,33 @@ void Engine::Update(uint32_t ms) {
     }
 }
 
-// PR #72: the camera keeps the look-ahead (more room in front of the hero)
-// but eases toward it: 1/kCamEase of the gap per 20 ms step (~0.35 s for a
-// turn), at least 1 px while off target, and never slower than the hero walks,
-// so the hero never leaves the view. Facing changes no longer jump the view.
-constexpr int kCamEase = 6;
-constexpr int kCamLookAheadLeft = 640 * 3 / 5, kCamLookAheadRight = 640 * 2 / 5;
+// PR #73: a dead-zone camera. PR #72's eased look-ahead (the view 2/5 ahead
+// facing right, 3/5 facing left) moved its target 128 px on every turn and
+// panned there ~10x faster than the hero walks, so after a LEFT press the
+// whole world scrolled right and the hero slid right across the screen for
+// ~0.4 s while walking left: that was "LEFT keeps going right" (no release was
+// lost). Now the view moves only when the hero pushes past the window, and
+// only as far as the hero moved: it never moves against the walk.
+constexpr int kCamWinL = 240, kCamWinR = 400;
 int Engine::CameraTarget() const {
-    const int ahead = facing_ == Facing::kLeft ? kCamLookAheadLeft : kCamLookAheadRight;
-    return std::clamp(px_ / 1000 - ahead, 0, std::max(0, map_.width - 640)) * 1000;
+    const int hx = px_ / 1000, cam = cam_mpx_ / 1000;
+    int target = cam;
+    if (hx - cam < kCamWinL) target = hx - kCamWinL;
+    if (hx - cam > kCamWinR) target = hx - kCamWinR;
+    return std::clamp(target, 0, std::max(0, map_.width - 640)) * 1000;
 }
 void Engine::StepCamera(bool snap) {
-    const int target = CameraTarget();
-    const int gap = target - cam_mpx_;
-    if (snap || std::abs(gap) <= 1000) {
-        cam_mpx_ = target;
+    if (snap) {  // a new map: the hero in the middle of the window
+        cam_mpx_ = std::clamp(px_ / 1000 - (kCamWinL + kCamWinR) / 2, 0, std::max(0, map_.width - 640)) * 1000;
         return;
     }
-    int step = gap / kCamEase;
-    const int min_step = std::max(1000, Dt(std::abs(vx_)));  // keep up with the hero
-    if (std::abs(step) < min_step) step = gap > 0 ? std::min(gap, min_step) : std::max(gap, -min_step);
-    cam_mpx_ += step;
+    cam_mpx_ = CameraTarget();
+}
+
+int Engine::shots_active() const {
+    int n = 0;
+    for (const Shot& s : shots_) n += s.on ? 1 : 0;
+    return n;
 }
 
 void Engine::Step() {
@@ -302,6 +308,14 @@ void Engine::Step() {
     presses_ = 0;
     StepPlayer(presses);
     StepCamera(false);
+    {
+        // PR #73 diagnostics: the hero's screen x must follow the held key.
+        const int hd = ((hold_ & kHoldRight) ? 1 : 0) - ((hold_ & kHoldLeft) ? 1 : 0);
+        const int sx = px_ / 1000 - cam_mpx_ / 1000;
+        if (prev_sx_ > -100000 && hd != 0 && (sx - prev_sx_) * hd < 0) move_.screen_against++;
+        prev_sx_ = sx;
+    }
+    StepShots();
     StepMobs();
     StepDrops();
     StepAnims();
@@ -411,11 +425,27 @@ void Engine::StepPlayer(uint8_t presses) {
     // ---- horizontal intent
     const int dir = (right ? 1 : 0) - (left ? 1 : 0);
     if (dir != 0) facing_ = dir > 0 ? Facing::kRight : Facing::kLeft;
-    int target = dir * kWalkSpeed;
+    if (dir != 0) {
+        if (last_dir_ != 0 && dir != last_dir_) move_.turns++;
+        if (dir < 0) move_.left_steps++; else move_.right_steps++;
+        last_dir_ = dir;
+        since_dir_ms_ = 0;
+    } else {
+        since_dir_ms_ = std::min(since_dir_ms_ + kStepMs, 100000);
+    }
+    // PR #73: one finger can't hold LEFT / RIGHT and tap JUMP. A jump keeps
+    // the direction held at take-off, or one released at most kJumpCarryMs
+    // before it, for the whole arc (air_carry_); pressing the other way in the
+    // air takes over. Landing ends it.
+    if (on_ground_) air_carry_ = 0;
+    else if (dir != 0) air_carry_ = dir;
+    const int move_dir = dir != 0 ? dir : (on_ground_ ? 0 : air_carry_);
+    int target = move_dir * kWalkSpeed;
     if (!on_ground_) target = target * kAirControlPct / 100;
     if (evade_ms_ > kEvadeIframeMs - kEvadeDashMs) target = Sign(facing_) * kEvadeSpeed;
     if (hurt_ms_ > kHurtIframeMs - 150) target = knock_dir_ * kKnockback;
     vx_ = target;
+    if (dir != 0 && vx_ * dir < 0) move_.vx_against++;
 
     // ---- PR C: the page's quick DOWN tap drops through a one-way ledge
     if (pressed(Press::kDrop) && on_ground_ && plat_ > 0 && map_.plat[plat_].one_way) {
@@ -442,6 +472,15 @@ void Engine::StepPlayer(uint8_t presses) {
                 on_ground_ = false;
                 coyote_ms_ = 0;
                 jump_buf_ms_ = 0;
+                // PR #73: carry the held / just-released direction.
+                air_carry_ = dir != 0 ? dir : (since_dir_ms_ <= kJumpCarryMs ? last_dir_ : 0);
+                if (dir == 0 && air_carry_ != 0) {
+                    move_.carried_jumps++;
+                    facing_ = air_carry_ > 0 ? Facing::kRight : Facing::kLeft;
+                    if (evade_ms_ <= kEvadeIframeMs - kEvadeDashMs && hurt_ms_ <= kHurtIframeMs - 150) {
+                        vx_ = air_carry_ * kWalkSpeed * kAirControlPct / 100;
+                    }
+                }
                 Push(EventType::kJump, 1);
             }
         } else if (jump_now && !double_used_ && double_jump_unlocked()) {
@@ -482,6 +521,7 @@ void Engine::StepPlayer(uint8_t presses) {
         on_ground_ = false;
         coyote_ms_ = kCoyoteMs;
         vy_ = 0;
+        air_carry_ = dir;
     }
 
     // ---- actions
@@ -494,7 +534,11 @@ void Engine::StepPlayer(uint8_t presses) {
         attack_buf_ms_ = 0;
         attack_cd_ = kAttackCooldownMs;
         attack_anim_ = kAttackAnimMs;
-        Attack(100, reach(), false, false);
+        if (ranged_weapon()) {
+            FireShot();  // PR #73: a real projectile, damage on impact
+        } else {
+            Attack(100, reach(), false, false);
+        }
     }
     if (pressed(Press::kSkill)) {
         const SkillInfo& sk = ClassOf(cls()).skill;
@@ -524,7 +568,9 @@ void Engine::Attack(int mult_pct, int range, bool aoe, bool skill) {
     int best = -1, best_d = 1 << 20, hits = 0;
     // PR C: the facing side first; if nothing is there, a mob in reach behind
     // the hero turns it around (a slight facing mismatch never wastes a tap).
-    for (int pass = 0; pass < 2 && best < 0 && hits == 0; pass++) {
+    // PR #73: never while LEFT / RIGHT is held (the player chose the facing).
+    const int passes = (hold_ & (kHoldLeft | kHoldRight)) != 0 ? 1 : 2;
+    for (int pass = 0; pass < passes && best < 0 && hits == 0; pass++) {
         const int dir = Sign(facing_) * (pass == 0 ? 1 : -1);
         for (int i = 0; i < kMaxMobs; i++) {
             const Mob& m = mobs_[i];
@@ -556,11 +602,95 @@ void Engine::Attack(int mult_pct, int range, bool aoe, bool skill) {
     (void)skill;
 }
 
-void Engine::DamageMob(int i, int dmg, bool crit) {
+bool Engine::MobInReach(int dir, int range) const {
+    const int hx = px_ / 1000, hy = py_ / 1000;
+    for (int i = 0; i < kMaxMobs; i++) {
+        const Mob& m = mobs_[i];
+        if (!m.active || !m.alive) continue;
+        const MobInfo& info = kMobTable[zone_def().region_id - 1][m.kind];
+        const int dx = m.x / 1000 - hx;
+        if (dx * dir < -8 || std::abs(dx) > range + info.half_w) continue;
+        if (std::abs(m.y - hy) > kShotHitY) continue;
+        return true;
+    }
+    return false;
+}
+
+void Engine::FireShot() {
+    int dir = Sign(facing_);
+    const int range = reach();
+    const bool hunting = v2::CanSpawnMob(zone_def());
+    // Like the melee swing: nothing ahead but a mob in range behind (and no
+    // direction held) turns the hero around before firing.
+    if (hunting && (hold_ & (kHoldLeft | kHoldRight)) == 0 && !MobInReach(dir, range) && MobInReach(-dir, range)) {
+        facing_ = facing_ == Facing::kLeft ? Facing::kRight : Facing::kLeft;
+        dir = -dir;
+    }
+    int slot = 0;
+    for (int i = 0; i < kMaxShots; i++) {
+        if (!shots_[i].on) {
+            slot = i;
+            break;
+        }
+        if (shots_[i].serial < shots_[slot].serial) slot = i;  // full: the oldest
+    }
+    Shot& s = shots_[slot];
+    s = Shot{};
+    s.on = true;
+    s.dir = static_cast<int8_t>(dir);
+    s.x = px_ + dir * kShotMuzzleX * 1000;
+    s.y = static_cast<int16_t>(py_ / 1000);
+    s.left = static_cast<int16_t>(range + kShotRangeExtra);
+    const v2::ItemId w = v2::ItemFromKey(s_.weapon);
+    s.wcls = static_cast<uint8_t>(v2::IsWeapon(w.cls) ? static_cast<int>(w.cls) : 0);
+    const int base = atk();
+    s.crit = static_cast<int>(Rand() % 100) < crit_pct();
+    s.dmg = static_cast<int16_t>(std::max(1, base * RandRange(90, 110) / 100 * (s.crit ? 3 : 2) / 2));
+    s.serial = ++shot_serial_;
+    if (shot_serial_ == 0xFFFF) {  // renumber, keeping the order
+        for (Shot& o : shots_) o.serial = static_cast<uint16_t>(o.serial / 2);
+        shot_serial_ = 0x8000;
+    }
+    Push(EventType::kShot, s.wcls, dir);
+}
+
+void Engine::StepShots() {
+    const int step = Dt(kShotSpeed);  // milli-px
+    for (Shot& s : shots_) {
+        if (!s.on) continue;
+        const int x0 = s.x, x1 = s.x + s.dir * step;
+        const int lo = std::min(x0, x1) / 1000, hi = std::max(x0, x1) / 1000;
+        int best = -1, best_d = 1 << 20;
+        if (v2::CanSpawnMob(zone_def())) {
+            for (int i = 0; i < kMaxMobs; i++) {
+                const Mob& m = mobs_[i];
+                if (!m.active || !m.alive || std::abs(m.y - s.y) > kShotHitY) continue;
+                const int hw = kMobTable[zone_def().region_id - 1][m.kind].half_w;
+                const int mx = m.x / 1000;
+                if (mx + hw < lo || mx - hw > hi) continue;  // swept: the whole step's span
+                const int d = std::abs(mx - x0 / 1000);
+                if (d < best_d) {
+                    best_d = d;
+                    best = i;
+                }
+            }
+        }
+        if (best >= 0) {
+            s.on = false;
+            DamageMob(best, s.dmg, s.crit, true);
+            continue;
+        }
+        s.x = x1;
+        s.left = static_cast<int16_t>(s.left - step / 1000);
+        if (s.left <= 0 || s.x < 0 || s.x > map_.width * 1000) s.on = false;
+    }
+}
+
+void Engine::DamageMob(int i, int dmg, bool crit, bool shot) {
     Mob& m = mobs_[i];
     m.hp -= dmg;
     m.anim.hit_flash_ms = kHitFlashMs;
-    Push(crit ? EventType::kCrit : EventType::kHit, dmg, i);
+    Push(crit ? EventType::kCrit : EventType::kHit, dmg, shot ? (i | kEvShotBit) : i);
     if (m.hp <= 0) KillMob(i);
 }
 
@@ -857,6 +987,9 @@ void Engine::EnterZone(int zone, int spawn_x) {
     for (Mob& m : mobs_) m = Mob{};
     for (NpcActor& n : npcs_) n = NpcActor{};
     for (Drop& d : drops_) d = Drop{};
+    for (Shot& s : shots_) s = Shot{};
+    air_carry_ = 0;
+    prev_sx_ = -100000;
     const v2::MapZoneDef& z = zone_def();
     if (v2::CanSpawnNpc(z)) {  // the only NPC spawn gate
         for (int i = 0; i < map_.n_npc; i++) {
