@@ -1772,6 +1772,35 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Diag / status: `UI diag` / `UI spike` say `HUB` (`TabName`), `get_status.active_tab` `HUB`.
       `CYBERDECK_HUB_UI 0` in `config.h` rebuilds the old tab bar (rollback switch).
 
+53. **Ribbon top bar, tuned hub art, four retired TAMA slots (PR #65)**, from a photo of PR #64 on
+    the board (washed-out, soft city art; plain cyan "CITY HUB" text + cyan divider). Saves unchanged
+    (tama.sav **v8**, same size; rpg.sav v2; NVS untouched). Host-tested by `test_cyberdeck_pr65.py`.
+    - **Top bar (hub UI):** `hub::kBarColor` 0x1D1B2C slate purple, a 1 px 0x100F1A seam instead of
+      the cyan line, steps in 0xA49EC8, 6 px gaps; indicator order unchanged (DND, Wi-Fi, BT, mute,
+      battery, temperature, clock, steps). `CYBERDECK_HUB_UI 0` keeps the old bar.
+    - **Ribbon** (`hub_ribbon.h`, pure, constexpr): a 68 x 20 red swallowtail ribbon (body, highlight
+      / shade rows, tails 4 px lower with a 3 px notch, fold edge + fold pixels, 1 px dark outline)
+      computed at compile time into `kRibbonPx` (RGB565 in flash .rodata, drawn on the bar colour: no
+      alpha, no RAM, no boot work). `MakeRibbon()` shows it with a centred label: "HUB" on the hub (a
+      banner, not a button), "< HUB" as the back sign (same 68 x 20 spot, the 76 px hitbox and
+      `BackDepth` unchanged). TAMA alert = yellow back-sign label (the ribbon is already red).
+    - **Art** (`tools/hub_art.py`): PR #64's asset was an exact copy of the source (same mean
+      brightness, byte order and palette fine), so the paleness is the IPS panel lifting shadows /
+      midtones; its crop (2000 x 450 -> 640 x 150) was also 4 % squeezed across. Now the crop must be
+      640:150 within 0.5 % (`--allow-stretch` to override); the committed art uses `--crop
+      40,50,1960,500` (exactly 3x), box filter, black point 16, gamma 1.2, contrast 1.12, saturation
+      1.22, unsharp 60 %, then median cut 256 colours, no dither. All pre-baked: same 96 KB flash +
+      192,000-byte PSRAM frame, zero frames idle, a tap = press frame + cut.
+    - **Retired slots** (`tama_data.h`): egg1_04 / egg2_04 (Stage III) and egg1_12 / egg2_12
+      (Stage IV). Their `kSpecies` rows stay (140-row layout, slot numbers, tools). `SlotRetired`,
+      `LiveLocal` (04 -> 03, 12 -> 11: the nearest live slot of the same stage), `LiveSpecies`,
+      `LiveSlotOfStage`, `kSpeciesLive` 136. Applied to `NextLocal` (built-in branches and SD
+      `evo_rules.txt` targets), `RandomOfStage` / `WildFoe`, the built-in adventure / cup picks
+      (`PickOfStage` skips them), SD `adventure.txt` / `colosseum.txt` rows (`AdventureFoeOf` /
+      `CupRoundOf`), `tag_ally`, `MarkGuide`, the Field Guide total and `custom_rule_next`.
+      `Engine::MigrateRetired` (every `Load`, NVS and SD, idempotent) moves the pet, a waiting wild
+      foe and Field Guide seen / beaten bits to the live slot; nothing else changes.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2052,6 +2081,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   five big building hitboxes (124 x 142 px) open ANYA / TAMA / RPG / MP3 / SET, and each view
   has a `< HUB` sign in the top bar with a forgiving hitbox (inside the bar during fights);
   static, zero frames while idle (§0.2 rule 52). On-device check pending.
+
+- **Ribbon bar + hub art + roster (PR #65):** slate-purple top bar with a red pixel ribbon `HUB`
+  banner / `< HUB` back sign, tuned (darker, sharper, unstretched) city art, and TAMA slots
+  egg1_04 / egg1_12 / egg2_04 / egg2_12 retired with a save migration (§0.2 rule 53). On-device
+  check pending.
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't

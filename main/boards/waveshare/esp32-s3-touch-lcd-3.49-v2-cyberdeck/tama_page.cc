@@ -3666,7 +3666,7 @@ void TamaPage::BuildVsMenu() {
         seen += (s.guide_seen[i / 8] >> (i % 8)) & 1;
         beaten += (s.guide_beaten[i / 8] >> (i % 8)) & 1;
     }
-    snprintf(buf, sizeof(buf), "FIELD GUIDE %d seen / %d beaten / %d", seen, beaten, kSpeciesTotal);
+    snprintf(buf, sizeof(buf), "FIELD GUIDE %d seen / %d beaten / %d", seen, beaten, kSpeciesLive);
     AddText(buf, kDim);
     if (const char* gate = probe.evolution_gate(); gate[0] != 0) {
         snprintf(buf, sizeof(buf), "Evolution %s (%u so far)", gate, static_cast<unsigned>(s.stage_battles));

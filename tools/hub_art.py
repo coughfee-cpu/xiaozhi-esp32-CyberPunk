@@ -7,36 +7,88 @@ centred in a 128 px column (x 0-127, 128-255, ... 512-639). The firmware keeps
 it as 8-bit palette indices (96,000 bytes) + a 256-entry RGB565 palette in
 flash and expands it once into a PSRAM RGB565 frame.
 
-    python3 tools/hub_art.py city.png --crop 0,50,2000,500 \
+    python3 tools/hub_art.py city.png --crop 40,50,1960,500 \
         --out main/boards/waveshare/esp32-s3-touch-lcd-3.49-v2-cyberdeck/hub_art_data.cc \
         --preview hub_preview.png
 
 --crop picks the part of the source that becomes the strip (cut away anything
-the top bar replaces, e.g. a drawn status bar). It is resized to 640 x 150
-(Lanczos), then reduced to at most 256 colours (median cut, no dithering, so
-flat pixel-art areas stay flat). Only convert art you made or have the rights
-to use; the source picture itself is not needed by the build.
+the top bar replaces, e.g. a drawn status bar). Its aspect must match 640:150
+(within 0.5 %, --allow-stretch to override), so the art is scaled the same on
+both axes: PR #64 cropped 2000 x 450 (3.125x across, 3x down, 4 % squeezed).
+An exact integer ratio (1920 x 450 = 3x) with the default box filter averages
+each 3 x 3 block, so pixel edges stay where the source drew them.
+
+Then, in order, all pre-baked into the asset (zero runtime cost, PR #65):
+  levels   --black N (0..64) clips the darkest N to black, --gamma G (> 1
+           darkens midtones). The AXS15231B IPS panel lifts shadows and
+           midtones; the roads and outlines read pale grey-blue without this.
+  --contrast C, --saturation S (PIL ImageEnhance factors, 1 = unchanged)
+  --sharpen P  unsharp mask percent (radius 1, threshold 2) for the downscale
+Finally the strip is reduced to at most 256 colours (median cut, no dithering,
+so flat pixel-art areas stay flat). The palette is stored as RGB565 in native
+order (LVGL's RGB565; the flush task byte-swaps for the panel), full opacity.
+Only convert art you made or have the rights to use; the source picture itself
+is not needed by the build.
 """
 
 import argparse
 import sys
 
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageFilter
 
 W, H = 640, 150
 COLORS = 256
+ASPECT_TOLERANCE = 0.005
+FILTERS = {"box": Image.BOX, "lanczos": Image.LANCZOS, "nearest": Image.NEAREST}
+# Tuned on the board's IPS panel (PR #65): the PR #64 asset was an exact copy
+# of the source (same mean brightness) and still looked washed out there.
+DEFAULTS = dict(filt="box", black=16, gamma=1.2, contrast=1.12, saturation=1.22, sharpen=60)
 
 
 def rgb565(r, g, b):
     return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
 
 
-def convert(src, crop=None):
+def aspect_error(w, h):
+    """Relative difference between a crop's aspect ratio and 640:150."""
+    return abs((w / h) / (W / H) - 1.0)
+
+
+def levels_lut(black, gamma):
+    """256-entry map: [black..255] stretched to [0..255], then ^gamma."""
+    lut = []
+    for i in range(256):
+        v = max(0, i - black) / float(255 - black)
+        lut.append(min(255, max(0, int(round(255 * v ** gamma)))))
+    return lut
+
+
+def tune(img, black=0, gamma=1.0, contrast=1.0, saturation=1.0, sharpen=0):
+    if black or gamma != 1.0:
+        img = img.point(levels_lut(black, gamma) * 3)
+    if contrast != 1.0:
+        img = ImageEnhance.Contrast(img).enhance(contrast)
+    if saturation != 1.0:
+        img = ImageEnhance.Color(img).enhance(saturation)
+    if sharpen:
+        img = img.filter(ImageFilter.UnsharpMask(radius=1.0, percent=sharpen, threshold=2))
+    return img
+
+
+def convert(src, crop=None, filt=DEFAULTS["filt"], black=DEFAULTS["black"], gamma=DEFAULTS["gamma"],
+            contrast=DEFAULTS["contrast"], saturation=DEFAULTS["saturation"], sharpen=DEFAULTS["sharpen"],
+            allow_stretch=False):
     """Returns (indices bytes[W*H], palette list[256] of RGB565, preview RGB image)."""
-    img = Image.open(src).convert("RGB")
+    img = src if isinstance(src, Image.Image) else Image.open(src)
+    img = img.convert("RGB")
     if crop is not None:
         img = img.crop(crop)
-    img = img.resize((W, H), Image.LANCZOS)
+    if not allow_stretch and aspect_error(img.width, img.height) > ASPECT_TOLERANCE:
+        raise ValueError("crop %d x %d is not 640:150 (%.1f %% off): the art would be stretched; "
+                         "adjust --crop or pass --allow-stretch"
+                         % (img.width, img.height, 100 * aspect_error(img.width, img.height)))
+    img = img.resize((W, H), FILTERS[filt])
+    img = tune(img, black, gamma, contrast, saturation, sharpen)
     q = img.quantize(colors=COLORS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
     pal = q.getpalette()[: COLORS * 3]
     pal += [0] * (COLORS * 3 - len(pal))
@@ -76,13 +128,26 @@ def main(argv=None):
     ap.add_argument("--crop", help="x0,y0,x1,y1 in source pixels")
     ap.add_argument("--out", required=True, help="hub_art_data.cc to write")
     ap.add_argument("--preview", help="optional 2x PNG preview of the result")
+    ap.add_argument("--filter", dest="filt", choices=sorted(FILTERS), default=DEFAULTS["filt"])
+    ap.add_argument("--black", type=int, default=DEFAULTS["black"], help="black point 0..64")
+    ap.add_argument("--gamma", type=float, default=DEFAULTS["gamma"], help="midtone gamma (> 1 darker)")
+    ap.add_argument("--contrast", type=float, default=DEFAULTS["contrast"])
+    ap.add_argument("--saturation", type=float, default=DEFAULTS["saturation"])
+    ap.add_argument("--sharpen", type=int, default=DEFAULTS["sharpen"], help="unsharp mask percent, 0 = off")
+    ap.add_argument("--allow-stretch", action="store_true", help="accept a crop that isn't 640:150")
     a = ap.parse_args(argv)
+    if not 0 <= a.black <= 64 or not 0.5 <= a.gamma <= 2.5:
+        ap.error("--black must be 0..64 and --gamma 0.5..2.5")
     crop = None
     if a.crop:
         crop = tuple(int(v) for v in a.crop.split(","))
         if len(crop) != 4 or crop[2] <= crop[0] or crop[3] <= crop[1]:
             ap.error("--crop needs x0,y0,x1,y1 with x1 > x0 and y1 > y0")
-    indices, palette, preview = convert(a.source, crop)
+    try:
+        indices, palette, preview = convert(a.source, crop, a.filt, a.black, a.gamma, a.contrast, a.saturation,
+                                            a.sharpen, a.allow_stretch)
+    except ValueError as err:
+        ap.error(str(err))
     name = a.source.replace("\\", "/").rsplit("/", 1)[-1]
     write_cc(a.out, indices, palette, name)
     if a.preview:

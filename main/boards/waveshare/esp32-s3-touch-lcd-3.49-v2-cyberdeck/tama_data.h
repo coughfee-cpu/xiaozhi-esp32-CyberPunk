@@ -328,6 +328,48 @@ inline void StageSlots(Stage s, int& first, int& count) {
     }
 }
 
+// ---------------------------------------------------------- retired slots
+// PR #65: egg1_04 / egg2_04 (Stage III) and egg1_12 / egg2_12 (Stage IV) left the
+// roster. Their kSpecies rows stay (the table layout, save slot numbers and
+// tools/tama_assets.py parsing are fixed), but nothing evolves into, meets,
+// fights beside or picks them: every branch, random pick, SD table row and old
+// save maps to the nearest live slot of the same stage in the same line.
+constexpr int kRetiredSlots = 4;
+constexpr bool SlotRetired(int egg, int local) {
+    return (egg == 0 || egg == 1) && (local == kTeenFirst + 2 || local == kAdultFirst + kAdults - 1);
+}
+constexpr int LiveLocal(int egg, int local) {
+    return !SlotRetired(egg, local) ? local : local == kTeenFirst + 2 ? kTeenFirst + 1 : kAdultFirst + kAdults - 2;
+}
+constexpr int LiveSpecies(int index) {
+    return index < 0 || index >= kSpeciesTotal
+               ? index
+               : (index / kLocalSpecies) * kLocalSpecies + LiveLocal(index / kLocalSpecies, index % kLocalSpecies);
+}
+constexpr int kSpeciesLive = kSpeciesTotal - kRetiredSlots;
+static_assert(!SlotRetired(0, LiveLocal(0, 4)) && !SlotRetired(1, LiveLocal(1, 12)), "live replacement");
+
+// The pick-th (mod the live count) live slot of stage `s` in line `egg`.
+inline int LiveSlotOfStage(int egg, Stage s, uint32_t pick) {
+    int first = 0, count = 1;
+    StageSlots(s, first, count);
+    int live = 0;
+    for (int i = 0; i < count; i++) live += SlotRetired(egg, first + i) ? 0 : 1;
+    int n = static_cast<int>(pick % static_cast<uint32_t>(live));
+    for (int i = 0; i < count; i++) {
+        if (SlotRetired(egg, first + i)) continue;
+        if (n-- == 0) return first + i;
+    }
+    return first;
+}
+inline int LiveCountOfStage(int egg, Stage s) {
+    int first = 0, count = 1;
+    StageSlots(s, first, count);
+    int live = 0;
+    for (int i = 0; i < count; i++) live += SlotRetired(egg, first + i) ? 0 : 1;
+    return live;
+}
+
 // Battle attributes: Vaccine beats Virus, Virus beats Data, Data beats Vaccine.
 // Stages I-II are Free (no advantage either way).
 enum class Attr : uint8_t { kVaccine = 0, kData, kVirus, kFree };

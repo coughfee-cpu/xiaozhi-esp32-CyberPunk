@@ -494,6 +494,8 @@ private:
     void Evolve();     // the stage's next species (gated evolutions use TryEvolve)
     void TryEvolve();  // battle-count + win-ratio gates from Stage IV up
     int NextLocal() const;
+    int RawNextLocal() const;  // NextLocal before the retired-slot mapping
+    static void MigrateRetired(PetState& in);
     int RandomOfStage(Stage st);
     void MarkGuide(int foe, bool beaten);
     static void InitV4(PetState& s);
