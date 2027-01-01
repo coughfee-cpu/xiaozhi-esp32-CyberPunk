@@ -10,6 +10,7 @@
 #include "audio_guard.h"
 #include "frame_policy.h"
 #include "rpg_controls.h"
+#include "rpg_profile.h"
 #include "rpg_render.h"
 
 // [ RPG ] tab (RPG v2; PR C view + controls, PR D redesigns the drawer): one
@@ -47,7 +48,9 @@ public:
 
     void Build(lv_obj_t* parent);
     void Tick();  // page timer (paused unless the tab is shown and the screen is awake)
-    void OnShown();  // tab switched to RPG: resets the frame clock (no catch-up burst)
+    void OnShown();  // tab switched to RPG: resets the frame clock (no catch-up burst), releases input
+    int stuck_releases() const { return stuck_releases_; }  // PR #72: lost releases recovered
+    rpg::profile::TickProfile& profile() { return profile_; }  // PR #72: UI frame stage times (LVGL task)
     void SetSfx(std::function<void(Sfx)> sfx) { sfx_ = std::move(sfx); }
     // Shared wallet for the HUD (TamaGame::Credits, polled by the display).
     void SetWallet(uint32_t credits) { wallet_ = credits; }
@@ -76,6 +79,7 @@ private:
     lv_obj_t* DrawerRow(const char* text, uint32_t color, uint8_t action, int arg, bool enabled);
     void SetDrawer(bool open, Tab tab);
     void ApplyInput();
+    void ReleaseIfLifted(uint32_t now);
     const lv_image_dsc_t* IconFor(uint16_t key) const;
 
     lv_obj_t* page_ = nullptr;
@@ -106,6 +110,8 @@ private:
     rpg::controls::Mapper input_;   // PR C: touch -> holds / presses (rpg_controls.h)
     rpg::render::WeaponSwing swing_;  // the equipped weapon's 4 swing frames
     uint16_t* swing_buf_ = nullptr;   // their pixels (PSRAM, render::kSwingPixels)
+    int stuck_releases_ = 0;
+    rpg::profile::TickProfile profile_;
     rpg::render::MapFade map_fade_;   // dark hold <= 300 ms while a map streams in
     bool potion_fail_ = false;
     bool drawer_open_ = false;

@@ -596,9 +596,9 @@ void FxList::OnEvent(const Event& ev, const Engine& e) {
 // ------------------------------------------------------------------ view
 
 int CameraX(const Engine& e) {
-    const int w = e.layout().width;
-    const int ahead = e.facing() == Facing::kLeft ? kLaneW * 3 / 5 : kLaneW * 2 / 5;
-    return std::clamp(e.player_x() - ahead, 0, std::max(0, w - kLaneW));
+    // PR #72: the engine eases the camera (Engine::StepCamera); a facing
+    // change no longer jumps the view 128 px.
+    return std::clamp(e.camera_x(), 0, std::max(0, e.layout().width - kLaneW));
 }
 
 namespace {
@@ -644,17 +644,30 @@ void Gem(uint16_t* frame, int x, int y, uint16_t color, bool glint) {
 
 }  // namespace
 
-WeaponPlacement PlaceWeapon(const HeroRenderDesc& d, int feet_x, int feet_y) {
+void GripOf(int f, int* gx, int* gy) {
+    f = std::clamp(f, 0, kSwingFrames - 1);
+    // Forward rotation (screen y down, + = clockwise), the inverse of Build's map.
+    *gx = DivRound(kSwingCos[f] * kGripX - kSwingSin[f] * kGripY, 1024);
+    *gy = DivRound(kSwingSin[f] * kGripX + kSwingCos[f] * kGripY, 1024);
+}
+
+WeaponPlacement PlaceWeapon(const HeroRenderDesc& d, int feet_x, int feet_y, int hero_h) {
     WeaponPlacement p;
     p.visible = d.armed && d.weapon_sprite_path[0] != 0;
     p.frame = SwingFrameOf(d.weapon_swing_deg);
     p.mirror = tama::MirrorFor(d.facing_left, false);  // swing frames always point right
     p.behind = d.weapon_layer_behind;
-    // weapon_anchor_* is the grip relative to the hero's bottom-centre (x
-    // already mirrored for facing left, y negative = up); the frame is centred
-    // on it, recoil / bob are whole-pixel offsets.
-    p.x = feet_x + d.weapon_anchor_x + d.weapon_offset_x - kSwingCell / 2;
-    p.y = feet_y + d.weapon_anchor_y + d.weapon_offset_y - kSwingCell / 2;
+    // weapon_anchor_* is the hand relative to the hero's bottom-centre (x
+    // already mirrored for facing left, y negative = up), authored for the
+    // 32 px hero and scaled to the drawn one. PR #72: the frame's GRIP lands
+    // on it (mirrored with the frame), recoil / bob are whole-pixel offsets.
+    const int h = std::clamp(hero_h, 16, 64);
+    const int ax = DivRound(d.weapon_anchor_x * h, art::kCell), ay = DivRound(d.weapon_anchor_y * h, art::kCell);
+    int gx = 0, gy = 0;
+    GripOf(p.frame, &gx, &gy);
+    if (p.mirror) gx = -gx;
+    p.x = feet_x + ax + d.weapon_offset_x - kSwingCell / 2 - gx;
+    p.y = feet_y + ay + d.weapon_offset_y - kSwingCell / 2 - gy;
     return p;
 }
 
@@ -757,7 +770,8 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
             const int feet_x = e.player_x() - cam + an.lunge_x + an.shake_x;
             const int feet_y = e.player_y() + an.bob_y + an.hop_y;
             const uint16_t flash = an.hit_flash_ms > 0 ? kRed : 0;
-            const WeaponPlacement wp = PlaceWeapon(desc, feet_x, feet_y);
+            const int hero_h = a.sd_hero.ok() ? a.sd_hero.h : art::kCell;
+            const WeaponPlacement wp = PlaceWeapon(desc, feet_x, feet_y, hero_h);
             auto weapon = [&]() {
                 if (!wp.visible) return;
                 const Img& w = a.swing[wp.frame];

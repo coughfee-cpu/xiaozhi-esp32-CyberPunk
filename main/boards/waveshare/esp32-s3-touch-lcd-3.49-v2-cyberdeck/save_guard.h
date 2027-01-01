@@ -93,6 +93,18 @@ inline Have HaveRpg(bool loaded, const rpg::SaveData& s) {
     return !loaded ? Have::kNone : IsFreshRpg(s) ? Have::kFresh : Have::kProgress;
 }
 
+// PR #72: SaveMirror waits while the RPG streams the art it shows next
+// (Tier 1, a zone's map) so both don't share the SD bus; ms to wait now, 0 =
+// write. Polls every kDeferPollMs, never longer than kDeferCapMs in total, so
+// a mirror write is late, never lost (FlushNow on power-off never waits).
+constexpr int kDeferPollMs = 50;
+constexpr int kDeferCapMs = 2000;
+constexpr int DeferMs(bool rpg_busy, int waited_ms) {
+    if (!rpg_busy || waited_ms >= kDeferCapMs) return 0;
+    const int left = kDeferCapMs - waited_ms;
+    return left < kDeferPollMs ? left : kDeferPollMs;
+}
+
 }  // namespace save_guard
 
 #endif  // CYBERDECK_SAVE_GUARD_H

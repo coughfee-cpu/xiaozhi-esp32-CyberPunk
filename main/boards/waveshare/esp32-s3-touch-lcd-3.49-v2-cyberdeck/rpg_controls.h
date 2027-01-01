@@ -184,6 +184,10 @@ constexpr Rect SlotTextArea(const Rect& skin) {
 constexpr uint32_t kTapMs = 250;       // DOWN shorter than this = drop through
 constexpr uint32_t kFlashMs = 140;     // a quick tap still shows its pressed skin
 constexpr int kSlideSlopPx = 8;        // a released slot tap may wander this far
+// PR #72: a LEFT / RIGHT tap shorter than this still walks (and turns) for
+// this long from its press: with an 80 ms touch gap a press + release could
+// arrive between two engine steps and the tap did nothing at all.
+constexpr uint32_t kMinWalkMs = 60;
 
 constexpr uint8_t PressBit(Press p) { return static_cast<uint8_t>(1u << static_cast<int>(p)); }
 
@@ -236,6 +240,11 @@ public:
         if (active_ == Control::kDpad && dir_ == Dir::kDown && !dir_changed_ && now - down_ms_ < kTapMs) {
             presses_ |= PressBit(Press::kDrop);  // quick DOWN tap: drop through a ledge
         }
+        tap_hold_ = 0;
+        if (active_ == Control::kDpad && (dir_ == Dir::kLeft || dir_ == Dir::kRight) && now - down_ms_ < kMinWalkMs) {
+            tap_hold_ = hold_;  // the released direction alone, never the other one
+            tap_until_ = down_ms_ + kMinWalkMs;
+        }
         if (inside_) {
             if (active_ == Control::kMenu) menu_ = true;
             if (active_ == Control::kHpPotion) potion_ = 1;
@@ -251,6 +260,7 @@ public:
         active_ = Control::kNone;
         dir_ = Dir::kNone;
         hold_ = 0;
+        tap_hold_ = 0;
         attack_held_ = false;
         dir_changed_ = false;
         inside_ = false;
@@ -260,6 +270,12 @@ public:
     }
 
     uint8_t hold() const { return hold_; }
+    // What the engine holds at `now`: the live direction, else a short tap's
+    // direction until kMinWalkMs after its press. A new press replaces it.
+    uint8_t HoldAt(uint32_t now) const {
+        if (active_ != Control::kNone || tap_hold_ == 0) return hold_;
+        return now - tap_until_ < 0x80000000u ? 0 : tap_hold_;  // now >= tap_until_: over
+    }
     // One-shot presses since the last call. A held ATTACK re-arms its press on
     // every call, so the engine swings again as soon as its cooldown allows.
     uint8_t TakePresses() {
@@ -306,6 +322,8 @@ private:
     Control active_ = Control::kNone;
     Dir dir_ = Dir::kNone;
     uint8_t hold_ = 0;
+    uint8_t tap_hold_ = 0;      // PR #72: a short LEFT / RIGHT tap (kMinWalkMs)
+    uint32_t tap_until_ = 0;
     uint8_t presses_ = 0;
     bool attack_held_ = false;
     bool dir_changed_ = false;

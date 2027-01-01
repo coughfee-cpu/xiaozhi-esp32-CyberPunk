@@ -40,6 +40,10 @@ Img FrameOf(const Img& strip, int n);
 enum class Backdrop : uint8_t { kProcedural = 0, kSd, kDark };
 struct MapFade {
     static constexpr int kHoldMaxMs = 300;
+    // PR #72: the map file exists on the card (index.txt / maps/<zone>.bin
+    // opened) and is still streaming in: stay dark until it arrives, never the
+    // procedural backdrop for a moment. Only a safety cap for a stalled card.
+    static constexpr int kHoldFoundMaxMs = 1500;
     static constexpr int kFadeInMs = 120;
     int zone = -1;
     int since_change = 0;
@@ -57,12 +61,13 @@ struct MapFade {
         since_change = since_change + ms > 60000 ? 60000 : since_change + ms;
         if (since_sd >= 0) since_sd = since_sd + ms > 60000 ? 60000 : since_sd + ms;
     }
-    Backdrop Pick(bool sd_ready, bool sd_missing) {
+    // sd_found: the file is on the card and being read (RpgCache::MapFound).
+    Backdrop Pick(bool sd_ready, bool sd_missing, bool sd_found = false) {
         if (sd_ready) {
             if (since_sd < 0) since_sd = 0;
             return Backdrop::kSd;
         }
-        if (sd_missing || since_change >= kHoldMaxMs) return Backdrop::kProcedural;
+        if (sd_missing || since_change >= (sd_found ? kHoldFoundMaxMs : kHoldMaxMs)) return Backdrop::kProcedural;
         was_dark = true;
         return Backdrop::kDark;
     }
@@ -128,7 +133,15 @@ struct WeaponPlacement {
     bool behind = false;   // drawn before the hero
     int x = 0, y = 0;      // top-left of the 24 x 24 frame, view px
 };
-WeaponPlacement PlaceWeapon(const HeroRenderDesc& d, int feet_x, int feet_y);
+// PR #72: the icon's grip (handle end) in the un-rotated frame, px from the
+// cell centre: up-right art holds at its bottom-left. Each swing frame turns
+// it with the art, so the handle, not the icon's middle, sits in the hand.
+constexpr int kGripX = -7, kGripY = 7;
+// `hero_h` = the drawn hero's height: anchors are authored for the 32 px
+// procedural hero and scale with a taller SD hero (48 px: hands at hip height).
+WeaponPlacement PlaceWeapon(const HeroRenderDesc& d, int feet_x, int feet_y, int hero_h = art::kCell);
+// The grip of swing frame `f` after rotation (px from the cell centre).
+void GripOf(int f, int* gx, int* gy);
 
 // ---- assets -----------------------------------------------------------------
 struct LaneAssets {

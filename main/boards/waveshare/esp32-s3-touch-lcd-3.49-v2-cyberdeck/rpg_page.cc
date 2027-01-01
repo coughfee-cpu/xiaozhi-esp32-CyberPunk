@@ -282,7 +282,8 @@ void RpgPage::FillSdArt(const Engine& eng) {
     // render::MapFade::kHoldMaxMs), then the map fades in; missing = procedural.
     const assets::LoadState ms = c.Map(eng.zone(), &img);
     assets_.sd_map = ms == assets::LoadState::kReady ? take(img) : render::Img{};
-    assets_.backdrop = map_fade_.Pick(ms == assets::LoadState::kReady, ms == assets::LoadState::kMissing);
+    assets_.backdrop =
+        map_fade_.Pick(ms == assets::LoadState::kReady, ms == assets::LoadState::kMissing, c.MapFound());
     assets_.dim = map_fade_.Dim();
 }
 
@@ -297,7 +298,7 @@ void RpgPage::ApplyInput() {
         RpgGame::GetInstance().Run([](Engine& eng) { eng.SetHold(0); });
         return;
     }
-    const uint8_t hold = input_.hold();
+    const uint8_t hold = input_.HoldAt(lv_tick_get());
     const uint8_t presses = input_.TakePresses();
     const int potion = input_.TakePotion();
     const bool menu = input_.TakeMenu();
@@ -696,7 +697,28 @@ void RpgPage::BuildStats() {
 
 // ================================================================= tick
 
-void RpgPage::OnShown() { last_us_ = 0; }
+void RpgPage::OnShown() {
+    last_us_ = 0;
+    // PR #72: a finger still "down" from before the tab was left (the release
+    // went to another view) must not keep walking on return.
+    input_.Cancel();
+    RpgGame::GetInstance().Run([](Engine& eng) { eng.SetHold(0); });
+}
+
+// PR #72: the release that ends a press can be lost (the finger left the
+// panel during a slow frame, the event went elsewhere). If LVGL's pointer
+// reads released while the mapper still holds a control, release it here.
+void RpgPage::ReleaseIfLifted(uint32_t now) {
+    if (input_.active() == controls::Control::kNone) return;
+    for (lv_indev_t* i = lv_indev_get_next(nullptr); i != nullptr; i = lv_indev_get_next(i)) {
+        if (lv_indev_get_type(i) != LV_INDEV_TYPE_POINTER) continue;
+        if (lv_indev_get_state(i) == LV_INDEV_STATE_RELEASED) {
+            input_.Up(now);
+            stuck_releases_++;
+        }
+        return;
+    }
+}
 
 void RpgPage::Tick() {
     if (frame_ == nullptr || !RpgGame::GetInstance().loaded()) return;
@@ -723,6 +745,7 @@ void RpgPage::Tick() {
         dirty_ = false;
         RebuildDrawer();
     }
+    ReleaseIfLifted(now_ms);
     ApplyInput();  // a held direction / ATTACK reaches every step
     UiRequest req = UiRequest::kNone;
     int zone = 0, cls = 0, tier = 0, wpn = kNoItem;
@@ -731,6 +754,8 @@ void RpgPage::Tick() {
     char msg[64] = {};
     bool walking = false;
     render::HudState hud;
+    profile_.CountTick();
+    const int64_t t_upd = esp_timer_get_time();
     RpgGame::GetInstance().Run([&](Engine& eng) {
         if (!drawer_open_) eng.Update(static_cast<uint32_t>(ms));
         Event ev;
@@ -785,6 +810,7 @@ void RpgPage::Tick() {
         hud.airborne = !eng.on_ground() && !eng.climbing();
         hud.double_jump = eng.double_jump_unlocked();
     });
+    profile_.Add(rpg::profile::kUpdate, esp_timer_get_time() - t_upd);
     hud.wallet = wallet_;
     if (req != UiRequest::kNone && !drawer_open_) {
         SetDrawer(true, req == UiRequest::kZone    ? Tab::kZone
@@ -838,12 +864,12 @@ void RpgPage::Tick() {
     // PR #54: idle view (nothing moving, wake word listening, no scene touch
     // for 5 s) composed every 12th tick (~2 fps); the engine above still
     // stepped. PR #55: the reason it is off is kept for `UI frame`.
-    idle_block_ = framepolicy::IdleBlockOf(wake_ok_, false, since_touch_ms_, combat_,
-                                           walking || input_.hold() != 0 || input_.attack_held() || flashing ||
-                                               fx_.Busy() || map_fade_.Dim() > 0,
-                                           drawer_open_);
+    const bool animating = walking || input_.HoldAt(now_ms) != 0 || input_.attack_held() || flashing ||
+                           fx_.Busy() || map_fade_.Dim() > 0;
+    idle_block_ = framepolicy::IdleBlockOf(wake_ok_, false, since_touch_ms_, combat_, animating, drawer_open_);
     if (drawer_open_) return;  // the drawer covers the view: no need to compose
     if (!compose_.Due(idle_redraw())) return;
+    const int64_t t_lane = esp_timer_get_time();
     {
         auto hold = RpgCache::GetInstance().Hold();  // SD pixels stay put while composing
         RpgGame::GetInstance().Run([&](Engine& eng) {
@@ -851,10 +877,22 @@ void RpgPage::Tick() {
             render::ComposeLane(frame_, eng, assets_, fx_, tick_);
         });
     }
+    const int64_t t_hud = esp_timer_get_time();
+    profile_.Add(rpg::profile::kLane, t_hud - t_lane);
     render::ComposeHud(frame_, hud, assets_);
+    const int64_t t_hash = esp_timer_get_time();
+    profile_.Add(rpg::profile::kHud, t_hash - t_hud);
     // PR #48: FULL render redraws the whole screen per invalidation; skip a
-    // view frame identical to the last one.
-    if (lane_gate_.Changed(audioguard::HashFrame(frame_, static_cast<size_t>(art::kLaneW) * art::kLaneH), false)) {
+    // view frame identical to the last one. PR #72: only worth hashing (a
+    // 192 KB PSRAM read) when nothing moves; a moving scene changes anyway.
+    if (!rpg::profile::NeedHash(animating || combat_)) {
+        profile_.CountHashSkip();
+        lane_gate_.Reset();  // the next still frame is compared afresh
         lv_obj_invalidate(lane_);
+        return;
     }
+    const bool changed =
+        lane_gate_.Changed(audioguard::HashFrame(frame_, static_cast<size_t>(art::kLaneW) * art::kLaneH), false);
+    profile_.Add(rpg::profile::kHash, esp_timer_get_time() - t_hash);
+    if (changed) lv_obj_invalidate(lane_);
 }

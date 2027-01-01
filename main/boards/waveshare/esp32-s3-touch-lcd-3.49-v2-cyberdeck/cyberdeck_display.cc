@@ -1151,11 +1151,14 @@ void CyberdeckDisplay::ShowTab(Tab tab) {
 // Audit fix: on the RPG tab, how the SD art went: loaded, missing under every
 // name, rejected (header / size cap), the map and the index.txt renames. Each
 // failure also has its own "UI diag: RPG asset|map ..." line from RpgCache.
-static std::string __attribute__((noinline)) RpgArtDiag() {
+static std::string __attribute__((noinline)) RpgArtDiag(RpgPage& page) {
     const RpgCache& rc = RpgCache::GetInstance();
-    char buf[112];
-    snprintf(buf, sizeof(buf), ", rpg art %d ok %d missing %d bad, map %s, index %d", rc.loaded(), rc.missing(),
-             rc.rejected(), rc.map_text(), rc.aliases());
+    char buf[224];
+    int n = snprintf(buf, sizeof(buf), ", rpg art %d ok %d missing %d bad, map %s, index %d", rc.loaded(),
+                     rc.missing(), rc.rejected(), rc.map_text(), rc.aliases());
+    // PR #72: stage times of the page tick + recovered lost releases.
+    if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) n += page.profile().Format(buf + n, sizeof(buf) - n);
+    if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) snprintf(buf + n, sizeof(buf) - n, ", lost releases %d", page.stuck_releases());
     return std::string(buf);
 }
 
@@ -1225,7 +1228,7 @@ void CyberdeckDisplay::LogUiDiag(const char* reason) {
     snprintf(tail, sizeof(tail), "UI frame (%s): %s, wake word %s, redraw idle %s", reason, frame,
              framepolicy::ParkText(CyberdeckPower::GetInstance().park_reasons(), why, sizeof(why)), redraw);
     std::string frame_text(tail);
-    if (active_tab_ == kTabRpg) frame_text += RpgArtDiag();  // audit fix
+    if (active_tab_ == kTabRpg) frame_text += RpgArtDiag(rpg_page_);  // audit fix; PR #72 stage times
     app.Schedule([text, frame_text]() {
         ESP_LOGI(TAG, "%s", text.c_str());
         char tasks[360];

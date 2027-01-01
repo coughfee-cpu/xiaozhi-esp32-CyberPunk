@@ -27,10 +27,15 @@ area-reduced + sharpened, never stretched.
 
 Output (firmware contract, docs/RPG_V2_ASSET_SPEC.md):
   hero/h_novice.bin, hero/h_<van|str|cip|gho>_<0..3>.bin   40 x 48, facing right
+    (hero_strip_<novice|van|str|cip|gho>.png, 8 frames in a row, become 8-frame
+    strips 384 x 48: 48 x 48 frames 0 idle, 1-4 walk, 5 wind-up, 6 strike, 7 hurt;
+    one shared crop + scale + palette, feet on the bottom row, so nothing jitters)
   mobs/m_001.bin .. m_104.bin      36 x 36 (bosses 56 x 56), feet on the bottom row
   npcs/n_001.bin .. n_056.bin      32 x 48
   items/w_<cls>_001..100.bin, items/c_001..100.bin   24 x 24 (+ loot_manifest.json)
   maps/map_<r>_<n>.bin             640 x 150 raw RGB565 (192,000 bytes)
+  maps/hub_city.bin, maps/camp_<n>.bin  from map_hub_city.png / map_camp_<n>.png,
+                                   cropped so the walkway lands on the feet line y 112
   index.txt                        mob_<r>_<n> / npc_<role> / hub + camp map renames
 """
 
@@ -58,6 +63,9 @@ SPRITE_MAX_W, SPRITE_MAX_H = 384, 128
 # Firmware caps (rpg_index.h): hero <= 48 x 48, mobs <= 64 x 64, items 24 x 24,
 # NPCs <= 32 x 48. The sizes below stay inside them.
 HERO_SIZE = (40, 48)
+HERO_FRAME = 48          # strip frames are square (the firmware's FramesOf = w / h)
+HERO_STRIP_FRAMES = 8
+FEET_Y = 112             # rpg kGroundY / art::kFeetY: where feet stand in the 150 px view
 MOB_SIZE = (36, 36)
 BOSS_SIZE = (56, 56)
 NPC_SIZE = (32, 48)
@@ -217,6 +225,49 @@ def grid_cells(sheet: Image.Image, cols: int, rows: int, inset: float = 0.0):
                                     int((r + 1) * ch - iy)))
 
 
+def slice_strip(sheet: Image.Image, frames: int, tol: int, colors: int = 48,
+                content: tuple[int, int] = HERO_SIZE, frame: int = HERO_FRAME) -> Image.Image:
+    """A horizontal N-frame animation strip -> RGBA (frame * N) x frame.
+    Every frame uses the SAME crop box (the union of all subjects), scale and
+    palette, and the lowest foot of any frame sits on the bottom row, so the
+    body doesn't jitter or change size between frames; content fits
+    `content` (40 x 48) centred in each square frame."""
+    cw = sheet.width / frames
+    cells = [sheet.crop((round(i * cw), 0, round((i + 1) * cw), sheet.height)) for i in range(frames)]
+    masks = [keep_main_subject(foreground_mask(c, border_color(c), tol)) for c in cells]
+    boxes = [m.getbbox() for m in masks if m.getbbox() is not None]
+    out = Image.new("RGBA", (frame * frames, frame), (0, 0, 0, 0))
+    if not boxes:
+        return out
+    u = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+    uw, uh = u[2] - u[0], u[3] - u[1]
+    scale = min(content[0] / uw, content[1] / uh)
+    nw, nh = max(1, round(uw * scale)), max(1, round(uh * scale))
+    rgb_row = Image.new("RGB", (nw * frames, nh))
+    alpha_row = Image.new("L", (nw * frames, nh), 0)
+    for i, (cell, m) in enumerate(zip(cells, masks)):
+        rgb = cell.convert("RGB").crop(u).filter(ImageFilter.MedianFilter(3))
+        mm = m.crop(u)
+        bled = rgb.copy()
+        halo = mm.filter(ImageFilter.MaxFilter(5))
+        bled.paste(rgb.filter(ImageFilter.MaxFilter(5)), (0, 0), ImageChops.subtract(halo, mm))
+        small = bled.resize((nw, nh), Image.Resampling.BOX).filter(
+            ImageFilter.UnsharpMask(radius=1, percent=90, threshold=1))
+        rgb_row.paste(small, (i * nw, 0))
+        alpha_row.paste(mm.resize((nw, nh), Image.Resampling.BOX).point(lambda v: 255 if v >= 110 else 0),
+                        (i * nw, 0))
+    if colors > 0:  # one palette for the whole strip: frames never change colour
+        rgb_row = rgb_row.quantize(colors=colors, method=Image.Quantize.MEDIANCUT,
+                                   dither=Image.Dither.NONE).convert("RGB")
+    row = rgb_row.convert("RGBA")
+    row.putalpha(alpha_row)
+    x0, y0 = (frame - nw) // 2, frame - nh
+    for i in range(frames):
+        f = row.crop((i * nw, 0, (i + 1) * nw, nh))
+        out.paste(f, (i * frame + x0, y0), f)
+    return out
+
+
 # ---------------------------------------------------------------- maps
 
 
@@ -257,6 +308,23 @@ def fit_map(strip: Image.Image, mode: str = "crop", focus: float = 0.5) -> Image
             want_h = round(rgb.width * MAP_H / MAP_W)
             rgb = rgb.crop((0, rgb.height - want_h, rgb.width, rgb.height))
         out = rgb.filter(ImageFilter.MedianFilter(3)).resize((MAP_W, MAP_H), Image.Resampling.BOX)
+    return out.filter(ImageFilter.UnsharpMask(radius=1, percent=70, threshold=2))
+
+
+def fit_ground(img: Image.Image, ground: float, feet_y: int = FEET_Y) -> Image.Image:
+    """A safe-zone panorama -> 640 x 150 with the walkway (source row
+    `ground` x height) on the view's feet line, no stretching: the largest
+    640:150 window that puts that row at feet_y, centred horizontally."""
+    rgb = img.convert("RGB")
+    W, H = rgb.size
+    k = feet_y / MAP_H
+    g = ground * H
+    h = min(g / k, (H - g) / (1 - k), W * MAP_H / MAP_W)
+    t = g - k * h
+    w = h * MAP_W / MAP_H
+    x0 = (W - w) / 2
+    box = (round(x0), round(t), round(x0 + w), round(t + h))
+    out = rgb.crop(box).filter(ImageFilter.MedianFilter(3)).resize((MAP_W, MAP_H), Image.Resampling.BOX)
     return out.filter(ImageFilter.UnsharpMask(radius=1, percent=70, threshold=2))
 
 
@@ -316,6 +384,18 @@ HERO_SHEETS = [
     ("hero_cip_tiers.jpg", "cip"), ("hero_gho_tiers.jpg", "gho"),
 ]
 NOVICE_FROM = "h_van_0"   # h_novice.bin = the Vanguard sheet's first (plain) figure
+# 8-frame weaponless strips (facing right); each replaces the single-frame
+# sprite of the same name. Tiers 1-3 keep the tier sheets' figures.
+HERO_STRIPS = [
+    ("hero_strip_novice.png", "h_novice"), ("hero_strip_van.png", "h_van_0"), ("hero_strip_str.png", "h_str_0"),
+    ("hero_strip_cip.png", "h_cip_0"), ("hero_strip_gho.png", "h_gho_0"),
+]
+# Dedicated safe-zone panoramas: (file, zone id, walkway row as a fraction of
+# the source height, measured on the art: the middle of the walkable band).
+SAFE_MAPS = [
+    ("map_hub_city.png", "hub_city", 0.84), ("map_camp_1.png", "camp_1", 0.85),
+    ("map_camp_2.png", "camp_2", 0.86), ("map_camp_3.png", "camp_3", 0.84), ("map_camp_4.png", "camp_4", 0.85),
+]
 
 MAP_SHEETS = [
     ("maps_01_starter.jpg", ["map_1_1", "map_1_2", "map_1_3", "map_1_4"]),
@@ -352,15 +432,20 @@ def rarity_for(n: int) -> str:
     raise ValueError(n)
 
 
-def index_txt() -> str:
+def index_txt(own_maps: set[str] | None = None) -> str:
+    """own_maps: safe zones that got a map file of their own (no rename)."""
+    own_maps = own_maps or set()
     lines = ["# [ RPG ] v2 renames (written by slice_rpg_sheets.py).",
              "# <canonical name>=<path under rpg_assets> [left|right]",
              "# Mobs: rpg_data.h kMobTable region x 3. Edit the numbers to swap art."]
     lines += [f"{k}=mobs/m_{v:03d}.bin" for k, v in MOB_SLOTS.items()]
     lines += ["# NPC roles (kNpcRoleTable keys)."]
     lines += [f"{k}=npcs/n_{v:03d}.bin" for k, v in NPC_SLOTS.items()]
-    lines += ["# Safe zones reuse a hunting map until they get art of their own."]
-    lines += [f"{k}=maps/{v}.bin" for k, v in MAP_ALIASES.items()]
+    lines += ["# Safe zones without art of their own reuse a hunting map."]
+    lines += [f"{k}=maps/{v}.bin" for k, v in MAP_ALIASES.items() if k not in own_maps]
+    if own_maps:
+        lines += ["# Safe zones with their own panorama load maps/<zone>.bin directly."]
+        lines += [f"{k}=maps/{k}.bin" for k in sorted(own_maps)]
     return "\n".join(lines) + "\n"
 
 
@@ -370,6 +455,9 @@ def index_txt() -> str:
 class Exporter:
     def __init__(self, raw: Path, out: Path, preview: bool, tol: int, report):
         self.raw, self.out, self.preview, self.tol, self.report = raw, out, preview, tol, report
+        # Safe zones with a panorama of their own (present in --raw), known even
+        # when maps aren't re-exported this run.
+        self.own_maps = {zone for f, zone, _ in SAFE_MAPS if (raw / f).is_file()}
 
     def sheet(self, name: str) -> Image.Image | None:
         p = self.raw / name
@@ -383,7 +471,7 @@ class Exporter:
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(data)
         if self.preview:
-            big = img.resize((img.width * 4, img.height * 4), Image.Resampling.NEAREST) if img.width < 100 else img
+            big = img.resize((img.width * 4, img.height * 4), Image.Resampling.NEAREST) if img.height <= 64 else img
             big.save(dst.with_name(dst.stem + "_preview.png"))
 
     def heroes(self) -> int:
@@ -401,7 +489,18 @@ class Exporter:
                     n += 1
                 n += 1
         self.report(f"[OK] hero: {n} sprites {HERO_SIZE[0]}x{HERO_SIZE[1]}, 1 frame each (facing right)")
-        return n
+        strips = 0
+        for fname, name in HERO_STRIPS:
+            p = self.raw / fname
+            if not p.is_file():
+                continue
+            spr = slice_strip(Image.open(p).convert("RGB"), HERO_STRIP_FRAMES, self.tol)
+            self.save(f"hero/{name}.bin", spr, encode_rpgs(spr))
+            strips += 1
+        if strips:
+            self.report(f"[OK] hero strips: {strips} x {HERO_STRIP_FRAMES} frames of {HERO_FRAME}x{HERO_FRAME} "
+                        f"(0 idle, 1-4 walk, 5 wind-up, 6 strike, 7 hurt)")
+        return n + strips
 
     def mobs(self) -> int:
         n = 0
@@ -474,12 +573,21 @@ class Exporter:
                 img = fit_map(strip, mode)
                 self.save(f"maps/{mid}.bin", img, encode_map(img))
                 n += 1
-        self.report(f"[OK] maps: {n} x 640x150 RGB565 ({mode}); hub / camps -> index.txt renames")
+        for fname, zone, ground in SAFE_MAPS:
+            p = self.raw / fname
+            if not p.is_file():
+                continue
+            img = fit_ground(Image.open(p), ground)
+            self.save(f"maps/{zone}.bin", img, encode_map(img))
+            self.own_maps.add(zone)
+            n += 1
+        self.report(f"[OK] maps: {n} x 640x150 RGB565 ({mode}); safe zones of their own: "
+                    f"{', '.join(sorted(self.own_maps)) or 'none'} (feet line y {FEET_Y})")
         return n
 
     def index(self) -> None:
         self.out.mkdir(parents=True, exist_ok=True)
-        (self.out / "index.txt").write_text(index_txt(), encoding="utf-8")
+        (self.out / "index.txt").write_text(index_txt(self.own_maps), encoding="utf-8")
         self.report("[OK] index.txt: mob / npc / safe-zone map renames")
 
 

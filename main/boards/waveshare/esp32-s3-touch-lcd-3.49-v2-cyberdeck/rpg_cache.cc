@@ -191,6 +191,7 @@ assets::LoadState RpgCache::Map(int zone, Image* out) {
     if (!sd_ || zone < 0 || zone >= rpg::v2::kZones) return assets::LoadState::kMissing;
     if (zone != map_want_) {
         map_want_ = zone;
+        map_found_ = false;
         map_state_ = zone == map_zone_ ? assets::LoadState::kReady : assets::LoadState::kUnloaded;
         if (map_state_ == assets::LoadState::kUnloaded) Wake();
     }
@@ -301,6 +302,10 @@ void RpgCache::LoadMap(int zone) {
     for (int n = 0; map_px_ != nullptr && rpg::index::FileCandidate(rel, aliases, n, cand, sizeof(cand)); n++) {
         rpg::v2::AssetPath(path, sizeof(path), cand);
         err = reader.Open(path);
+        if (err == rpg::v2::BinError::kOk) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (map_want_ == zone) map_found_ = true;  // PR #72: the page stays dark until it's in
+        }
         if (err != rpg::v2::BinError::kMissingFile) break;
         const size_t used = strlen(tried);
         snprintf(tried + used, sizeof(tried) - used, "%s%s", used > 0 ? ", " : "", cand);
@@ -359,6 +364,16 @@ void RpgCache::LoaderTask() {
             if (sv.weapon != rpg::kNoItem && rpg::v2::ItemPath(w, path, sizeof(path))) {
                 table_.Request(path, NowMs(), true);
             }
+            // PR #72: the saved zone's map is Tier 1 too, so the first RPG
+            // frame already has it (no procedural backdrop, then a swap).
+            char id[sizeof(sv.map_id) + 1] = {};
+            memcpy(id, sv.map_id, sizeof(sv.map_id));
+            const int zone = rpg::ZoneIndex(id);
+            if (zone >= 0 && map_want_ < 0) {
+                map_want_ = zone;
+                map_found_ = false;
+                map_state_ = assets::LoadState::kUnloaded;
+            }
         }
         break;
     }
@@ -369,16 +384,23 @@ void RpgCache::LoaderTask() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             slot = table_.NextToLoad();
-            if (const rpg::cache::Slot* s = table_.Get(slot)) {
+            const rpg::cache::Slot* s = table_.Get(slot);
+            const bool map_due = map_want_ >= 0 && map_state_ == assets::LoadState::kUnloaded;
+            // PR #72: the wanted map goes before every non-priority sprite
+            // (mobs, NPCs, items): it covers the whole view, and it loading
+            // last is what let the 300 ms dark hold run out on a zone entry.
+            if (map_due && (s == nullptr || !s->priority)) {
+                slot = -1;
+                map = map_want_;
+            } else if (s != nullptr) {
                 strncpy(path, s->path, sizeof(path) - 1);
                 if (!s->priority && !tier1_done) {
-                    tier1_done = true;  // every Tier 1 entry is settled
+                    tier1_done = true;  // every Tier 1 entry (and the map) is settled
                 }
-            } else if (map_want_ >= 0 && map_state_ == assets::LoadState::kUnloaded) {
-                map = map_want_;
             } else if (!tier1_done) {
                 tier1_done = true;
             }
+            busy_.store(!tier1_done || map >= 0, std::memory_order_relaxed);
         }
         if (tier1_done && !ready_.load()) {
             tier1_ms_ = static_cast<int>((esp_timer_get_time() - t0) / 1000);
@@ -390,6 +412,7 @@ void RpgCache::LoaderTask() {
             RpgGame::GetInstance().SetAssetsLoaded(loaded_.load() > 0);
         } else if (map >= 0) {
             LoadMap(map);
+            busy_.store(!tier1_done, std::memory_order_relaxed);
         } else {
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  // idle until the page asks for something
         }
