@@ -1801,6 +1801,31 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `Engine::MigrateRetired` (every `Load`, NVS and SD, idempotent) moves the pet, a waiting wild
       foe and Field Guide seen / beaten bits to the live slot; nothing else changes.
 
+54. **RPG v2 asset contract (PR A of the RPG v2 rewrite)**. The owner authorised overwriting the Phase 4
+    lane RPG (rules 33-34) over PRs A-D; PR A only adds the contract, so the running tab, saves
+    (rpg.sav v2, tama.sav v8) and NVS are unchanged. Spec: `docs/RPG_V2_ASSET_SPEC.md`. Host-tested
+    by `test_cyberdeck_rpg_v2.py`.
+    - **Pure, no heap** (`namespace rpg::v2`; no ESP-IDF / LVGL; a test greps): `rpg_sprite_bin.*`
+      (RPGS v1: "RPGS" u8 1 u8 0 u16 w u16 h LE, w*h RGB565 LE, ceil(w*h/8) MSB-first mask, 1 =
+      opaque; 1..128 px; exact length, else `BinError` kBadMagic / kBadVersion / kBadFlags /
+      kBadSize / kTruncated / kTrailing / kBufferSmall / kMissingFile; `ProbeSpriteFile` ->
+      caller-sized buffers -> `LoadSpriteFile`), the 640 x 150 RGB565 map streamer (`MapReader` /
+      `ReadMapRow`: exactly 192,000 bytes, one row per read, never a 192 KB buffer),
+      `rpg_asset_paths.h` (`/sdcard/rpg_assets/` mobs / npcs / items / maps / ui), `rpg_world_defs.h`,
+      `rpg_loot_types.h`. `rpg_v2_contract.cc` only compiles the headers into the firmware
+      (removed by PR B). `scripts/rpg_v2_format.py` is the Python reference codec.
+    - **Safe zones vs hunting grounds:** `hub_city` + `camp_1..6` = NPCs only (no mobs, no loot);
+      `map_1_1` .. `map_6_3` (23) = mobs + loot only. `detail::WorldValid()` is `static_assert`ed;
+      spawn code must go through `CanSpawnMob()` / `CanSpawnNpc()`; `LootTierOf()` = region or 0.
+    - **Loot:** 6 rarities, 4 weapon classes + consumables x 100 (`w_van_` / `w_str_` / `w_cip_` /
+      `w_gho_` / `c_` + 3 digits), number bands 1-30 / 31-55 / 56-75 / 76-88 / 89-96 / 97-100 by
+      rarity, per-tier weights out of 10,000 (`static_assert`: rows sum, Rare+ never falls),
+      injectable RNG (`RollDrop(tier, class, rng)`), paths into caller buffers.
+    - Old assets coexist: the Phase 4 loader reads only `index.txt` entries with the TMA1 magic, and
+      its strips stay at `/sdcard/maps/zone_N.bin`. `.gitignore` adds `*.rpgs`,
+      `loot_manifest.json`, `rpg_sheets/`, `sprite_dumps/`, `slice_out/` (plus `rpg_assets/`,
+      `*.bin`); never commit converted art.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2086,6 +2111,11 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   banner / `< HUB` back sign, tuned (darker, sharper, unstretched) city art, and TAMA slots
   egg1_04 / egg1_12 / egg2_04 / egg2_12 retired with a save migration (§0.2 rule 53). On-device
   check pending.
+
+- **RPG v2 asset contract (PR A):** RPGS v1 sprite + 640 x 150 map formats with a no-heap SD
+  loader, the 23-map / 7-safe-zone world (NPCs and mobs never share a map), the 6-rarity loot
+  tables and item paths, a Python reference codec and `docs/RPG_V2_ASSET_SPEC.md` (§0.2 rule 54).
+  Not wired into the running tab yet (PR B-D overwrite the Phase 4 RPG).
 
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
