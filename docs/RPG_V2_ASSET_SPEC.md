@@ -157,24 +157,41 @@ test checks this.
   | 089-096 | Legendary |
   | 097-100 | Mythic |
 
-- **Drop weights** (out of 10,000) per tier, where tier = hunting region:
+- **Drops** (audit balance, after PR B): 35 % of kills drop something (45 % with
+  the pet-care buff). A drop is a consumable (55 %), scrap (20 %, straight into
+  the pouch: 1-4 by region) or a weapon (25 %), so about 8.75 % of kills give a
+  weapon (`kDropSplit`).
+- **Weapon rarity** (out of 10,000) per tier, where tier = hunting region:
 
   | Tier | Common | Uncommon | Rare | Epic | Legendary | Mythic |
   |------|--------|----------|------|------|-----------|--------|
-  | 1 | 7000 | 2400 | 500 | 90 | 10 | 0 |
-  | 2 | 6000 | 2800 | 900 | 250 | 45 | 5 |
-  | 3 | 5000 | 3000 | 1400 | 480 | 105 | 15 |
-  | 4 | 4000 | 3100 | 1900 | 760 | 210 | 30 |
-  | 5 | 3000 | 3100 | 2400 | 1100 | 340 | 60 |
-  | 6 | 2200 | 2900 | 2800 | 1500 | 480 | 120 |
+  | 1 | 8400 | 1450 | 140 | 10 | 0 | 0 |
+  | 2 | 7600 | 2000 | 350 | 50 | 0 | 0 |
+  | 3 | 6800 | 2400 | 650 | 140 | 10 | 0 |
+  | 4 | 6000 | 2700 | 1000 | 270 | 28 | 2 |
+  | 5 | 5200 | 3000 | 1350 | 380 | 60 | 10 |
+  | 6 | 4500 | 3100 | 1700 | 560 | 115 | 25 |
 
-  Every row sums to 10,000. The Rare-or-better share never falls as the tier
-  rises, and Common never rises. A `static_assert` checks both.
-- **Consumable share** per drop: 45 % in tier 1, falling to 34 % in tier 6.
-- **Rolling:** `RollDrop(tier, weapon_class, rng)` takes any callable that
-  returns a `uint32_t`, or the built-in xorshift `LootRng`. It rolls
-  consumable or weapon, then the rarity, then a number uniform in that
-  rarity's band. Tests inject fixed sequences.
+  At 12 kills a minute that is a Rare about every 15 min in region 3, an Epic
+  about every 35 min in region 4, a Legendary about every 1.4 h and a Mythic
+  about every 6.3 h in region 6 (~60 % of weapon drops are the player's own
+  class once classed).
+- **Consumable rarity:** tiers 1-3 `6000 / 3000 / 800 / 200 / 0 / 0`; tier 4
+  `5000 / 3200 / 1300 / 400 / 90 / 10`; tier 5 `4500 / 3300 / 1500 / 530 / 150 /
+  20`; tier 6 `4000 / 3300 / 1800 / 650 / 220 / 30`.
+- Every row sums to 10,000; the Rare-or-better share never falls as the tier
+  rises and Common never rises; Legendary weapons start at tier 3, Mythic at
+  tier 4, consumables stop at Epic below tier 4. A `static_assert` checks all
+  of it.
+- **Consumables stack:** one canonical number per rarity and type (HP: 001,
+  031, 056, 076, 089, 097; MP: 003, 033, 057, 078, 090, 099). Any consumable key
+  maps onto it (`CanonicalItem`), so only these 12 `items/c_NNN.bin` files are
+  ever shown. Older bags are merged on load.
+- **Rolling:** `RollKillDrop(tier, weapon_class, rng)` (also `RollWeapon`,
+  `RollConsumable`) takes any callable that returns a `uint32_t`, or the
+  built-in xorshift `LootRng`: the drop kind, then the rarity, then a number
+  uniform in that rarity's band (weapons) or the canonical number
+  (consumables). Tests inject fixed sequences.
 - **Paths:**
   - `ItemRelPath()` gives `items/w_van_007.bin`.
   - `ItemPath()` gives `/sdcard/rpg_assets/items/w_van_007.bin`.
@@ -191,7 +208,7 @@ A only adds the contract above; the running tab is unchanged.
     20 ms platformer physics (gravity, coyote time, jump buffer, double jump,
     one-way ledges, ladders / ropes), EVADE (0.35 s i-frames, 1.8 s
     cooldown), mobs only through `CanSpawnMob()` (4-8 s respawn per slot),
-    NPCs only through `CanSpawnNpc()`, drops through `RollDrop()` with the
+    NPCs only through `CanSpawnNpc()`, drops through `RollKillDrop()` with the
     map's `LootTierOf()` tier, a 72 px loot magnet and a 2 s sweep.
   - Novice + 4 classes x 3 tiers (Lv 10 hub / Lv 30 hub or camp / Lv 60 safe
     zone). `CanEquipItem()`: a Novice equips Common weapons of any class and

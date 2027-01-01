@@ -20,14 +20,16 @@
 //   - The world is rpg_world_defs.h: every spawn goes through CanSpawnMob() /
 //     CanSpawnNpc(), so safe zones hold NPCs only and hunting maps mobs and
 //     loot only. Mob slots respawn 4-8 s after a kill.
-//   - Drops roll with rpg_loot_types.h (RollDrop, tier = the map's region),
+//   - Drops roll with rpg_loot_types.h (RollKillDrop, tier = the map's region),
 //     bounce, then magnet to the player inside kMagnetPx or fly to them after
 //     kLootSweepMs (only while the bag has room).
 //   - Class advancement: Novice -> class (Lv 10, hub_city) -> tier 2 (Lv 30)
 //     -> tier 3 (Lv 60), both in a safe zone. CanEquipItem() is the equip rule.
 //   - Persistent progress is SaveData v3 (rpg_save.h). The engine never does
-//     I/O: the glue (RpgGame) watches save_wanted(), the coin / affection
-//     counters and the event queue.
+//     I/O: the glue (RpgGame) watches save_urgent() / save_routine() (routine
+//     progress, kills / EXP / pickups / potions / steps, is written at most
+//     every kRoutineSaveMs by SaveThrottle), the coin / affection counters
+//     and the event queue.
 namespace rpg {
 
 // ------------------------------------------------------------ equip + hero
@@ -53,6 +55,16 @@ enum class EquipWhy : uint8_t { kOk = 0, kInvalid, kNoviceRarity, kWrongClass };
 EquipWhy CanEquipWhy(const PlayerState& p, v2::ItemId item);
 inline bool CanEquipItem(const PlayerState& p, v2::ItemId item) { return CanEquipWhy(p, item) == EquipWhy::kOk; }
 const char* EquipWhyText(EquipWhy why);
+// SALVAGE ALL (audit): Common / Uncommon weapons always, plus Rare weapons of
+// another class once the character has one (job_tier >= 1). A Novice keeps
+// its Rares for after advancing; Epic or better is never salvaged; the
+// equipped weapon is not in the bag.
+inline bool Salvageable(const PlayerState& p, v2::ItemId item) {
+    if (!v2::ItemValid(item) || !v2::IsWeapon(item.cls)) return false;
+    const v2::Rarity r = v2::RarityOfNum(item.num);
+    if (r <= v2::Rarity::kUncommon) return true;
+    return r == v2::Rarity::kRare && p.tier >= 1 && CanEquipWhy(p, item) == EquipWhy::kWrongClass;
+}
 
 // PR C draws the hero sprite and the equipped weapon from this. Paths are
 // full SD paths (empty weapon path = unarmed). The anchor is the weapon grip
@@ -178,6 +190,7 @@ struct Drop {
 };
 enum : uint8_t { kDropBounce = 0, kDropRest, kDropFly };
 constexpr int kMaxDrops = 8;
+constexpr int kEventQueue = 32;  // audit: 16 dropped events in a 120 ms catch-up step
 
 struct Event {
     EventType type = EventType::kNone;
@@ -195,8 +208,16 @@ public:
     // ---- persistence (the glue loads / saves; the engine only flags)
     void Load(const SaveData& s);
     const SaveData& save() const { return s_; }
-    bool save_wanted() const { return save_wanted_; }
-    void ClearSaveWanted() { save_wanted_ = false; }
+    // Urgent: defeat, zone change, advancement, stats, equip, gifts, salvage
+    // (written on the next service tick). Routine: kills, level-ups, pickups,
+    // potions, steps (written at most every kRoutineSaveMs).
+    bool save_urgent() const { return save_wanted_; }
+    bool save_routine() const { return save_routine_; }
+    bool save_wanted() const { return save_wanted_ || save_routine_; }
+    void ClearSaveWanted() {
+        save_wanted_ = false;
+        save_routine_ = false;
+    }
     void Seed(uint32_t seed) { rng_ = seed != 0 ? seed : 0x9E3779B9u; }
 
     // ---- inputs (page)
@@ -235,7 +256,7 @@ public:
     bool Unequip();          // the hand's weapon back into the bag
     bool UseItem(int slot);  // consumable: HP / MP
     bool GiveAnya(int slot); // consumable: +kGiftAffection (pending_affection)
-    int SalvageAll();        // unequipped Common / Uncommon weapons -> scrap + coins
+    int SalvageAll();        // Salvageable() bag weapons -> scrap + coins
     int AddItem(uint16_t key, int count = 1);  // slot, or -1 when the bag is full
     bool bag_has_room(uint16_t key) const;
     int bag_used() const;
@@ -256,6 +277,7 @@ public:
     // ---- loot (public for tests)
     // One kill's drop roll: the item key, or -1 for no drop.
     int RollKillDrop();
+    void CompactConsumables();
     void SpawnDrop(uint16_t key, int x, int y);
 
     // ---- read-only view (page / status / render)
@@ -356,11 +378,12 @@ private:
     int acc_ms_ = 0;
     uint32_t tick_ms_ = 0;
     bool care_buff_ = false;
-    bool save_wanted_ = false;
+    bool save_wanted_ = false;    // urgent
+    bool save_routine_ = false;   // throttled (SaveThrottle)
     int pending_coins_ = 0;
     int pending_affection_ = 0;
     UiRequest ui_request_ = UiRequest::kNone;
-    Event events_[16];
+    Event events_[kEventQueue];
     int ev_head_ = 0, ev_count_ = 0;
     char msg_[64] = {};
     uint32_t msg_seq_ = 0;

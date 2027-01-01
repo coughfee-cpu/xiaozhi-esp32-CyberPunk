@@ -67,6 +67,7 @@ private:
     std::atomic<bool> loaded_flag_{false};
     std::atomic<bool> assets_loaded_{false};
     rpg::SaveData* sd_fallback_ = nullptr;  // freed by Load()
+    rpg::SaveThrottle save_throttle_;        // audit: routine saves <= 1 per 30 s
     int unpaid_coins_ = 0;                  // TAMA not loaded yet: retried
     std::atomic<int> credits_today_{0};     // earn::kRpg paid today (TAMA's counter)
 };

@@ -9,6 +9,7 @@
 
 // RPG v2 loot contract (PR A, pure, host-tested; docs/RPG_V2_ASSET_SPEC.md).
 // 4 weapon classes x 100 + 100 consumables, six rarities, per-tier drop weights
+// (audit balance: separate weapon / consumable tables + a drop-kind split)
 // (tier = hunting region 1..6), an injectable RNG, and item id -> SD path.
 // Nothing here allocates: paths go into caller buffers.
 namespace rpg::v2 {
@@ -62,34 +63,77 @@ constexpr Rarity RarityOfNum(int num) {
     return Rarity::kCommon;
 }
 
-// Drop weights per tier (hunting region 1..6), out of kWeightTotal. Higher
-// tiers move weight onto the rarer columns; Mythic never drops in tier 1.
+// Audit balance (post PR B). A kill drops with kDropPct (rpg_data.h); a drop
+// is a consumable, scrap or a weapon by kDropSplit; weapons and consumables
+// then roll a rarity from their own per-tier table (tier = hunting region
+// 1..6), out of kWeightTotal. Legendary weapons start at tier 3 and Mythic at
+// tier 4; consumables stop at Epic below tier 4.
 constexpr int kTiers = 6;
 constexpr int kWeightTotal = 10000;
-constexpr uint16_t kRarityWeights[kTiers][kRarities] = {
-    {7000, 2400, 500, 90, 10, 0},        // tier 1: Lv 1-15
-    {6000, 2800, 900, 250, 45, 5},       // tier 2: Lv 12-30
-    {5000, 3000, 1400, 480, 105, 15},    // tier 3: Lv 28-50
-    {4000, 3100, 1900, 760, 210, 30},    // tier 4: Lv 48-72
-    {3000, 3100, 2400, 1100, 340, 60},   // tier 5: Lv 70-90
-    {2200, 2900, 2800, 1500, 480, 120},  // tier 6: Lv 88-120
+constexpr uint16_t kWeaponWeights[kTiers][kRarities] = {
+    {8400, 1450, 140, 10, 0, 0},         // tier 1: Lv 1-15
+    {7600, 2000, 350, 50, 0, 0},         // tier 2: Lv 12-30
+    {6800, 2400, 650, 140, 10, 0},       // tier 3: Lv 28-50
+    {6000, 2700, 1000, 270, 28, 2},      // tier 4: Lv 48-72
+    {5200, 3000, 1350, 380, 60, 10},     // tier 5: Lv 70-90
+    {4500, 3100, 1700, 560, 115, 25},    // tier 6: Lv 88-120
+};
+constexpr uint16_t kConsumableWeights[kTiers][kRarities] = {
+    {6000, 3000, 800, 200, 0, 0},
+    {6000, 3000, 800, 200, 0, 0},
+    {6000, 3000, 800, 200, 0, 0},
+    {5000, 3200, 1300, 400, 90, 10},
+    {4500, 3300, 1500, 530, 150, 20},
+    {4000, 3300, 1800, 650, 220, 30},
 };
 
-// Share of drops that are consumables (out of kWeightTotal), by tier.
-constexpr uint16_t kConsumableShare[kTiers] = {4500, 4200, 4000, 3800, 3600, 3400};
+enum class DropKind : uint8_t { kConsumable = 0, kScrap, kWeapon };
+constexpr int kDropKinds = 3;
+constexpr uint16_t kDropSplit[kDropKinds] = {5500, 2000, 2500};  // of the drops, out of kWeightTotal
 
 constexpr int ClampTier(int tier) { return tier < 1 ? 1 : (tier > kTiers ? kTiers : tier); }
 
 // roll is any uint32; only roll % kWeightTotal is used (the modulo bias over
 // 2^32 is < 3e-6, irrelevant for loot).
-constexpr Rarity RarityForRoll(int tier, uint32_t roll) {
-    const uint16_t* w = kRarityWeights[ClampTier(tier) - 1];
+constexpr Rarity RarityFromRow(const uint16_t* w, uint32_t roll) {
     uint32_t left = roll % kWeightTotal;
     for (int r = 0; r < kRarities; r++) {
         if (left < w[r]) return static_cast<Rarity>(r);
         left -= w[r];
     }
     return Rarity::kCommon;  // unreachable while every row sums to kWeightTotal
+}
+constexpr Rarity WeaponRarityForRoll(int tier, uint32_t roll) {
+    return RarityFromRow(kWeaponWeights[ClampTier(tier) - 1], roll);
+}
+constexpr Rarity ConsumableRarityForRoll(int tier, uint32_t roll) {
+    return RarityFromRow(kConsumableWeights[ClampTier(tier) - 1], roll);
+}
+constexpr DropKind DropKindForRoll(uint32_t roll) {
+    uint32_t left = roll % kWeightTotal;
+    for (int k = 0; k < kDropKinds; k++) {
+        if (left < kDropSplit[k]) return static_cast<DropKind>(k);
+        left -= kDropSplit[k];
+    }
+    return DropKind::kConsumable;
+}
+
+// Consumables stack: one canonical number per rarity and HP / MP type (the
+// first number of the band that restores HP, resp. MP: numbers divisible by
+// 3 restore MP). Any consumable key maps onto it, so c_002 and c_004 are the
+// same Common HP item. 12 items in all.
+constexpr int ConsumableNum(Rarity r, bool mp) {
+    const NumBand b = kRarityBands[static_cast<int>(r)];
+    for (int n = b.first; n <= b.last; n++) {
+        if ((n % 3 == 0) == mp) return n;
+    }
+    return b.first;
+}
+constexpr ItemId CanonicalItem(ItemId id) {
+    if (id.cls != ItemClass::kConsumable || !ItemValid(id)) return id;
+    ItemId c = id;
+    c.num = static_cast<uint8_t>(ConsumableNum(RarityOfNum(id.num), id.num % 3 == 0));
+    return c;
 }
 
 // Default RNG (xorshift32); any callable returning uint32_t works.
@@ -106,24 +150,42 @@ struct LootRng {
     }
 };
 
+// A weapon of weapon_class (a weapon class, else kVanguard): rarity from the
+// tier's weapon table, number uniform inside its band.
 template <typename Rng>
-Rarity RollRarity(int tier, Rng& rng) {
-    return RarityForRoll(tier, static_cast<uint32_t>(rng()));
-}
-
-// One drop on a tier: consumable or a weapon of weapon_class (a weapon class,
-// else kVanguard), rarity from the tier table, number uniform in its band.
-template <typename Rng>
-ItemId RollDrop(int tier, ItemClass weapon_class, Rng& rng) {
-    const int t = ClampTier(tier);
-    const bool consumable = static_cast<uint32_t>(rng()) % kWeightTotal < kConsumableShare[t - 1];
-    const Rarity r = RollRarity(t, rng);
+ItemId RollWeapon(int tier, ItemClass weapon_class, Rng& rng) {
+    const Rarity r = WeaponRarityForRoll(tier, static_cast<uint32_t>(rng()));
     const NumBand b = kRarityBands[static_cast<int>(r)];
     const uint32_t span = static_cast<uint32_t>(b.last - b.first + 1);
     ItemId id;
-    id.cls = consumable ? ItemClass::kConsumable : (IsWeapon(weapon_class) ? weapon_class : ItemClass::kVanguard);
+    id.cls = IsWeapon(weapon_class) ? weapon_class : ItemClass::kVanguard;
     id.num = static_cast<uint8_t>(b.first + static_cast<uint32_t>(rng()) % span);
     return id;
+}
+// A canonical consumable: rarity from the tier's consumable table, MP 1 in 3.
+template <typename Rng>
+ItemId RollConsumable(int tier, Rng& rng) {
+    const Rarity r = ConsumableRarityForRoll(tier, static_cast<uint32_t>(rng()));
+    ItemId id;
+    id.cls = ItemClass::kConsumable;
+    id.num = static_cast<uint8_t>(ConsumableNum(r, static_cast<uint32_t>(rng()) % 3 == 0));
+    return id;
+}
+// What a drop is (the kill already passed kDropPct); `id` only for items.
+struct KillDrop {
+    DropKind kind = DropKind::kConsumable;
+    ItemId id;
+};
+template <typename Rng>
+KillDrop RollKillDrop(int tier, ItemClass weapon_class, Rng& rng) {
+    KillDrop d;
+    d.kind = DropKindForRoll(static_cast<uint32_t>(rng()));
+    if (d.kind == DropKind::kWeapon) {
+        d.id = RollWeapon(tier, weapon_class, rng);
+    } else if (d.kind == DropKind::kConsumable) {
+        d.id = RollConsumable(tier, rng);
+    }
+    return d;
 }
 
 // "items/w_van_007.bin" (relative) or "/sdcard/rpg_assets/items/..." (full).
@@ -158,6 +220,21 @@ inline bool ItemPath(ItemId id, char* buf, size_t cap) {
 
 namespace detail {
 
+constexpr bool TableValid(const uint16_t (&table)[kTiers][kRarities]) {
+    int prev_rare = -1, prev_common = kWeightTotal + 1;
+    for (int t = 0; t < kTiers; t++) {
+        int sum = 0, rare = 0;
+        for (int r = 0; r < kRarities; r++) {
+            sum += table[t][r];
+            if (r >= static_cast<int>(Rarity::kRare)) rare += table[t][r];
+        }
+        if (sum != kWeightTotal || rare < prev_rare || table[t][0] > prev_common) return false;
+        prev_rare = rare;
+        prev_common = table[t][0];
+    }
+    return true;
+}
+
 constexpr bool LootValid() {
     // Bands tile 1..100 in rarity order.
     if (kRarityBands[0].first != 1 || kRarityBands[kRarities - 1].last != kItemsPerClass) return false;
@@ -166,18 +243,27 @@ constexpr bool LootValid() {
         if (r > 0 && kRarityBands[r].first != kRarityBands[r - 1].last + 1) return false;
     }
     // Every row sums to kWeightTotal; the Rare-or-better share never falls as
-    // the tier rises, and Common never rises.
-    int prev_rare = -1, prev_common = kWeightTotal + 1;
+    // the tier rises, and Common never rises (weapons and consumables).
+    if (!TableValid(kWeaponWeights) || !TableValid(kConsumableWeights)) return false;
+    // Gates: Legendary weapons from tier 3, Mythic from tier 4; consumables
+    // stop at Epic below tier 4.
     for (int t = 0; t < kTiers; t++) {
-        int sum = 0, rare = 0;
-        for (int r = 0; r < kRarities; r++) {
-            sum += kRarityWeights[t][r];
-            if (r >= static_cast<int>(Rarity::kRare)) rare += kRarityWeights[t][r];
+        if (t < 2 && kWeaponWeights[t][static_cast<int>(Rarity::kLegendary)] != 0) return false;
+        if (t < 3 && kWeaponWeights[t][static_cast<int>(Rarity::kMythic)] != 0) return false;
+        if (t < 3 && (kConsumableWeights[t][static_cast<int>(Rarity::kLegendary)] != 0 ||
+                      kConsumableWeights[t][static_cast<int>(Rarity::kMythic)] != 0)) {
+            return false;
         }
-        if (sum != kWeightTotal || rare < prev_rare || kRarityWeights[t][0] > prev_common) return false;
-        if (kConsumableShare[t] > kWeightTotal) return false;
-        prev_rare = rare;
-        prev_common = kRarityWeights[t][0];
+    }
+    int split = 0;
+    for (int k = 0; k < kDropKinds; k++) split += kDropSplit[k];
+    if (split != kWeightTotal) return false;
+    // Canonical consumables: inside their band, the right HP / MP type.
+    for (int r = 0; r < kRarities; r++) {
+        for (int mp = 0; mp < 2; mp++) {
+            const int n = ConsumableNum(static_cast<Rarity>(r), mp != 0);
+            if (RarityOfNum(n) != static_cast<Rarity>(r) || (n % 3 == 0) != (mp != 0)) return false;
+        }
     }
     return true;
 }

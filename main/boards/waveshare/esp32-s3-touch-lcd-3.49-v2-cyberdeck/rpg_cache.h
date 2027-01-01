@@ -42,6 +42,12 @@ public:
 
     // Under Hold(). Touches the entry and wakes the loader when it must read it.
     assets::LoadState Sprite(const char* path, bool priority, Image* out);
+    // Under Hold(). What to draw for `path` this compose (audit fix, no
+    // dangling pointers): `held` is the caller's path buffer of the image it
+    // drew last (rpg::cache::SlotTable::Resolve). False = draw the procedural
+    // art. The pixels are valid only until Hold() is released: fetch again
+    // every compose, never keep `out` across frames.
+    bool SpriteHeld(const char* path, bool priority, char* held, size_t held_size, Image* out);
     // The active map backdrop (zone index); under Hold().
     assets::LoadState Map(int zone, Image* out);
 

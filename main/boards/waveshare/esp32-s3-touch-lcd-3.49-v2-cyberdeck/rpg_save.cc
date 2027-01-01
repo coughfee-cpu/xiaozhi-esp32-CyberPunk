@@ -59,7 +59,11 @@ void Clamp(SaveData& s) {
         s.player_class = 0;
     }
     if (s.facing > 1) s.facing = 0;
-    if (s.exp >= ExpToNext(s.level)) s.exp = ExpToNext(s.level) - 1;
+    if (s.level >= kMaxLevel) {
+        s.exp = 0;  // the cap has no next level (ExpToNext == 0)
+    } else if (s.exp >= ExpToNext(s.level)) {
+        s.exp = ExpToNext(s.level) - 1;
+    }
     for (uint16_t* st : {&s.str, &s.dex, &s.intel, &s.luk}) *st = std::clamp<uint16_t>(*st, 1, kMaxStat);
     const int ap_max = (kMaxLevel - 1) * kApPerLevel;
     if (s.ap > ap_max) s.ap = static_cast<uint16_t>(ap_max);

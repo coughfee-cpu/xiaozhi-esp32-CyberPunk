@@ -10,6 +10,7 @@
 #include <esp_log.h>
 #include <esp_random.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <nvs.h>
 
 #include "save_guard.h"
@@ -146,10 +147,12 @@ int RpgGame::Service(uint32_t daily_steps, int32_t today) {
         coins = engine_.TakePendingCoins() + unpaid_coins_;
         unpaid_coins_ = 0;
         affection = engine_.TakePendingAffection();
-        if (engine_.save_wanted()) {
+        const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+        if (save_throttle_.Due(engine_.save_urgent(), engine_.save_routine(), now_ms)) {
             engine_.ClearSaveWanted();
             snapshot = engine_.save();
             save = true;
+            save_throttle_.Wrote(now_ms);
         }
     }
     if (coins > 0) {
@@ -249,7 +252,7 @@ void RpgGame::FlushNow() {
     if (!lock.owns_lock() || !loaded_) {
         return;
     }
-    engine_.ClearSaveWanted();
+    engine_.ClearSaveWanted();  // bypasses SaveThrottle: power-off / shutdown
     const rpg::SaveData s = engine_.save();
     lock.unlock();
     if (SaveBlob(s)) {

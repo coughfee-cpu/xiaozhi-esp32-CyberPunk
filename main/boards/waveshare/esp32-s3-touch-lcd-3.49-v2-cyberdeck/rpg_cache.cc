@@ -77,6 +77,24 @@ assets::LoadState RpgCache::Sprite(const char* path, bool priority, Image* out) 
     return s->state;
 }
 
+bool RpgCache::SpriteHeld(const char* path, bool priority, char* held, size_t held_size, Image* out) {
+    if (out != nullptr) *out = Image{};
+    if (!sd_) {
+        if (held != nullptr && held_size > 0) held[0] = 0;
+        return false;
+    }
+    const int i = table_.Resolve(path, held, held_size, NowMs(), priority);
+    const rpg::cache::Slot* s = table_.Get(i);
+    if (table_.StateOf(path) == assets::LoadState::kUnloaded) Wake();
+    if (s == nullptr || s->state != assets::LoadState::kReady) return false;
+    if (out != nullptr) {
+        out->px = s->px;
+        out->w = s->w;
+        out->h = s->h;
+    }
+    return true;
+}
+
 assets::LoadState RpgCache::Map(int zone, Image* out) {
     if (out != nullptr) *out = Image{};
     if (!sd_ || zone < 0 || zone >= rpg::v2::kZones) return assets::LoadState::kMissing;
