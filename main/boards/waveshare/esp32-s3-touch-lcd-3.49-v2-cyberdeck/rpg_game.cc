@@ -118,11 +118,13 @@ bool RpgGame::SaveBlob(const rpg::SaveData& s) {
         ESP_LOGW(TAG, "nvs_open(%s) failed", kNamespace);
         return false;
     }
+    const int64_t t0 = esp_timer_get_time();
     esp_err_t err = nvs_set_blob(h, kKeySave, &s, sizeof(s));
     if (err == ESP_OK) {
         err = nvs_commit(h);
     }
     nvs_close(h);
+    SaveMirror::GetInstance().NoteFlashWrite("rpg", t0, esp_timer_get_time());  // PR #76
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Save failed: %s", esp_err_to_name(err));
         return false;
@@ -148,7 +150,10 @@ int RpgGame::Service(uint32_t daily_steps, int32_t today) {
         unpaid_coins_ = 0;
         affection = engine_.TakePendingAffection();
         const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
-        if (save_throttle_.Due(engine_.save_urgent(), engine_.save_routine(), now_ms)) {
+        // PR #76: routine saves wait while a fight is on screen (NVS stalls
+        // both cores' cache: LVGL render spikes); urgent ones never do.
+        if (save_throttle_.Due(engine_.save_urgent(), engine_.save_routine(), now_ms,
+                               SaveMirror::GetInstance().combat())) {
             engine_.ClearSaveWanted();
             snapshot = engine_.save();
             save = true;

@@ -372,6 +372,10 @@ public:
     int evade_cooldown() const { return evade_cd_; }
     int hurt_iframes() const { return hurt_ms_; }
     bool knocked() const { return hurt_ms_ > kHurtIframeMs - kKnockMs && !knock_cut_; }  // PR #75
+    // PR #76: x of the living mob touching the hero closest to it (the hit's
+    // push-back goes away from that one), else `fallback`; knock direction.
+    int NearestTouchingMobX(int fallback) const;
+    int knock_dir() const { return knock_dir_; }
     int attack_anim_ms() const { return attack_anim_; }
     int attack_cooldown() const { return attack_cd_; }
     int skill_cooldown() const { return skill_cd_; }

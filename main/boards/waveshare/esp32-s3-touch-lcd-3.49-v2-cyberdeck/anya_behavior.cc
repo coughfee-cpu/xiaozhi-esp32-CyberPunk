@@ -20,6 +20,8 @@
 #include "deck_sensors.h"
 #include "lock_power.h"
 #include "music_player.h"
+#include "save_guard.h"
+#include "save_mirror.h"
 #include "sd_voice.h"
 #include "settings.h"
 #include "tama_game.h"
@@ -598,9 +600,19 @@ void AnyaBehaviorManager::TickSteps(int64_t now_us) {
         now_us - steps_dirty_since_us_ < kStepsSaveAfterUs) {
         return;  // throttle flash writes
     }
-    Settings settings(CyberdeckSettings::kNamespace, true);
-    settings.SetInt(kKeySteps, steps);
-    settings.SetInt(kKeyStepsDay, steps_day_);
+    // PR #76: not while a fight is on screen (an NVS commit stalls both cores'
+    // cache), at most kCombatHoldCapMs after the last save; a new day saves.
+    if (saved_steps_ >= 0 &&
+        save_guard::RoutineSaveHeld(SaveMirror::GetInstance().combat(), (now_us - steps_dirty_since_us_) / 1000)) {
+        return;
+    }
+    const int64_t t0 = now_us;
+    {
+        Settings settings(CyberdeckSettings::kNamespace, true);
+        settings.SetInt(kKeySteps, steps);
+        settings.SetInt(kKeyStepsDay, steps_day_);
+    }
+    SaveMirror::GetInstance().NoteFlashWrite("steps", t0, esp_timer_get_time());
     saved_steps_ = steps;
     steps_dirty_since_us_ = now_us;
 }

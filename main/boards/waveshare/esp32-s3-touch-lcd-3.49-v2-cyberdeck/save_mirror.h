@@ -46,6 +46,25 @@ public:
     void FlushNow();
     bool active() const { return ready_.load(); }
 
+    // PR #76: a fight is on screen (set by the display with GameRealtime).
+    // Routine NVS saves (RPG, TAMA, steps) and mirror writes wait while it is
+    // on (save_guard.h caps); urgent saves and FlushNow never wait.
+    void SetCombat(bool on) { combat_.store(on, std::memory_order_relaxed); }
+    bool combat() const { return combat_.load(std::memory_order_relaxed); }
+    // PR #76 diagnostics: the last NVS commit (tag is a string literal) and
+    // the SD mirror writes, for the `UI render spike` line.
+    void NoteFlashWrite(const char* tag, int64_t start_us, int64_t end_us) {
+        flash_tag_.store(tag, std::memory_order_relaxed);
+        flash_start_us_.store(start_us, std::memory_order_relaxed);
+        flash_end_us_.store(end_us, std::memory_order_relaxed);
+    }
+    const char* flash_tag() const { return flash_tag_.load(std::memory_order_relaxed); }
+    int64_t flash_start_us() const { return flash_start_us_.load(std::memory_order_relaxed); }
+    int64_t flash_end_us() const { return flash_end_us_.load(std::memory_order_relaxed); }
+    bool writing() const { return writing_.load(std::memory_order_relaxed); }
+    int64_t sd_start_us() const { return sd_start_us_.load(std::memory_order_relaxed); }
+    int64_t sd_end_us() const { return sd_end_us_.load(std::memory_order_relaxed); }
+
     static constexpr int64_t kTamaMinIntervalUs = 60LL * 1000 * 1000;
 
 private:
@@ -60,6 +79,13 @@ private:
     std::atomic<bool> want_settings_{false};
     std::atomic<bool> want_tama_{false};
     std::atomic<bool> want_rpg_{false};
+    std::atomic<bool> combat_{false};
+    std::atomic<bool> writing_{false};
+    std::atomic<const char*> flash_tag_{nullptr};
+    std::atomic<int64_t> flash_start_us_{0};
+    std::atomic<int64_t> flash_end_us_{0};
+    std::atomic<int64_t> sd_start_us_{0};
+    std::atomic<int64_t> sd_end_us_{0};
     std::timed_mutex io_mutex_;
     TaskHandle_t task_ = nullptr;
     int64_t last_tama_us_ = 0;

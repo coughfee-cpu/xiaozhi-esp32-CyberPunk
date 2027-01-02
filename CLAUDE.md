@@ -2167,6 +2167,30 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - Offline boot stays in `starting` (§0.4): it is a quiet state like idle in `CyberdeckPower`
       (codecs closed, no PM lock, no MQTT / DNS), so it holds nothing while locked.
 
+64. **RPG v2 lighter knock-back, no save writes under a fight (PR #76)**, from the PR #75 board log
+    (`knock 27-30` per fight window; `render 67.3-85.4 ms`, tick gap 201-210 ms while `rpg ms lane 7.5/11
+    hud 2.6/4` stayed fast, right before a SaveMirror write). rpg.sav v3, tama.sav v8, NVS keys, the lock
+    shutdown sequence, `LCD_SLEEP_ON_LOCK` 0, pinning and the control layout untouched. Host-tested by
+    `test_cyberdeck_pr76.py`.
+    - **Knock-back:** `kKnockback` 90 px/s (was 140), `kKnockMs` 110 (was 150), hit hop `kKnockHopVy`
+      100 px/s (was 150), away from the nearest mob touching the hero (`Engine::NearestTouchingMobX`;
+      straight on top = back from the facing). Kept: 800 ms blinking i-frames, the 80 ms hold-to-break-out
+      (`kKnockSteerMs` < `kKnockMs`), the instant EVADE cancel, every mob waiting the blink + 300 ms.
+    - **Render spike cause:** the RPG routine save ran mid-fight. An NVS commit pauses the flash cache on
+      both cores, so LVGL's render on core 1 stalled (the SaveMirror write was the card copy of that save).
+      FULL render mode redraws the whole frame for any invalidation, so dirty-rect size was not the cost.
+    - **Saves under a fight:** `SaveMirror::SetCombat` (= GameRealtime: RPG lane combat with the drawer
+      closed, a TAMA fight on the VS screen). While on: RPG routine saves wait until the last write is
+      `kCombatRoutineMs` 120 s old (`SaveThrottle::Due(..., combat)`), the TAMA periodic save and the steps
+      save up to `save_guard::kCombatHoldCapMs` 120 s (`RoutineSaveHeld`), mirror writes up to
+      `kCombatDeferCapMs` 10 s (`CombatDeferMs`, beside PR #72's `DeferMs`). Urgent saves (defeat, zone,
+      equip, advancement, TAMA `save_now_`) and every `FlushNow` (PWR power-off, shutdown) never wait.
+    - **Diag:** `UI render spike: N ms (<tab>), dirty K area(s) union WxH, rpg fx F particles P, fight
+      yes|no, nvs <rpg|tama|settings|steps> during render | N ms before (took M ms) | none, sd mirror ...`
+      for one render >= 50 ms (`framepolicy::RenderSpikeGate`, at most one per 2 s; dirty set from
+      `LV_EVENT_INVALIDATE_AREA` outside renders; NVS commits marked with `SaveMirror::NoteFlashWrite`),
+      logged from the main task.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2502,6 +2526,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   engine step and drawn at once, no chain stun (push-back cut by a held direction / EVADE, mobs wait
   the blink + 300 ms), one volume source with `Volume changed:` logs. On-device check pending.
 
+- **RPG v2 knock-back / render spikes (rule 64, PR #76):** a lighter push-back (90 px/s, 110 ms) away from
+  the nearest mob, no routine NVS / SD save while a fight is on screen (NVS commits stalled LVGL's render),
+  and a `UI render spike` line. On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2569,6 +2597,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     640 px view + HUD (estimated ~6-9 ms at 25 fps), the swing angles' look with SD weapon icons,
     and the map fade timing need a board run; single touch means no walking while attacking
   - rule 62 is host-tested only (read `no-dir vx ... other 0` and `same N` on the board);
+  - rule 64 is host-tested only (read `UI render spike` lines: `nvs ... during render` should not show
+    in fights any more; the knock-back feel needs a board run);
   - rule 63 is host-tested only (read `lost releases N fresh M`, `no-dir vx carry` after lifts, and
     the `Volume changed:` lines on the board);
   - rule 61 is host-tested only (shot speed / range feel, the dead-zone window, the jump carry

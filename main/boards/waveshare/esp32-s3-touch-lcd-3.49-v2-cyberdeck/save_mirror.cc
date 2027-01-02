@@ -160,10 +160,12 @@ void SaveMirror::Task() {
         // map), wait so the two don't share the SD bus; bounded, so a mirror
         // write is late by at most kDeferCapMs, never dropped. FlushNow (PWR
         // power-off) never waits.
+        // PR #76: also while a fight is on screen (at most kCombatDeferCapMs).
         const int64_t t0 = esp_timer_get_time();
         for (;;) {
-            const int wait = save_guard::DeferMs(RpgCache::GetInstance().busy(),
-                                                 static_cast<int>((esp_timer_get_time() - t0) / 1000));
+            const int waited = static_cast<int>((esp_timer_get_time() - t0) / 1000);
+            const int wait = std::max(save_guard::DeferMs(RpgCache::GetInstance().busy(), waited),
+                                      save_guard::CombatDeferMs(combat(), waited));
             if (wait <= 0) break;
             vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(wait)));
         }
@@ -183,6 +185,13 @@ void SaveMirror::WritePending(bool force_tama) {
     if (!lock.try_lock_for(std::chrono::milliseconds(1000))) {
         return;
     }
+    // PR #76: `writing` + start / end for the UI render spike line (only when
+    // something is pending: the minute wake-ups write nothing).
+    const bool any = want_settings_.load() || want_rpg_.load() || want_tama_.load();
+    if (any) {
+        sd_start_us_.store(esp_timer_get_time(), std::memory_order_relaxed);
+        writing_.store(true, std::memory_order_relaxed);
+    }
     if (want_settings_.exchange(false) && !WriteSettings()) {
         want_settings_.store(true);  // retried on the next request / minute
     }
@@ -199,6 +208,10 @@ void SaveMirror::WritePending(bool force_tama) {
                 want_tama_.store(true);
             }
         }
+    }
+    if (any) {
+        writing_.store(false, std::memory_order_relaxed);
+        sd_end_us_.store(esp_timer_get_time(), std::memory_order_relaxed);
     }
 }
 
