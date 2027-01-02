@@ -209,6 +209,15 @@ constexpr int kSlideLaneEndX = kEvadeHit.x;
 // PR #77: `RPG hold:` diagnostic when one direction is held this long.
 constexpr uint32_t kLongHoldMs = 1500;
 
+// PR D.1: elapsed ms from `start` to `now` on the same UI tick clock, 0 when
+// `start` is ahead (a fresh pre-step read stamps a touch after the tick's own
+// `now`: `now - start` used to wrap to 4294967294). Wrap-safe across the
+// 49-day tick rollover: a gap is at most 2^31 - 1 ms.
+constexpr uint32_t Since(uint32_t now, uint32_t start) {
+    const uint32_t d = now - start;
+    return d < 0x80000000u ? d : 0;
+}
+
 constexpr uint8_t PressBit(Press p) { return static_cast<uint8_t>(1u << static_cast<int>(p)); }
 
 // Touch samples in, engine holds / presses out. The page feeds Down on
@@ -287,11 +296,11 @@ public:
         if (active_ == Control::kAttack) attack_held_ = inside_;
     }
     void Up(uint32_t now) {
-        if (active_ == Control::kDpad && dir_ == Dir::kDown && !dir_changed_ && now - down_ms_ < kTapMs) {
+        if (active_ == Control::kDpad && dir_ == Dir::kDown && !dir_changed_ && Since(now, down_ms_) < kTapMs) {
             presses_ |= PressBit(Press::kDrop);  // quick DOWN tap: drop through a ledge
         }
         tap_hold_ = 0;
-        if (active_ == Control::kDpad && (dir_ == Dir::kLeft || dir_ == Dir::kRight) && now - down_ms_ < kMinWalkMs) {
+        if (active_ == Control::kDpad && (dir_ == Dir::kLeft || dir_ == Dir::kRight) && Since(now, down_ms_) < kMinWalkMs) {
             tap_hold_ = hold_;  // the released direction alone, never the other one
             tap_until_ = down_ms_ + kMinWalkMs;
         }
@@ -361,13 +370,13 @@ public:
     // current direction has been held (0 with none).
     int last_x() const { return last_x_; }
     int last_y() const { return last_y_; }
-    uint32_t HeldFor(uint32_t now) const { return dir_ == Dir::kNone ? 0 : now - dir_ms_; }
+    uint32_t HeldFor(uint32_t now) const { return dir_ == Dir::kNone ? 0 : Since(now, dir_ms_); }
     bool attack_held() const { return attack_held_; }
     // Pressed skin: held now, or tapped less than kFlashMs ago.
     bool Pressed(Control c, uint32_t now) const {
         if (c == Control::kNone || c == Control::kWorld) return false;
         if (active_ == c && (inside_ || c == Control::kDpad)) return true;
-        return now - flash_ms_[static_cast<int>(c)] < kFlashMs && flash_ms_[static_cast<int>(c)] != 0;
+        return Since(now, flash_ms_[static_cast<int>(c)]) < kFlashMs && flash_ms_[static_cast<int>(c)] != 0;
     }
 
 private:

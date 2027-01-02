@@ -181,6 +181,30 @@ struct SaveThrottle {
     }
 };
 
+// PR D.1 drawer save debounce: tapping AP / SP, skill binds, equips, salvage
+// or quest toggles in the drawer used to write NVS + the SD mirror on every
+// tap (8 writes in ~13 s). While the drawer is open those urgent saves wait
+// until kDrawerIdleMs after the last drawer action; closing the drawer, an
+// immediate save (knock-out, zone, advancement, turn-in) or FlushNow (power-
+// off / shutdown) writes at once.
+constexpr uint32_t kDrawerIdleMs = 2500;
+struct DrawerSaveGate {
+    bool open = false;
+    bool flush = false;        // the drawer closed with a held save: write now
+    uint32_t last_action_ms = 0;
+    void Action(uint32_t now_ms) { last_action_ms = now_ms; }
+    void SetOpen(bool o) {
+        if (open && !o) flush = true;
+        open = o;
+    }
+    // true: this urgent (non-immediate) save waits.
+    bool Hold(bool urgent, bool immediate, uint32_t now_ms) const {
+        if (!urgent || immediate || flush || !open) return false;
+        return now_ms - last_action_ms < kDrawerIdleMs;
+    }
+    void Wrote() { flush = false; }
+};
+
 }  // namespace rpg
 
 #endif  // CYBERDECK_RPG_SAVE_H

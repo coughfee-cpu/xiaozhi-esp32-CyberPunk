@@ -429,6 +429,13 @@ struct DirtyUnion {
     int32_t w() const { return count > 0 ? x2 - x1 + 1 : 0; }
     int32_t h() const { return count > 0 ? y2 - y1 + 1 : 0; }
     void Clear() { *this = DirtyUnion{}; }
+    // PR D.1: a FULL-render-mode refresh request (LVGL sends no area then):
+    // the whole screen, counted as one request.
+    bool full = false;
+    void AddFullScreen(int32_t w, int32_t h) {
+        Add(0, 0, w - 1, h - 1);
+        full = true;
+    }
 };
 // Where a write [ws, we] sits relative to a render [rs, re] (all us):
 // "none", "<tag> running (N ms in)", "<tag> during render (took N ms)",

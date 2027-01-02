@@ -338,7 +338,7 @@ class Pr76WiringTest(unittest.TestCase):
         display = read("cyberdeck_display.cc")
         self.assertIn("LV_EVENT_INVALIDATE_AREA", display)
         spike = body_of(display, "void CyberdeckDisplay::LogRenderSpike(")
-        for part in ("UI render spike: %lu ms (%s), dirty %d area(s) union %ldx%ld", "rpg fx %d particles %d",
+        for part in ("UI render spike: %lu ms (%s), dirty %d %s union %ldx%ld", "rpg fx %d particles %d",
                      "fight %s", "nvs %s, sd %s", "Schedule("):
             self.assertIn(part, spike)
         flush = body_of(display, "void CyberdeckDisplay::FlushCallback(")

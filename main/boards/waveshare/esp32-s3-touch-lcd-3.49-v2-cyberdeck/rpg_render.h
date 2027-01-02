@@ -181,6 +181,14 @@ struct LaneAssets {
     // PR D: the optional UI kit (RpgCache::Ui, immutable once loaded; empty
     // entries fall back to the drawn markers / icons).
     Img kit[uikit::kCount];
+    // PR D.1: kit pieces pre-scaled once (page-owned PSRAM, BuildHudKit): the
+    // quick-bar icons (SKILL gears, HP potion, MP potion in blue, MENU bag),
+    // the round buttons' icons (JUMP, EVADE, ATTACK) and the three bars at the
+    // HUD's 92 x 10 (full + empty copies). Empty = the drawn HUD, as before.
+    Img hud_slot[controls::kSlots];
+    Img hud_act[3];
+    Img bar_full[3], bar_empty[3];
+    Img wallet_coin;                 // ic_coin at 8 x 8 beside the wallet
     Backdrop backdrop = Backdrop::kProcedural;
     int dim = 0;                     // MapFade::Dim()
 };
@@ -294,6 +302,7 @@ struct HudState {
     bool quest_ready = false;
     int quests_new = 0;       // available (!) quests for this character
     int skill_mp_left = 0;    // unused by the HUD (kept for diagnostics)
+    const char* banner = nullptr;  // PR D.1: kit ribbon with this text (top centre), nullptr = none
 };
 constexpr uint16_t PressedBit(controls::Control c) { return static_cast<uint16_t>(1u << static_cast<int>(c)); }
 // D-pad, bars, quick bar, action buttons, top corners. Every icon goes
@@ -308,6 +317,57 @@ void DrawNineSlice(uint16_t* frame, int fw, int fh, const Img& img, int corner, 
 // PR D: true if `icon` fits `area` at scale >= 1 (no clipping): kit icons are
 // used only then, else the drawn icon.
 bool IconFits(const Img& icon, const controls::Rect& area);
+
+// ---- PR D.1: UI kit drawing (pure; the drawer canvas and the HUD) -----------
+// Box-filter (area average) `src` into `dst` at dw x dh: every output pixel
+// averages the source pixels it covers; it is drawn (not kKey) when at least
+// half of them are. Crisp for integer ratios, clean for the rest (no nearest-
+// neighbour dropouts). Returns the image over `dst` (caller-owned, dw * dh).
+Img ScaleBox(const Img& src, uint16_t* dst, int dw, int dh);
+// The largest dw x dh with src's aspect inside max_w x max_h (>= 1 px).
+void FitSize(int sw, int sh, int max_w, int max_h, int* dw, int* dh);
+// Swap red and blue of every drawn pixel in place (the kit's red potion as the
+// MP potion): same shading, no second sheet needed.
+void SwapRedBlue(uint16_t* px, int count);
+// Colour-keyed blit centred in a rect (no scaling), clipped to the frame.
+void BlitCentered(uint16_t* frame, const Img& img, const controls::Rect& r);
+// Fill / darken a rect of the 640 x 150 frame (inclusive corners, clipped).
+void FillRect(uint16_t* frame, int x, int y, int w, int h, uint16_t c);
+void DarkenRect(uint16_t* frame, int x, int y, int w, int h, int level);
+void OutlineRect(uint16_t* frame, int x, int y, int w, int h, int t, uint16_t c);
+// Chrome states of drawer buttons / tabs / slots.
+enum class Chrome : uint8_t { kNormal = 0, kActive, kSelected, kDisabled, kEquipped, kPlate };
+// Riveted steel 9-slice (kit steel_panel, corner kSteelCorner) or, without the
+// kit, a flat panel; `edge` is a 1 px state outline drawn inside (0 = none).
+constexpr int kSteelCorner = 10;
+void DrawSteel(uint16_t* frame, const Img& steel, int x, int y, int w, int h, Chrome state, uint16_t edge);
+// The kit grid panel (86 x 68, 4 x 3 slots on an 18 px pitch): its ornate
+// border as a frame (corner kGridCorner) around a slot grid, and one slot tile
+// (kSlotSrc in the panel) drawn 2x = 36 x 36 px (integer, crisp).
+constexpr int kGridCorner = 7;
+constexpr controls::Rect kSlotSrc{5, 7, 18, 18};
+constexpr int kSlotPx = kSlotSrc.w * 2;
+void DrawGridFrame(uint16_t* frame, const Img& grid, int x, int y, int w, int h);
+void DrawSlot(uint16_t* frame, const Img& grid, int x, int y, Chrome state, uint16_t rarity);
+// Red ribbon banner (kit banner, 3-slice: kBannerEnd px ends, middle repeated)
+// across `w` px at its own height; a drawn ribbon without the kit.
+constexpr int kBannerEnd = 14;
+void DrawBanner(uint16_t* frame, const Img& banner, int x, int y, int w);
+// Pre-scale one kit bar (92 x 20) to w x h into `full`, and a copy with the
+// tube's inside darkened into `empty` (both caller-owned, w * h px each).
+void BuildBar(const Img& src, uint16_t* full_px, uint16_t* empty_px, int w, int h, Img* full, Img* empty);
+// The bar's fill span inside its end caps (x from, x to), for a w px bar.
+constexpr int BarFillX0(int w) { return w * 9 / 100; }
+constexpr int BarFillX1(int w) { return w - w * 9 / 100; }
+// value / max of the bar: full columns up to the fill, empty columns after.
+void DrawKitBar(uint16_t* frame, const Img& full, const Img& empty, int x, int y, int value, int max);
+// The column a value / max fill reaches (pure: tests check the ratio).
+constexpr int BarFillColumn(int w, int value, int max) {
+    const int x0 = BarFillX0(w), x1 = BarFillX1(w);
+    if (max <= 0 || value <= 0) return x0;
+    if (value >= max) return x1;
+    return x0 + static_cast<int>(static_cast<int64_t>(x1 - x0) * value / max);
+}
 
 // 3 x 5 pixel font (digits, A-Z, + ! ? / : - . < >) drawn at `scale`.
 void DrawText(uint16_t* frame, int w, int h, int x, int y, const char* text, uint16_t color, int scale);

@@ -591,6 +591,35 @@ constexpr int ActiveNode(const Block& b, PlayerClass c, int tier) {
     if (node != nullptr && node->kind == NodeKind::kActive && EffectiveRank(b, c, tier, eq) >= 1) return eq;
     return tier >= 1 && NodeOf(c, kInnateClassNode) != nullptr ? kInnateClassNode : 0;
 }
+// PR D.1: what the SKILL tab's bind button does for node n (host-tested).
+// kEquipped: n already fires from SKILL (bound, or the innate default);
+// kSet: a learned active node that isn't bound; kLearnFirst: an active node
+// at rank 0; kNotActive: a passive (no bind button).
+enum class BindState : uint8_t { kNotActive = 0, kLearnFirst, kSet, kEquipped };
+constexpr BindState BindStateOf(const Block& b, PlayerClass c, int tier, int n) {
+    const SkillNode* node = NodeOf(c, n);
+    if (node == nullptr || node->kind != NodeKind::kActive) return BindState::kNotActive;
+    if (EffectiveRank(b, c, tier, n) < 1) return BindState::kLearnFirst;
+    return ActiveNode(b, c, tier) == n ? BindState::kEquipped : BindState::kSet;
+}
+// PR D.1: true if tapping the bind button of node n unbinds it (it is bound by
+// hand and isn't the innate default the SKILL button falls back to).
+constexpr bool CanUnbind(const Block& b, PlayerClass c, int tier, int n) {
+    return BindStateOf(b, c, tier, n) == BindState::kEquipped && b.skill_equip != 0 &&
+           n != ActiveNode(Block{}, c, tier);
+}
+// The bind button's label and whether it is lit (cyan) or dim.
+constexpr const char* BindLabel(BindState s, bool can_unbind) {
+    switch (s) {
+        case BindState::kNotActive: return "PASSIVE (always on)";
+        case BindState::kLearnFirst: return "LEARN FIRST";
+        case BindState::kSet: return "SET ON SKILL";
+        case BindState::kEquipped: return can_unbind ? "EQUIPPED (tap: unset)" : "EQUIPPED";
+    }
+    return "";
+}
+constexpr bool BindLit(BindState s) { return s == BindState::kSet || s == BindState::kEquipped; }
+
 // The usable SkillInfo of node n at its rank (mult +15 % per rank over 1).
 constexpr SkillInfo SkillAt(const Block& b, PlayerClass c, int tier, int n) {
     const SkillNode* node = NodeOf(c, n);

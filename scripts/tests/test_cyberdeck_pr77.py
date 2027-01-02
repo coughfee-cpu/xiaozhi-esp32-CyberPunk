@@ -290,7 +290,7 @@ class Pr77WiringTest(unittest.TestCase):
         self.assertIn("index::PickHeroCandidate(cand, n_cand)", fill)
         self.assertIn("LogHero(eng, hero_path, hero_state", fill)
         hero = body_of(page, "void RpgPage::LogHero(")
-        self.assertIn("UI diag: RPG hero: strip %s, Lv %d %s tier %d%s, weapon %s, overlay %s", hero)
+        self.assertIn("UI diag: RPG hero: strip %s, alpha %s, Lv %d %s tier %d%s, weapon %s, overlay %s", hero)
         self.assertIn("if (sig == hero_diag_sig_) return;", hero)
         for s in ('"skipped (unarmed)"', '"ok (sd icon)"', '"ok (built-in icon)"', "(motion strip)"):
             self.assertIn(s, hero)

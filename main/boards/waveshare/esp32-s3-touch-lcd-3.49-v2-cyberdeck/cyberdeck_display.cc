@@ -469,8 +469,22 @@ void CyberdeckDisplay::OnRefrStart(lv_event_t* e) {
 
 // PR #76: every lv_inv_area outside a render (the ones LVGL sends while
 // rendering are its own area splitting, not new dirt).
+// PR D.1: in FULL render mode LVGL 9.3's lv_inv_area returns before it sends
+// LV_EVENT_INVALIDATE_AREA (lv_refr.c: the whole screen is marked and only
+// LV_EVENT_REFR_REQUEST goes out), so the spike line read "dirty 0 area(s)
+// union 0x0". REFR_REQUEST is counted too: in FULL mode each one is the whole
+// screen (framepolicy::DirtyUnion::AddFullScreen).
 void CyberdeckDisplay::OnInvalidateArea(lv_event_t* e) {
     if (g_refr_start_us > 0) return;
+    if (lv_event_get_code(e) == LV_EVENT_REFR_REQUEST) {
+        // This board always renders FULL (rule 16: lv_display_set_render_mode below).
+        lv_display_t* d = static_cast<lv_display_t*>(lv_event_get_current_target(e));
+        if (d != nullptr) {
+            g_dirty_pending.AddFullScreen(lv_display_get_horizontal_resolution(d),
+                                          lv_display_get_vertical_resolution(d));
+        }
+        return;
+    }
     const lv_area_t* a = static_cast<const lv_area_t*>(lv_event_get_param(e));
     if (a != nullptr) g_dirty_pending.Add(a->x1, a->y1, a->x2, a->y2);
 }
@@ -572,6 +586,7 @@ CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
     lv_display_add_event_cb(display_, OnRefrStart, LV_EVENT_REFR_START, nullptr);  // PR #49 render timing
     lv_display_add_event_cb(display_, OnRefrStart, LV_EVENT_REFR_READY, nullptr);
     lv_display_add_event_cb(display_, OnInvalidateArea, LV_EVENT_INVALIDATE_AREA, nullptr);  // PR #76
+    lv_display_add_event_cb(display_, OnInvalidateArea, LV_EVENT_REFR_REQUEST, nullptr);  // PR D.1 (FULL mode)
     if (lv_timer_t* refr = lv_display_get_refr_timer(display_); refr != nullptr) {
         lv_timer_set_period(refr, LVGL_REFRESH_PERIOD_MS);
     }
@@ -1320,13 +1335,15 @@ __attribute__((noinline)) void CyberdeckDisplay::LogRenderSpike() {
     char sd[80];
     framepolicy::DescribeWrite(sd, sizeof(sd), "mirror", mirror.sd_start_us(), mirror.sd_end_us(), r.start_us,
                                r.end_us, mirror.writing());
-    char line[320];
+    char line[384];
     snprintf(line, sizeof(line),
-             "UI render spike: %lu ms (%s), dirty %d area(s) union %ldx%ld, rpg fx %d particles %d, fight %s, "
-             "nvs %s, sd %s",
+             "UI render spike: %lu ms (%s), dirty %d %s union %ldx%ld, rpg fx %d particles %d, drawer %s, "
+             "fight %s, nvs %s, sd %s",
              static_cast<unsigned long>(r.us / 1000), TabName(active_tab_), r.dirty.count,
-             static_cast<long>(r.dirty.w()), static_cast<long>(r.dirty.h()),
+             r.dirty.full ? "request(s) (FULL mode: whole screen)" : "area(s)", static_cast<long>(r.dirty.w()),
+             static_cast<long>(r.dirty.h()),
              active_tab_ == kTabRpg ? rpg_page_.fx_live() : 0, active_tab_ == kTabRpg ? rpg_page_.particles_live() : 0,
+             active_tab_ != kTabRpg ? "-" : rpg_page_.TakeDrawerBuilt() ? "rebuilt" : rpg_page_.drawer_open() ? "idle" : "closed",
              mirror.combat() ? "yes" : "no", nvs, sd);
     std::string text(line);
     Application::GetInstance().Schedule([text]() { ESP_LOGW(TAG, "%s", text.c_str()); });
