@@ -231,11 +231,13 @@ class RibbonTest(unittest.TestCase):
         pos = [bar.index(k) for k in order]
         self.assertEqual(pos, sorted(pos))
         back = body(src, "void CyberdeckDisplay::BuildHubBackButton()")
-        self.assertIn('MakeRibbon(top_bar_, "HUB", nullptr)', back)
-        self.assertIn('MakeRibbon(hub_back_, "< HUB", &hub_back_label_)', back)
+        # D.2: the labels are baked into the ribbon pixels (hub_ribbon.h).
+        self.assertIn("hub_title_ = MakeRibbon(top_bar_, &ribbon_hub_dsc_);", back)
+        self.assertIn("hub_back_sign_ = MakeRibbon(hub_back_, &ribbon_back_dsc_);", back)
+        self.assertIn("hub::kRibbonHubPx.data()", back)  # flash tables: no heap
+        self.assertIn("hub::kRibbonBackPx.data()", back)
         self.assertIn("lv_obj_set_size(hub_back_, hub::kBackHitW, hub::kBarH);", back)  # hitbox unchanged
-        rib = body(src, "lv_obj_t* CyberdeckDisplay::MakeRibbon(lv_obj_t* parent, const char* text, lv_obj_t** label)")
-        self.assertIn("hub::kRibbonPx.data()", rib)  # flash table: no heap
+        rib = body(src, "lv_obj_t* CyberdeckDisplay::MakeRibbon(lv_obj_t* parent, const lv_image_dsc_t* dsc)")
         for banned in ("heap_caps_malloc", "malloc(", "lv_timer", "lv_anim"):
             self.assertNotIn(banned, rib)
         self.assertIn("inline constexpr std::array<uint16_t, kRibbonW * kRibbonH> kRibbonPx", board("hub_ribbon.h"))

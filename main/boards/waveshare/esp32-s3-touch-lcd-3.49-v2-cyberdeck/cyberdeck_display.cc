@@ -55,6 +55,7 @@ constexpr uint32_t kColorMagenta = 0xFF2E97;
 constexpr uint32_t kColorYellow = 0xFFD23F;
 constexpr uint32_t kColorAmber = 0xFF9F1C;
 constexpr uint32_t kColorText = 0xE8F7FF;
+static_assert(hub::kRibbonTextColor == kColorText && hub::kRibbonAlertColor == kColorYellow, "ribbon label colours");
 constexpr uint32_t kColorDim = 0x5A6A8A;
 constexpr uint32_t kColorRed = 0xFF3B3B;
 constexpr uint32_t kColorGreen = 0x39FF14;
@@ -1335,15 +1336,27 @@ __attribute__((noinline)) void CyberdeckDisplay::LogRenderSpike() {
     char sd[80];
     framepolicy::DescribeWrite(sd, sizeof(sd), "mirror", mirror.sd_start_us(), mirror.sd_end_us(), r.start_us,
                                r.end_us, mirror.writing());
+    // D.2: how long the rebuild itself took (widgets + layout + canvas, in the
+    // page tick before this render) and taps that skipped it.
+    const bool built = active_tab_ == kTabRpg && rpg_page_.TakeDrawerBuilt();
+    char build[48] = "";
+    if (active_tab_ == kTabRpg) {
+        const int skips = rpg_page_.TakeDrawerSkips();
+        if (built) {
+            snprintf(build, sizeof(build), " (build %d ms, %d skipped)", rpg_page_.drawer_build_ms(), skips);
+        } else if (skips > 0) {
+            snprintf(build, sizeof(build), " (%d skipped)", skips);
+        }
+    }
     char line[384];
     snprintf(line, sizeof(line),
-             "UI render spike: %lu ms (%s), dirty %d %s union %ldx%ld, rpg fx %d particles %d, drawer %s, "
+             "UI render spike: %lu ms (%s), dirty %d %s union %ldx%ld, rpg fx %d particles %d, drawer %s%s, "
              "fight %s, nvs %s, sd %s",
              static_cast<unsigned long>(r.us / 1000), TabName(active_tab_), r.dirty.count,
              r.dirty.full ? "request(s) (FULL mode: whole screen)" : "area(s)", static_cast<long>(r.dirty.w()),
              static_cast<long>(r.dirty.h()),
              active_tab_ == kTabRpg ? rpg_page_.fx_live() : 0, active_tab_ == kTabRpg ? rpg_page_.particles_live() : 0,
-             active_tab_ != kTabRpg ? "-" : rpg_page_.TakeDrawerBuilt() ? "rebuilt" : rpg_page_.drawer_open() ? "idle" : "closed",
+             active_tab_ != kTabRpg ? "-" : built ? "rebuilt" : rpg_page_.drawer_open() ? "idle" : "closed", build,
              mirror.combat() ? "yes" : "no", nvs, sd);
     std::string text(line);
     Application::GetInstance().Schedule([text]() { ESP_LOGW(TAG, "%s", text.c_str()); });
@@ -2583,32 +2596,32 @@ void CyberdeckDisplay::BuildHubPage(lv_obj_t* page) {
 // the hub banner and the back sign: no RAM, nothing drawn at boot.
 
 // A red ribbon with a centred white label (PR #65), at the sign's old spot.
-lv_obj_t* CyberdeckDisplay::MakeRibbon(lv_obj_t* parent, const char* text, lv_obj_t** label) {
-    if (ribbon_dsc_.data == nullptr) {  // the header only; the pixels stay in flash
-        ribbon_dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
-        ribbon_dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
-        ribbon_dsc_.header.w = hub::kRibbonW;
-        ribbon_dsc_.header.h = hub::kRibbonH;
-        ribbon_dsc_.header.stride = hub::kRibbonW * 2;
-        ribbon_dsc_.data_size = sizeof(hub::kRibbonPx);
-        ribbon_dsc_.data = reinterpret_cast<const uint8_t*>(hub::kRibbonPx.data());
-    }
+// D.2: the ribbon's label is baked into its pixels (hub_ribbon.h, flash), so
+// it always sits inside the red body; no LVGL label can overflow onto the tails.
+void CyberdeckDisplay::InitRibbonDsc(lv_image_dsc_t* dsc, const uint16_t* px) {
+    dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
+    dsc->header.cf = LV_COLOR_FORMAT_RGB565;
+    dsc->header.w = hub::kRibbonW;
+    dsc->header.h = hub::kRibbonH;
+    dsc->header.stride = hub::kRibbonW * 2;
+    dsc->data_size = sizeof(hub::kRibbonPx);
+    dsc->data = reinterpret_cast<const uint8_t*>(px);
+}
+
+lv_obj_t* CyberdeckDisplay::MakeRibbon(lv_obj_t* parent, const lv_image_dsc_t* dsc) {
     lv_obj_t* img = lv_image_create(parent);
-    lv_image_set_src(img, &ribbon_dsc_);
+    lv_image_set_src(img, dsc);
     lv_obj_set_pos(img, hub::kBackSignX, hub::kBackSignY);
     lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(img, LV_OBJ_FLAG_OVERFLOW_VISIBLE);  // a tall font never clips the label
-    lv_obj_t* l = MakeLabel(img, text, kColorText);
-    lv_obj_align(l, LV_ALIGN_CENTER, 0, hub::kRibbonLabelDy);
-    if (label != nullptr) {
-        *label = l;
-    }
     return img;
 }
 
 void CyberdeckDisplay::BuildHubBackButton() {
     static_assert(hub::kRibbonW == hub::kBackSignW && hub::kRibbonH == hub::kBackSignH, "ribbon = sign size");
-    hub_title_ = MakeRibbon(top_bar_, "HUB", nullptr);  // hub only: a banner, not a button
+    InitRibbonDsc(&ribbon_hub_dsc_, hub::kRibbonHubPx.data());
+    InitRibbonDsc(&ribbon_back_dsc_, hub::kRibbonBackPx.data());
+    InitRibbonDsc(&ribbon_alert_dsc_, hub::kRibbonBackAlertPx.data());
+    hub_title_ = MakeRibbon(top_bar_, &ribbon_hub_dsc_);  // hub only: a banner, not a button
 
     hub_back_ = lv_obj_create(top_bar_);
     lv_obj_remove_style_all(hub_back_);
@@ -2621,7 +2634,7 @@ void CyberdeckDisplay::BuildHubBackButton() {
     lv_obj_add_event_cb(hub_back_, OnHubBackClicked, LV_EVENT_CLICKED, this);
 
     // The same ribbon, "< HUB": the 76 px hitbox (hub_layout.h) is unchanged.
-    hub_back_sign_ = MakeRibbon(hub_back_, "< HUB", &hub_back_label_);
+    hub_back_sign_ = MakeRibbon(hub_back_, &ribbon_back_dsc_);
 
     hub_view_title_ = MakeLabel(top_bar_, "", kColorYellow);
     lv_obj_set_pos(hub_view_title_, hub::kTitleX, 3);
@@ -2662,9 +2675,9 @@ void CyberdeckDisplay::UpdateHubAlertLocked(bool alert) {
         lv_obj_add_flag(hub_alert_, LV_OBJ_FLAG_HIDDEN);
     }
     // Seen from the other views too: the ribbon's label turns yellow (the
-    // ribbon itself is already red).
-    if (hub_back_label_ != nullptr) {
-        lv_obj_set_style_text_color(hub_back_label_, lv_color_hex(alert ? kColorYellow : kColorText), 0);
+    // ribbon itself is already red): the baked yellow-label copy.
+    if (hub_back_sign_ != nullptr) {
+        lv_image_set_src(hub_back_sign_, alert ? &ribbon_alert_dsc_ : &ribbon_back_dsc_);
     }
 }
 

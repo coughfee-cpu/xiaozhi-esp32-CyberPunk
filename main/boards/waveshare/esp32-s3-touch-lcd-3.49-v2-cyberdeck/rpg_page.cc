@@ -401,6 +401,7 @@ void RpgPage::OnLaneEvent(lv_event_t* e) {
 
 void RpgPage::SetDrawer(bool open, Tab tab) {
     if (open != drawer_open_) RpgGame::GetInstance().SetDrawerOpen(open);  // PR D.1: close flushes a held save
+    drawer_sig_ = 0;  // D.2: opening (or reopening) always builds
     drawer_open_ = open;
     tab_ = tab;
     sel_ = -1;
@@ -815,10 +816,36 @@ void RpgPage::ComposeDrawerCanvas() {
     lv_obj_invalidate(lane_);
 }
 
+// D.2: the page state + engine values + save bytes the drawer prints.
+uint32_t RpgPage::DrawerSigNow() {
+    drawer::DrawerView v;
+    v.tab = static_cast<int>(tab_);
+    v.gear_page = gear_page_;
+    v.sel = sel_;
+    v.skill_page = skill_page_;
+    v.skill_sel = skill_sel_;
+    v.class_sel = class_sel_;
+    v.quest_sel = quest_sel_;
+    v.quest_role = quest_role_;
+    uint32_t sig = 0;
+    RpgGame::GetInstance().Run([&](Engine& eng) {
+        const int live[] = {eng.hp(), eng.max_hp(), eng.mp(), eng.max_mp(), eng.level(), eng.atk(),
+                            static_cast<int>(eng.cls()), eng.tier(), static_cast<int>(wallet_)};
+        const SaveData& sd = eng.save();
+        sig = drawer::DrawerSignature(v, live, static_cast<int>(sizeof(live) / sizeof(live[0])),
+                                      reinterpret_cast<const uint8_t*>(&sd), sizeof(sd));
+    });
+    return sig;
+}
+
 void RpgPage::RebuildDrawer() {
+    const int64_t t0 = esp_timer_get_time();
     drawer_built_ = true;
+    // D.2: build while hidden: deleting and creating ~50 widgets sent one
+    // invalidation request each (431-486 per rebuild in the PR #80 log); a
+    // hidden parent sends none, and showing it again invalidates once.
+    lv_obj_add_flag(drawer_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clean(drawer_);
-    lv_obj_remove_flag(drawer_, LV_OBJ_FLAG_HIDDEN);
     chrome_n_ = 0;
     drawer_list_ = nullptr;
     // Display order: CLASS, STATS, SKILL, QUEST, GEAR, ZONE.
@@ -901,7 +928,10 @@ void RpgPage::RebuildDrawer() {
         }
         CanvasLabel(178, kDrawerBarY + 7, art::kLaneW - 186, text, kYellow);
     }
+    lv_obj_remove_flag(drawer_, LV_OBJ_FLAG_HIDDEN);  // one invalidation for the whole tree
+    lv_obj_update_layout(drawer_);  // flex / label layout here, not inside the next render
     ComposeDrawerCanvas();
+    drawer_build_us_ = static_cast<int>(esp_timer_get_time() - t0);
 }
 
 // PR D.1 GEAR: a 4 x 3 grid of kit slots with the real items/w_*.bin sprites
@@ -1647,7 +1677,14 @@ void RpgPage::Tick() {
     BuildHudKit();  // PR D.1: once, after the UI kit is in PSRAM
     if (dirty_ && drawer_open_) {
         dirty_ = false;
-        RebuildDrawer();
+        // D.2: only when what the drawer shows changed (DrawerSignature).
+        const uint32_t sig = DrawerSigNow();
+        if (sig != drawer_sig_) {
+            drawer_sig_ = sig;
+            RebuildDrawer();
+        } else {
+            drawer_skips_++;
+        }
     } else if (drawer_open_ && drawer_pending_ && tick_ % 5 == 0) {
         ComposeDrawerCanvas();  // an item sprite was still loading: redraw the canvas only (no widgets)
     }
@@ -1688,6 +1725,7 @@ void RpgPage::Tick() {
             switch (ev.type) {
                 case EventType::kHit: sfx_(Sfx::kHit); break;
                 case EventType::kShot: sfx_(Sfx::kButton); break;  // PR #73: the shot leaves the hand
+                case EventType::kSkill: sfx_(ev.a == kSkillEvCast ? Sfx::kCounter : Sfx::kButton); break;  // D.2
                 case EventType::kCrit: sfx_(Sfx::kCrit); break;
                 case EventType::kHurt: sfx_(Sfx::kHurt); break;
                 case EventType::kDodge: sfx_(Sfx::kDodge); break;

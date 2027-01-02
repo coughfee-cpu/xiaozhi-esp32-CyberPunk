@@ -134,6 +134,65 @@ def foreground_mask(img: Image.Image, bg: tuple[int, int, int], tol: int) -> Ima
     return m
 
 
+def border_noise(img: Image.Image, bg: tuple[int, int, int]) -> int:
+    """95th percentile of the border pixels' largest channel distance from bg:
+    how much the sheet background itself varies (PNG gradient / JPEG noise)."""
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    d = []
+    for x in range(0, w, max(1, w // 96)):
+        for y in (0, 1, 2, h - 3, h - 2, h - 1):
+            c = rgb.getpixel((x, max(0, min(h - 1, y))))
+            d.append(max(abs(c[i] - bg[i]) for i in range(3)))
+    for y in range(0, h, max(1, h // 96)):
+        for x in (0, 1, 2, w - 3, w - 2, w - 1):
+            c = rgb.getpixel((max(0, min(w - 1, x)), y))
+            d.append(max(abs(c[i] - bg[i]) for i in range(3)))
+    d.sort()
+    return d[(len(d) * 95) // 100]
+
+
+def hero_tol(img: Image.Image, bg: tuple[int, int, int], tol: int) -> int:
+    """D.2: the hero key's tolerance = the background's own noise + 6, never
+    above --tol. The dark slate hero sheets put hair, trousers and boots 12-30
+    levels from the background, so the global --tol 26 keyed them out; they
+    reach the cell edge, so solid_subject couldn't fill them (see-through hero)."""
+    return max(6, min(tol, border_noise(img, bg) + 6))
+
+
+def hero_mask(img: Image.Image, bg: tuple[int, int, int], tol: int) -> Image.Image:
+    """D.2: foreground mask for hero art: a tight background key (hero_tol); in
+    the bottom 14 % of the figure, the sheet's drop shadow (a darker shade of
+    the background, 30-100 % of its brightness) is background too. Only the
+    feet band: dark armour / trousers higher up sit on the same colour line.
+    Opened / closed like foreground_mask."""
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    t = hero_tol(rgb, bg, tol)
+    st = max(4, t // 2 + 1)
+    bb = bg[0] * bg[0] + bg[1] * bg[1] + bg[2] * bg[2] or 1
+    raw = rgb.tobytes()
+    data = list(zip(raw[0::3], raw[1::3], raw[2::3]))
+    fg = bytearray(255 if max(abs(r - bg[0]), abs(g - bg[1]), abs(b - bg[2])) > t else 0 for r, g, b in data)
+    box = Image.frombytes("L", (w, h), bytes(fg)).getbbox()
+    if box is not None:
+        band = box[3] - max(1, ((box[3] - box[1]) * 14) // 100)
+        for y in range(max(0, band), box[3]):
+            row = y * w
+            for x in range(w):
+                i = row + x
+                if not fg[i]:
+                    continue
+                r, g, b = data[i]
+                k = (r * bg[0] + g * bg[1] + b * bg[2]) / bb
+                if 0.3 <= k <= 1.0 and max(abs(r - k * bg[0]), abs(g - k * bg[1]), abs(b - k * bg[2])) <= st:
+                    fg[i] = 0   # drop shadow
+    m = Image.frombytes("L", (w, h), bytes(fg))
+    m = m.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3))
+    m = m.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.MinFilter(3))
+    return m
+
+
 def solid_subject(mask: Image.Image) -> Image.Image:
     """PR D.1: only the EXTERIOR background is transparent. foreground_mask keys
     every pixel near the sheet colour, so dark clothing / shading inside the
@@ -240,9 +299,10 @@ def crisp_fit(img: Image.Image, mask: Image.Image, box: tuple[int, int], colors:
 def slice_cell(cell: Image.Image, box: tuple[int, int], tol: int, colors: int, anchor: str,
                solid: bool = False) -> Image.Image:
     bg = border_color(cell)
-    mask = keep_main_subject(foreground_mask(cell, bg, tol))
-    if solid:  # PR D.1: heroes keep every pixel inside their outline
-        mask = solid_subject(mask)
+    if solid:  # heroes: tight key (D.2) + every pixel inside the outline kept (D.1)
+        mask = solid_subject(keep_main_subject(hero_mask(cell, bg, tol)))
+    else:
+        mask = keep_main_subject(foreground_mask(cell, bg, tol))
     return crisp_fit(cell, mask, box, colors, anchor, solid=solid)
 
 
@@ -264,7 +324,7 @@ def slice_strip(sheet: Image.Image, frames: int, tol: int, colors: int = 48,
     `content` (40 x 48) centred in each square frame."""
     cw = sheet.width / frames
     cells = [sheet.crop((round(i * cw), 0, round((i + 1) * cw), sheet.height)) for i in range(frames)]
-    masks = [solid_subject(keep_main_subject(foreground_mask(c, border_color(c), tol))) for c in cells]
+    masks = [solid_subject(keep_main_subject(hero_mask(c, border_color(c), tol))) for c in cells]
     boxes = [m.getbbox() for m in masks if m.getbbox() is not None]
     out = Image.new("RGBA", (frame * frames, frame), (0, 0, 0, 0))
     if not boxes:

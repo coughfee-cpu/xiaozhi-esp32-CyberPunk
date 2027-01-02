@@ -4,6 +4,7 @@
 #ifndef CYBERDECK_RPG_DRAWER_LAYOUT_H
 #define CYBERDECK_RPG_DRAWER_LAYOUT_H
 
+#include <cstddef>
 #include <cstdint>
 
 #include "rpg_controls.h"
@@ -107,6 +108,36 @@ constexpr bool LayoutValid() {
 }  // namespace detail
 static_assert(detail::LayoutValid(), "drawer layout: inside the view, no overlaps, no clipped rows");
 static_assert(kSkillCellH >= kSkillFrame + 6, "a skill cell holds its kit frame");
+
+// D.2: what the drawer shows, as one number. Tick rebuilds the widgets only
+// when it changes: a tap that changes nothing (the open tab again, a refused
+// action, a one-page pager) no longer clears and recreates ~50 objects.
+// view = the page's own state (tab, pages, selections); live = engine values
+// the drawer prints that aren't in the save (HP, MP, wallet, level ...);
+// save = the rpg::SaveData bytes (bag, stats, quests, skills, zone).
+struct DrawerView {
+    int tab = 0, gear_page = 0, sel = -1, skill_page = 0, skill_sel = -1;
+    int class_sel = 0, quest_sel = -1, quest_role = -1;
+};
+constexpr uint32_t kSigSeed = 2166136261u;
+constexpr uint32_t SigMix(uint32_t h, uint32_t v) {
+    for (int i = 0; i < 4; i++) {
+        h ^= (v >> (8 * i)) & 0xFFu;
+        h *= 16777619u;
+    }
+    return h;
+}
+inline uint32_t DrawerSignature(const DrawerView& v, const int* live, int live_n, const uint8_t* save, size_t save_n) {
+    uint32_t h = kSigSeed;
+    const int view[] = {v.tab, v.gear_page, v.sel, v.skill_page, v.skill_sel, v.class_sel, v.quest_sel, v.quest_role};
+    for (int x : view) h = SigMix(h, static_cast<uint32_t>(x));
+    for (int i = 0; i < live_n; i++) h = SigMix(h, static_cast<uint32_t>(live[i]));
+    for (size_t i = 0; i < save_n; i++) {
+        h ^= save[i];
+        h *= 16777619u;
+    }
+    return h == 0 ? 1u : h;  // 0 = "nothing built yet": always rebuilds
+}
 
 }  // namespace rpg::drawer
 

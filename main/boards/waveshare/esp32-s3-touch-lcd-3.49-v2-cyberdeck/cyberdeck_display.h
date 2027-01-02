@@ -148,7 +148,8 @@ private:
     static void OnHubBackClicked(lv_event_t* e);
     void BuildHubPage(lv_obj_t* page);
     void BuildHubBackButton();
-    lv_obj_t* MakeRibbon(lv_obj_t* parent, const char* text, lv_obj_t** label);
+    static void InitRibbonDsc(lv_image_dsc_t* dsc, const uint16_t* px);
+    lv_obj_t* MakeRibbon(lv_obj_t* parent, const lv_image_dsc_t* dsc);
     void UpdateHubBackLocked(bool game_live);
     void UpdateHubAlertLocked(bool alert);
     static void OnSwitchChanged(lv_event_t* e);
@@ -174,8 +175,9 @@ private:
     lv_obj_t* hub_title_ = nullptr;     // top bar: red "HUB" ribbon banner (hub only)
     lv_obj_t* hub_back_ = nullptr;      // invisible back hitbox (tab views)
     lv_obj_t* hub_back_sign_ = nullptr; // "< HUB" ribbon inside the top bar
-    lv_image_dsc_t ribbon_dsc_ = {};     // hub_ribbon.h: header only, pixels in flash
-    lv_obj_t* hub_back_label_ = nullptr; // its label (yellow while TAMA needs care)
+    lv_image_dsc_t ribbon_hub_dsc_ = {};    // hub_ribbon.h: headers only, pixels (label baked in) in flash
+    lv_image_dsc_t ribbon_back_dsc_ = {};   // "< HUB"
+    lv_image_dsc_t ribbon_alert_dsc_ = {};  // "< HUB" in yellow while TAMA needs care
     lv_obj_t* hub_view_title_ = nullptr;
     lv_obj_t* hub_alert_ = nullptr;     // TAMA "!" over the pet house (hub)
     int hub_back_h_ = -1;

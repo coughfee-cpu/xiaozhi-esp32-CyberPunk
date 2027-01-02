@@ -42,7 +42,7 @@ enum class EventType : uint8_t {
     kDefeat,    // knocked out: back at the region's camp, nothing lost
     kZone,      // a = zone index entered (v2::kZoneDefs)
     kHeal,      // a = HP restored
-    kSkill,     // a = 1
+    kSkill,     // a = kSkillEv* (D.2: cast / recharging / no MP), b = aoe | ms left | MP needed
     kJump,      // a = 1 ground jump, 2 double jump
     kAdvance,   // a = new job_tier (1..3), b = PlayerClass
     kEquip,     // a = item key or -1 (unequipped)
@@ -53,6 +53,15 @@ enum class EventType : uint8_t {
     kShot,      // PR #73: a ranged weapon fired (a = weapon item class, b = direction -1 / +1)
     kQuest,     // PR D: a = quest id, b = 1 accepted, 2 ready to turn in, 3 turned in
 };
+
+// D.2: EventType::kSkill's a, and the engine's answer to a SKILL tap.
+constexpr int kSkillEvCast = 1;
+constexpr int kSkillEvWait = 2;
+constexpr int kSkillEvNoMp = 3;
+enum class SkillTap : uint8_t { kCast, kRecharging, kNoMp };
+constexpr SkillTap SkillTapOf(int cooldown_ms, int mp, int mp_cost) {
+    return cooldown_ms > 0 ? SkillTap::kRecharging : mp < mp_cost ? SkillTap::kNoMp : SkillTap::kCast;
+}
 
 }  // namespace rpg
 
