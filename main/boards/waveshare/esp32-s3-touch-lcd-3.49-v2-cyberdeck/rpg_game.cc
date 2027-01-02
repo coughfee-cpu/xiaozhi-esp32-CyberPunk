@@ -244,8 +244,25 @@ bool RpgGame::Action(const char* action, const char* arg, char* msg, int size) {
             return false;
         }
         ok = e.Advance(static_cast<rpg::PlayerClass>(c));
+    } else if (strcasecmp(a, "accept_quest") == 0 || strcasecmp(a, "turn_in") == 0) {
+        // PR D: quest by title (case-insensitive, partial match).
+        int q = -1;
+        for (int i = 0; i < rpg::progress::kQuestCount && q < 0 && g[0] != 0; i++) {
+            if (strcasecmp(g, rpg::progress::kQuests[i].title) == 0) q = i;
+        }
+        for (int i = 0; i < rpg::progress::kQuestCount && q < 0 && g[0] != 0; i++) {
+            if (ContainsNoCase(rpg::progress::kQuests[i].title, g)) q = i;
+        }
+        if (q < 0) {
+            snprintf(msg, static_cast<size_t>(size), "Unknown quest '%s'", g);
+            return false;
+        }
+        ok = strcasecmp(a, "turn_in") == 0 ? e.TurnInQuest(q) : e.AcceptQuest(q);
+    } else if (strcasecmp(a, "reset_ap") == 0) {
+        ok = e.ResetAp();
     } else {
-        snprintf(msg, static_cast<size_t>(size), "Unknown action '%s' (travel, rest, salvage, advance)", a);
+        snprintf(msg, static_cast<size_t>(size),
+                 "Unknown action '%s' (travel, rest, salvage, advance, accept_quest, turn_in, reset_ap)", a);
         return false;
     }
     if (msg[0] == 0) snprintf(msg, static_cast<size_t>(size), "%s", e.message());
@@ -304,6 +321,56 @@ cJSON* RpgGame::SummaryJson() const {
     return o;
 }
 
+// PR D: advancement checklist, quests and skills (noinline: keeps StatusJson's frame small).
+__attribute__((noinline)) void RpgGame::AddProgressJson(cJSON* o, const rpg::Engine& e) const {
+    const rpg::AdvanceChecklist k = e.Checklist(e.cls());
+    cJSON* adv = cJSON_AddObjectToObject(o, "advance_checklist");
+    cJSON_AddNumberToObject(adv, "next_tier", k.tier_next);
+    if (k.tier_next > 0) {
+        cJSON_AddStringToObject(adv, "needs", rpg::AdvanceWhyText(k.why));
+        cJSON_AddNumberToObject(adv, "level", k.level);
+        cJSON_AddNumberToObject(adv, "level_need", k.level_need);
+        cJSON_AddBoolToObject(adv, "in_right_zone", k.zone_ok);
+        if (k.cls != rpg::PlayerClass::kNovice) {
+            cJSON_AddStringToObject(adv, "primary", rpg::kStatNames[static_cast<int>(k.primary)]);
+            cJSON_AddNumberToObject(adv, "primary_value", k.primary_val);
+            cJSON_AddNumberToObject(adv, "primary_need", k.primary_need);
+            if (k.secondary_need > 0) {
+                cJSON_AddStringToObject(adv, "secondary", rpg::kStatNames[static_cast<int>(k.secondary)]);
+                cJSON_AddNumberToObject(adv, "secondary_value", k.secondary_val);
+                cJSON_AddNumberToObject(adv, "secondary_need", k.secondary_need);
+            }
+            if (k.quest >= 0) cJSON_AddStringToObject(adv, "quest", rpg::progress::kQuests[k.quest].title);
+        } else {
+            cJSON_AddStringToObject(adv, "class", "pick vanguard / striker / cipher / ghost (Class Trainer)");
+        }
+    }
+    cJSON_AddNumberToObject(o, "sp", e.save().sp);
+    cJSON_AddStringToObject(o, "skill_button", e.active_skill().name);
+    cJSON_AddNumberToObject(o, "ap_reset_cost_scrap", e.respec_cost());
+    cJSON* qs = cJSON_AddArrayToObject(o, "quests");
+    int available = 0, done = 0;
+    char obj[72];
+    for (int q = 0; q < rpg::progress::kQuestCount; q++) {
+        const rpg::progress::QState st = e.QuestState(q);
+        if (st == rpg::progress::QState::kAvailable) available++;
+        if (st == rpg::progress::QState::kDone) done++;
+        if (st != rpg::progress::QState::kActive && st != rpg::progress::QState::kReady) continue;
+        const rpg::progress::QuestDef& d = rpg::progress::kQuests[q];
+        cJSON* it = cJSON_CreateObject();
+        cJSON_AddStringToObject(it, "title", d.title);
+        cJSON_AddStringToObject(it, "objective", rpg::progress::ObjectiveText(q, obj, sizeof(obj)));
+        cJSON_AddNumberToObject(it, "progress", e.QuestProgress(q));
+        cJSON_AddNumberToObject(it, "count", d.count);
+        cJSON_AddBoolToObject(it, "ready_to_turn_in", st == rpg::progress::QState::kReady);
+        cJSON_AddStringToObject(it, "giver", rpg::kNpcRoleTable[d.giver].name);
+        cJSON_AddStringToObject(it, "giver_zone", rpg::v2::kZoneDefs[d.zone].name);
+        cJSON_AddItemToArray(qs, it);
+    }
+    cJSON_AddNumberToObject(o, "quests_available", available);
+    cJSON_AddNumberToObject(o, "quests_done", done);
+}
+
 cJSON* RpgGame::StatusJson() const {
     cJSON* o = cJSON_CreateObject();
     std::lock_guard<std::mutex> lock(mutex_);
@@ -315,7 +382,8 @@ cJSON* RpgGame::StatusJson() const {
     const rpg::SaveData& s = e.save();
     AddCommon(o, e);
     char buf[48];
-    cJSON_AddStringToObject(o, "phase", "v2 (PR B engine)");
+    cJSON_AddStringToObject(o, "phase", "v2 (PR D progression)");
+    AddProgressJson(o, e);
     cJSON_AddNumberToObject(o, "save_version", rpg::kSaveVersion);
     // Next advancement and what blocks it.
     if (e.tier() < rpg::kJobTiers - 1) {

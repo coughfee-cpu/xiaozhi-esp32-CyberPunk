@@ -38,12 +38,24 @@ EquipWhy CanEquipWhy(const PlayerState& p, v2::ItemId item) {
     return ClassForWeapon(item.cls) == p.cls ? EquipWhy::kOk : EquipWhy::kWrongClass;
 }
 
+EquipWhy EquipLockWhy(const PlayerState& p, v2::ItemId item) {
+    const EquipWhy why = CanEquipWhy(p, item);
+    if (why != EquipWhy::kOk) return why;
+    switch (progress::WeaponLockOf(p.level, p.tier, item)) {
+        case progress::WeaponLock::kJobTier: return EquipWhy::kJobTier;
+        case progress::WeaponLock::kLevel: return EquipWhy::kLevel;
+        default: return EquipWhy::kOk;
+    }
+}
+
 const char* EquipWhyText(EquipWhy why) {
     switch (why) {
         case EquipWhy::kOk: return "ok";
         case EquipWhy::kInvalid: return "not an item";
         case EquipWhy::kNoviceRarity: return "Novices can only use Common weapons (advance at Lv 10)";
         case EquipWhy::kWrongClass: return "another class's weapon";
+        case EquipWhy::kLevel: return "level too low for this weapon";
+        case EquipWhy::kJobTier: return "needs a higher job tier";
     }
     return "?";
 }
@@ -58,6 +70,8 @@ const char* AdvanceWhyText(AdvanceWhy why) {
         case AdvanceWhy::kNotSafe: return "advance in a safe zone (hub or camp)";
         case AdvanceWhy::kBadClass: return "stay in your class";
         case AdvanceWhy::kCombat: return "not during a fight";
+        case AdvanceWhy::kQuest: return "finish the class quest first";
+        case AdvanceWhy::kStats: return "raise your class stats (STATS tab)";
     }
     return "?";
 }
@@ -128,8 +142,8 @@ const char* ItemName(uint16_t key, char* out, size_t size) {
     }
     const int r = static_cast<int>(v2::RarityOfNum(id.num));
     if (v2::IsWeapon(id.cls)) {
-        snprintf(out, size, "%s %s #%03d", v2::kClassNames[static_cast<int>(id.cls)],
-                 kWeaponNoun[static_cast<int>(id.cls)], id.num);
+        char name[32];
+        snprintf(out, size, "%s #%03d", progress::WeaponName(id, name, sizeof(name)), id.num);
     } else {
         snprintf(out, size, "%s", RestoresMp(id.num) ? kMpItemNames[r] : kHpItemNames[r]);
     }
@@ -221,6 +235,12 @@ Engine::Engine() {
 
 void Engine::Load(const SaveData& s) {
     s_ = s;
+    {
+        progress::Block b = progress::Get(s_);  // PR D: reserved bytes (zero in older saves)
+        progress::ClampBlock(b);
+        progress::Put(s_, b);
+    }
+    talk_role_ = -1;
     int zone = ZoneIndex(s_.map_id);
     if (zone < 0) zone = v2::kHubIndex;
     // An equipped weapon the rules no longer allow goes back into the bag.
@@ -377,7 +397,7 @@ void Engine::StepPlayer(uint8_t presses) {
 
     if (pressed(Press::kEvade) && evade_cd_ == 0 && !climbing_) {
         evade_ms_ = kEvadeIframeMs;
-        evade_cd_ = kEvadeCooldownMs;
+        evade_cd_ = evade_cooldown_max();
         knock_cut_ = true;  // PR #75: EVADE right after a hit dashes out (no stun)
     }
 
@@ -572,7 +592,7 @@ void Engine::StepPlayer(uint8_t presses) {
         }
     }
     if (pressed(Press::kSkill)) {
-        const SkillInfo& sk = ClassOf(cls()).skill;
+        const SkillInfo sk = active_skill();  // PR D: the equipped skill-tree active
         if (skill_cd_ > 0) {
             // still recharging: ignored
         } else if (mp_ < sk.mp) {
@@ -737,6 +757,7 @@ void Engine::KillMob(int i) {
     pending_coins_ += m.coins;
     Push(EventType::kKill, exp, i);
     GainExp(exp);
+    QuestFeed(progress::QEvent::kKill, zone_def().region_id, m.kind);
     const int key = RollKillDrop();
     if (key >= 0) SpawnDrop(static_cast<uint16_t>(key), m.x / 1000, m.y);
     save_routine_ = true;  // audit: routine progress, written at most every 30 s (SaveThrottle)
@@ -756,6 +777,7 @@ int Engine::RollKillDrop() {
         const int n = ScrapPerDrop(tier);
         s_.scrap = static_cast<uint16_t>(std::min(kMaxScrap, s_.scrap + n));
         Push(EventType::kScrap, n);
+        QuestFeed(progress::QEvent::kScrap, 0, 0, n);
         return -1;
     }
     return v2::ItemKey(d.id);
@@ -997,6 +1019,7 @@ void Engine::StepDrops() {
             s_.drops++;
             const int rarity = static_cast<int>(v2::RarityOfNum(v2::ItemFromKey(d.key).num));
             Push(EventType::kLoot, d.key, rarity);
+            QuestFeed(progress::QEvent::kPickup);
             char name[40];
             Say("+ %s", ItemName(d.key, name, sizeof(name)));
             save_routine_ = true;
@@ -1088,6 +1111,7 @@ void Engine::EnterZone(int zone, int spawn_x) {
     Push(EventType::kZone, zone_);
     Say("%s", z.name);
     save_wanted_ = true;
+    QuestFeed(progress::QEvent::kZone);  // PR D: "reach <zone>" quests
 }
 
 int Engine::near_npc() const {
@@ -1123,6 +1147,15 @@ void Engine::Interact() {
     const int n = near_npc();
     if (n < 0) return;
     const NpcRoleInfo& r = kNpcRoleTable[npcs_[n].role];
+    talk_role_ = npcs_[n].role;
+    // PR D: an NPC with a quest to hand in (?) or to offer (!) opens the quest
+    // log on its quests; the Class Trainer opens the CLASS checklist.
+    const progress::Marker mk = NpcMarker(npcs_[n].role);
+    if (r.role != v2::kNpcClassTrainer && (mk == progress::Marker::kReady || mk == progress::Marker::kAvailable)) {
+        ui_request_ = UiRequest::kQuest;
+        Say("%s: %s", r.name, mk == progress::Marker::kReady ? "good work, runner!" : "got a job for you");
+        return;
+    }
     switch (r.role) {
         case v2::kNpcClassTrainer:
             ui_request_ = UiRequest::kJob;
@@ -1188,8 +1221,42 @@ AdvanceWhy Engine::CanAdvance(PlayerClass choice) const {
         if (choice != PlayerClass::kNovice && choice != cls()) return AdvanceWhy::kBadClass;
         if (!in_safe_zone() || !v2::CanSpawnNpc(zone_def())) return AdvanceWhy::kNotSafe;
     }
+    // PR D: the class quest, then the stat thresholds (stat() = what STATS shows).
+    const PlayerClass c = t == 0 ? choice : cls();
+    const int q = progress::AdvanceQuestOf(static_cast<int>(c), t + 1);
+    if (q < 0 || !progress::Done(progress(), q)) return AdvanceWhy::kQuest;
+    const progress::AdvanceReq& req = progress::kAdvanceReq[t + 1];
+    if (stat(progress::PrimaryOf(c)) < req.primary) return AdvanceWhy::kStats;
+    if (req.secondary > 0 && stat(progress::SecondaryOf(c)) < req.secondary) return AdvanceWhy::kStats;
     if (in_combat()) return AdvanceWhy::kCombat;
     return AdvanceWhy::kOk;
+}
+
+AdvanceChecklist Engine::Checklist(PlayerClass choice) const {
+    AdvanceChecklist k;
+    const int t = s_.job_tier;
+    k.why = CanAdvance(choice);
+    k.level = s_.level;
+    k.combat = in_combat();
+    if (t >= kJobTiers - 1) return k;
+    k.tier_next = t + 1;
+    k.cls = t == 0 ? choice : cls();
+    k.level_need = kTierLevel[t + 1];
+    k.hub_only = t == 0;
+    k.zone_ok = v2::CanSpawnNpc(zone_def()) && (t == 0 ? zone_ == v2::kHubIndex : in_safe_zone());
+    if (k.cls == PlayerClass::kNovice) return k;  // tier 1: pick a class first
+    const progress::AdvanceReq& req = progress::kAdvanceReq[t + 1];
+    k.primary = progress::PrimaryOf(k.cls);
+    k.secondary = progress::SecondaryOf(k.cls);
+    k.primary_val = stat(k.primary);
+    k.primary_need = req.primary;
+    k.secondary_val = stat(k.secondary);
+    k.secondary_need = req.secondary;
+    k.quest = progress::AdvanceQuestOf(static_cast<int>(k.cls), t + 1);
+    k.quest_state = QuestState(k.quest);
+    k.quest_prog = QuestProgress(k.quest);
+    k.quest_count = k.quest >= 0 ? progress::kQuests[k.quest].count : 0;
+    return k;
 }
 
 bool Engine::Advance(PlayerClass choice) {
@@ -1241,24 +1308,43 @@ bool Engine::AddStat(Stat st) {
     const int hp_before = max_hp(), mp_before = max_mp();
     (*p)++;
     s_.ap--;
+    QuestFeed(progress::QEvent::kSpendAp);
     hp_ += max_hp() - hp_before;
     mp_ += max_mp() - mp_before;
     save_wanted_ = true;
     return true;
 }
 
+// PR D: skill-tree passives (0 with nothing learned, so older saves keep
+// their numbers) and the weapon archetype's scaling bonus.
 int Engine::max_hp() const {
-    return 50 + s_.level * 10 + stat(Stat::kStr) * 2 + kTierHp[s_.job_tier] +
-           static_cast<int>(std::min<uint32_t>(s_.athletics_xp / 100, 50));
+    const int base = 50 + s_.level * 10 + stat(Stat::kStr) * 2 + kTierHp[s_.job_tier] +
+                     static_cast<int>(std::min<uint32_t>(s_.athletics_xp / 100, 50));
+    return base + base * progress::PassiveSum(progress(), cls(), s_.job_tier, progress::Passive::kHpPct) / 100;
 }
-int Engine::max_mp() const { return 20 + s_.level * 3 + stat(Stat::kInt) * 3 + kTierMp[s_.job_tier]; }
+int Engine::max_mp() const {
+    const int base = 20 + s_.level * 3 + stat(Stat::kInt) * 3 + kTierMp[s_.job_tier];
+    return base + base * progress::PassiveSum(progress(), cls(), s_.job_tier, progress::Passive::kMpPct) / 100;
+}
 int Engine::atk() const {
     const int main = stat(ClassOf(cls()).main);
-    return 4 + s_.level * 2 + main * 3 / 2 + WeaponPower(v2::ItemFromKey(s_.weapon)) * 2;
+    const v2::ItemId w = v2::ItemFromKey(s_.weapon);
+    const progress::WeaponInfo wi = progress::WeaponInfoOf(w);
+    const int base = 4 + s_.level * 2 + main * 3 / 2 + WeaponPower(w) * 2 +
+                     (s_.weapon != kNoItem ? progress::ScaleBonus(wi, stat(wi.scale_stat)) : 0);
+    return base + base * progress::PassiveSum(progress(), cls(), s_.job_tier, progress::Passive::kAtkPct) / 100;
 }
-int Engine::defense() const { return s_.level / 2 + stat(Stat::kDex) / 6; }
+int Engine::defense() const {
+    return s_.level / 2 + stat(Stat::kDex) / 6 +
+           progress::PassiveSum(progress(), cls(), s_.job_tier, progress::Passive::kDefPts);
+}
 int Engine::crit_pct() const {
-    return std::min(60, 5 + stat(Stat::kLuk) / 5 + (care_buff_ ? kCareCritBonus : 0));
+    return std::min(60, 5 + stat(Stat::kLuk) / 5 + (care_buff_ ? kCareCritBonus : 0) +
+                            progress::PassiveSum(progress(), cls(), s_.job_tier, progress::Passive::kCritPts));
+}
+int Engine::evade_cooldown_max() const {
+    const int cut = std::min(40, progress::PassiveSum(progress(), cls(), s_.job_tier, progress::Passive::kEvadeCdPct));
+    return kEvadeCooldownMs * (100 - cut) / 100;
 }
 int Engine::reach() const {
     const v2::ItemId w = v2::ItemFromKey(s_.weapon);
@@ -1347,7 +1433,7 @@ int Engine::AddItem(uint16_t key, int count) {
 
 EquipWhy Engine::CanEquipSlot(int slot) const {
     if (slot < 0 || slot >= kInvSlots || s_.inv[slot].key == kNoItem) return EquipWhy::kInvalid;
-    return CanEquipWhy(player_state(), v2::ItemFromKey(s_.inv[slot].key));
+    return EquipLockWhy(player_state(), v2::ItemFromKey(s_.inv[slot].key));
 }
 
 bool Engine::Equip(int slot) {
@@ -1365,6 +1451,7 @@ bool Engine::Equip(int slot) {
     Push(EventType::kEquip, key);
     char name[40];
     Say("Equipped %s", ItemName(key, name, sizeof(name)));
+    QuestFeed(progress::QEvent::kEquip);
     save_wanted_ = true;
     return true;
 }
@@ -1458,6 +1545,7 @@ int Engine::SalvageAll() {
     s_.scrap = static_cast<uint16_t>(std::min(kMaxScrap, s_.scrap + scrap));
     pending_coins_ += coins;
     Say("Salvaged %d: +%d scrap", n, scrap);
+    if (scrap > 0) QuestFeed(progress::QEvent::kScrap, 0, 0, scrap);
     save_wanted_ = true;
     return n;
 }
@@ -1554,6 +1642,244 @@ uint32_t Engine::Rand() {
 int Engine::RandRange(int lo, int hi) {
     if (hi <= lo) return lo;
     return lo + static_cast<int>(Rand() % static_cast<uint32_t>(hi - lo + 1));
+}
+
+// ================================================================== PR D progression
+
+void Engine::QuestFeed(progress::QEvent e, int a, int b, int n) {
+    progress::Block blk = progress::Get(s_);
+    bool ready = false;
+    if (!progress::Feed(blk, e, a, b, zone_, n, &ready)) return;
+    progress::Put(s_, blk);
+    save_routine_ = true;  // progress counts: throttled like kills
+    if (ready) {
+        for (int i = 0; i < progress::kMaxActive; i++) {
+            const int q = blk.active_id[i] - 1;
+            if (q < 0 || blk.active_prog[i] < progress::kQuests[q].count) continue;
+            const progress::QuestDef& d = progress::kQuests[q];
+            Say("Quest ready: %s (%s, %s)", d.title, kNpcRoleTable[d.giver].name, v2::kZoneDefs[d.zone].name);
+            Push(EventType::kQuest, q, 2);
+        }
+        save_wanted_ = true;  // a finished objective is worth keeping now
+    }
+}
+
+int Engine::tracked_quest() const {
+    const progress::Block b = progress();
+    const int q = b.tracked - 1;
+    return q >= 0 && progress::ActiveSlot(b, q) >= 0 ? q : -1;
+}
+
+int Engine::active_quests() const {
+    const progress::Block b = progress();
+    int n = 0;
+    for (uint8_t id : b.active_id) n += id != 0 ? 1 : 0;
+    return n;
+}
+
+void Engine::TrackQuest(int q) {
+    progress::Block b = progress::Get(s_);
+    const uint8_t v = q >= 0 && q < progress::kQuestCount && progress::ActiveSlot(b, q) >= 0 ? q + 1 : 0;
+    if (b.tracked == v) return;
+    b.tracked = v;
+    progress::Put(s_, b);
+    save_routine_ = true;  // cosmetic
+}
+
+bool Engine::AcceptQuest(int q) {
+    if (q < 0 || q >= progress::kQuestCount) return false;
+    const progress::QuestDef& d = progress::kQuests[q];
+    const progress::QState st = QuestState(q);
+    if (st != progress::QState::kAvailable) {
+        if (st == progress::QState::kLocked) {
+            if (s_.level < d.min_level) {
+                Say("%s: reach Lv %d first", d.title, d.min_level);
+            } else if (d.prereq >= 0 && QuestState(d.prereq) != progress::QState::kDone) {
+                Say("%s: finish \"%s\" first", d.title, progress::kQuests[d.prereq].title);
+            } else {
+                Say("%s: not on your path", d.title);
+            }
+        }
+        return false;
+    }
+    if (zone_ != d.zone) {
+        Say("Talk to the %s in %s", kNpcRoleTable[d.giver].name, v2::kZoneDefs[d.zone].name);
+        return false;
+    }
+    progress::Block b = progress::Get(s_);
+    int slot = -1;
+    for (int i = 0; i < progress::kMaxActive && slot < 0; i++) {
+        if (b.active_id[i] == 0) slot = i;
+    }
+    if (slot < 0) {
+        Say("Quest log full (%d): turn in or abandon one", progress::kMaxActive);
+        return false;
+    }
+    b.active_id[slot] = static_cast<uint8_t>(q + 1);
+    b.active_prog[slot] = 0;
+    // Already there / already armed: those goals count at once.
+    if ((d.goal == progress::Goal::kReachZone && zone_ == d.a) ||
+        (d.goal == progress::Goal::kEquip && s_.weapon != kNoItem)) {
+        b.active_prog[slot] = d.count;
+    }
+    if (b.tracked == 0 || progress::ActiveSlot(b, b.tracked - 1) < 0) b.tracked = static_cast<uint8_t>(q + 1);
+    progress::Put(s_, b);
+    Push(EventType::kQuest, q, 1);
+    Say("Quest accepted: %s", d.title);
+    save_wanted_ = true;
+    return true;
+}
+
+bool Engine::TurnInQuest(int q) {
+    if (q < 0 || q >= progress::kQuestCount) return false;
+    const progress::QuestDef& d = progress::kQuests[q];
+    if (QuestState(q) != progress::QState::kReady) {
+        Say("%s: not finished yet (%d/%d)", d.title, QuestProgress(q), d.count);
+        return false;
+    }
+    if (zone_ != d.zone) {
+        Say("Return to the %s in %s", kNpcRoleTable[d.giver].name, v2::kZoneDefs[d.zone].name);
+        return false;
+    }
+    progress::Block b = progress::Get(s_);
+    const int slot = progress::ActiveSlot(b, q);
+    b.active_id[slot] = 0;
+    b.active_prog[slot] = 0;
+    if (d.kind == progress::QuestKind::kRepeat) {
+        const int r = q - (progress::kQuestCount - 6);
+        if (r >= 0 && r < 6 && b.repeats[r] < 255) b.repeats[r]++;
+    } else {
+        progress::SetDone(b, q);
+    }
+    if (b.tracked == q + 1) {
+        b.tracked = 0;
+        for (uint8_t id : b.active_id) {
+            if (id != 0 && b.tracked == 0) b.tracked = id;  // follow the next active quest
+        }
+    }
+    progress::Put(s_, b);
+    // Rewards: EXP, scrap, a consumable stack, coins (the shared wallet's cap applies).
+    const uint32_t exp = progress::RewardExp(q);
+    if (d.scrap > 0) s_.scrap = static_cast<uint16_t>(std::min(kMaxScrap, s_.scrap + d.scrap));
+    if (d.item_num > 0) {
+        const uint16_t key = static_cast<uint16_t>(v2::ItemKey(v2::ItemId{v2::ItemClass::kConsumable, d.item_num}));
+        if (AddItem(key, d.item_count) < 0) s_.scrap = static_cast<uint16_t>(std::min(kMaxScrap, s_.scrap + d.item_count));
+    }
+    pending_coins_ += d.coins;
+    Push(EventType::kQuest, q, 3);
+    Say("Quest done: %s  +%lu EXP", d.title, static_cast<unsigned long>(exp));
+    if (exp > 0) GainExp(static_cast<int>(std::min<uint32_t>(exp, 1u << 30)));
+    save_wanted_ = true;
+    return true;
+}
+
+bool Engine::AbandonQuest(int q) {
+    progress::Block b = progress::Get(s_);
+    const int slot = progress::ActiveSlot(b, q);
+    if (slot < 0) return false;
+    b.active_id[slot] = 0;
+    b.active_prog[slot] = 0;
+    if (b.tracked == q + 1) b.tracked = 0;
+    progress::Put(s_, b);
+    Say("Quest abandoned: %s", progress::kQuests[q].title);
+    save_wanted_ = true;
+    return true;
+}
+
+progress::LearnWhy Engine::CanLearnSkill(int node) const {
+    return progress::CanLearn(progress(), cls(), s_.job_tier, s_.level, s_.sp, node);
+}
+
+bool Engine::LearnSkill(int node) {
+    const progress::LearnWhy why = CanLearnSkill(node);
+    const progress::SkillNode* n = progress::NodeOf(cls(), node);
+    if (why != progress::LearnWhy::kOk) {
+        switch (why) {
+            case progress::LearnWhy::kTier: Say("%s: job tier %d first", n->name, n->tier); break;
+            case progress::LearnWhy::kLevel: Say("%s: reach Lv %d", n->name, n->level); break;
+            case progress::LearnWhy::kPrereq: Say("%s: learn %s first", n->name, progress::NodeOf(cls(), n->prereq)->name); break;
+            case progress::LearnWhy::kMaxRank: Say("%s: max rank", n->name); break;
+            case progress::LearnWhy::kNoSp: Say("No SP left (+%d per level)", kSpPerLevel); break;
+            default: break;
+        }
+        return false;
+    }
+    progress::Block b = progress::Get(s_);
+    b.rank[node]++;
+    progress::Put(s_, b);
+    s_.sp--;
+    hp_ = std::min(hp_, max_hp());
+    mp_ = std::min(mp_, max_mp());
+    Say("%s rank %d", n->name, SkillRank(node));
+    QuestFeed(progress::QEvent::kLearnSkill);
+    save_wanted_ = true;
+    return true;
+}
+
+bool Engine::EquipSkill(int node) {
+    const progress::SkillNode* n = progress::NodeOf(cls(), node);
+    if (n == nullptr || n->kind != progress::NodeKind::kActive || SkillRank(node) < 1) return false;
+    progress::Block b = progress::Get(s_);
+    b.skill_equip = static_cast<uint8_t>(node + 1);
+    progress::Put(s_, b);
+    Say("SKILL button: %s", n->name);
+    save_wanted_ = true;
+    return true;
+}
+
+int Engine::ResetSkills() {
+    if (in_combat()) {
+        Say("Not during a fight");
+        return 0;
+    }
+    progress::Block b = progress::Get(s_);
+    int refund = 0;
+    for (uint8_t& r : b.rank) {
+        refund += r;
+        r = 0;
+    }
+    b.skill_equip = 0;
+    progress::Put(s_, b);
+    s_.sp = static_cast<uint16_t>(std::min(0xFFFF, s_.sp + refund));
+    hp_ = std::min(hp_, max_hp());
+    mp_ = std::min(mp_, max_mp());
+    Say("Skills reset: +%d SP", refund);
+    save_wanted_ = true;
+    return refund;
+}
+
+int Engine::ap_spent() const {
+    int n = 0;
+    for (int i = 0; i < kStats; i++) n += std::max(0, base_stat(static_cast<Stat>(i)) - kBaseStat);
+    return n;
+}
+
+bool Engine::ResetAp() {
+    if (in_combat()) {
+        Say("Not during a fight");
+        return false;
+    }
+    const int spent = ap_spent();
+    if (spent == 0) {
+        Say("Nothing to reset");
+        return false;
+    }
+    const int cost = respec_cost();
+    if (s_.scrap < cost) {
+        Say("RESET AP costs %d scrap (you have %u)", cost, static_cast<unsigned>(s_.scrap));
+        return false;
+    }
+    s_.scrap = static_cast<uint16_t>(s_.scrap - cost);
+    s_.str = s_.dex = s_.intel = s_.luk = kBaseStat;
+    s_.ap = static_cast<uint16_t>(std::min(0xFFFF, s_.ap + spent));
+    progress::Block b = progress::Get(s_);
+    if (b.respecs < 255) b.respecs++;
+    progress::Put(s_, b);
+    hp_ = std::min(hp_, max_hp());
+    mp_ = std::min(mp_, max_mp());
+    Say(cost == 0 ? "AP reset (free): +%d AP" : "AP reset: +%d AP", spent);
+    save_wanted_ = true;
+    return true;
 }
 
 }  // namespace rpg

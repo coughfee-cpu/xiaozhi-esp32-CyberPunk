@@ -42,8 +42,13 @@ struct Rect {
     constexpr int cy() const { return y + h / 2; }
 };
 
-enum class Control : uint8_t { kNone = 0, kDpad, kSkill, kHpPotion, kMpPotion, kMenu, kJump, kEvade, kAttack, kWorld };
-constexpr int kControls = 10;
+enum class Control : uint8_t {
+    kNone = 0, kDpad, kSkill, kHpPotion, kMpPotion, kMenu, kJump, kEvade, kAttack,
+    kQuest,  // PR D: the quest tracker pill (top centre): opens the quest log on release
+    kWorld
+};
+constexpr int kControls = 11;
+constexpr Control kLastControl = Control::kQuest;  // the last control with a hit box
 enum class Dir : uint8_t { kNone = 0, kLeft, kRight, kUp, kDown };
 
 // ---- layout (view coordinates) ------------------------------------------------
@@ -76,6 +81,11 @@ constexpr Rect kAttackHit{564, 60, 76, 90};
 constexpr Rect kJumpSkin{429, 103, 42, 42};
 constexpr Rect kEvadeSkin{505, 103, 42, 42};
 constexpr Rect kAttackSkin{576, 92, 52, 52};
+// PR D: quest tracker pill, top centre: a thin 168 x 14 skin (the active
+// quest and its progress) inside a 176 x 44 hit box, clear of the back sign
+// and of every bottom control. Fires on release inside, like MENU.
+constexpr Rect kQuestHit{232, 0, 176, 44};
+constexpr Rect kQuestSkin{236, 2, 168, 14};
 // The hub back sign's corner (rule 52): nothing tappable of ours there.
 constexpr Rect kBackCorner{0, 0, 76, 12};
 
@@ -91,6 +101,7 @@ constexpr Rect HitOf(Control c) {
         case Control::kJump: return kJumpHit;
         case Control::kEvade: return kEvadeHit;
         case Control::kAttack: return kAttackHit;
+        case Control::kQuest: return kQuestHit;
         default: return Rect{};
     }
 }
@@ -103,6 +114,7 @@ constexpr Rect SkinOf(Control c) {
         case Control::kJump: return kJumpSkin;
         case Control::kEvade: return kEvadeSkin;
         case Control::kAttack: return kAttackSkin;
+        case Control::kQuest: return kQuestSkin;
         default: return Rect{};
     }
 }
@@ -110,7 +122,7 @@ constexpr bool RoundSkin(Control c) { return c == Control::kJump || c == Control
 
 // The control under a touch (kWorld = the scene: talk / take a portal).
 constexpr Control HitTest(int x, int y) {
-    for (int i = 1; i <= static_cast<int>(Control::kAttack); i++) {
+    for (int i = 1; i <= static_cast<int>(kLastControl); i++) {
         if (HitOf(static_cast<Control>(i)).Contains(x, y)) return static_cast<Control>(i);
     }
     return x >= 0 && y >= 0 && x < kViewW && y < kViewH ? Control::kWorld : Control::kNone;
@@ -285,6 +297,7 @@ public:
         }
         if (inside_) {
             if (active_ == Control::kMenu) menu_ = true;
+            if (active_ == Control::kQuest) quest_ = true;
             if (active_ == Control::kHpPotion) potion_ = 1;
             if (active_ == Control::kMpPotion) potion_ = 2;
         }
@@ -308,6 +321,7 @@ public:
         inside_ = false;
         presses_ = 0;
         menu_ = false;
+        quest_ = false;
         potion_ = 0;
     }
 
@@ -329,6 +343,11 @@ public:
         const bool m = menu_;
         menu_ = false;
         return m;
+    }
+    bool TakeQuest() {  // PR D: the tracker pill was tapped
+        const bool q = quest_;
+        quest_ = false;
+        return q;
     }
     int TakePotion() {  // 0 none, 1 HP, 2 MP
         const int p = potion_;
@@ -382,6 +401,7 @@ private:
     uint32_t now_hint_ = 0;     // the time of the sample being mapped
     bool inside_ = false;
     bool menu_ = false;
+    bool quest_ = false;
     int potion_ = 0;
     uint32_t down_ms_ = 0;
     int x0_ = 0, y0_ = 0;
@@ -392,11 +412,11 @@ private:
 namespace detail {
 constexpr bool LayoutValid() {
     const Rect view{0, 0, kViewW, kViewH};
-    for (int i = 1; i <= static_cast<int>(Control::kAttack); i++) {
+    for (int i = 1; i <= static_cast<int>(kLastControl); i++) {
         const Control c = static_cast<Control>(i);
         const Rect h = HitOf(c);
         if (h.w < kMinTarget || h.h < kMinTarget || !h.Inside(view) || h.Overlaps(kBackCorner)) return false;
-        for (int j = i + 1; j <= static_cast<int>(Control::kAttack); j++) {
+        for (int j = i + 1; j <= static_cast<int>(kLastControl); j++) {
             if (h.Overlaps(HitOf(static_cast<Control>(j)))) return false;
         }
         if (c != Control::kDpad && !SkinOf(c).Inside(h)) return false;

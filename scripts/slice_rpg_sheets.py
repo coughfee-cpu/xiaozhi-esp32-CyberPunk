@@ -7,6 +7,8 @@ NEW output folder (nothing is overwritten unless you point --out at it):
 
     py slice_rpg_sheets.py --raw D:\\rpg_sprites\\raw --out D:\\rpg_assets_v2
     py slice_rpg_sheets.py --only hero,maps --preview       (PNG previews next to each .bin)
+    py slice_rpg_sheets.py --only ui --kit D:/rpg_assets/ui/ui_02_panel_kit.jpg --out D:/rpg_assets_v2
+                                                          (PR D UI kit -> <out>/ui/*.bin)
 
 Then copy the output folder's contents to <card>/rpg_assets/. Converted art
 stays on your card / PC: never commit sheets or .bin files to the repository.
@@ -49,7 +51,7 @@ from collections import defaultdict
 from pathlib import Path
 
 try:
-    from PIL import Image, ImageChops, ImageFilter
+    from PIL import Image, ImageDraw, ImageChops, ImageFilter
 except ImportError:  # pragma: no cover
     sys.exit("Pillow is required: py -m pip install pillow")
 
@@ -425,6 +427,79 @@ ITEM_SHEETS += [
 ]
 
 
+# ---------------------------------------------------------------- PR D UI kit
+# The user's own 1248 x 832 panel-kit sheet (dark navy background). Each entry:
+# (file, source box (x0, y0, x1, y1), output w x h, mode). "element" keys the
+# navy background by flood fill from the crop border (dark pixels enclosed by
+# the art stay opaque); "icon" takes the centre of a round button (62 %) and
+# keys its face colour the same way, leaving the glyph. Names and sizes match
+# rpg_ui_kit.h kEntries (a host test checks), all inside RPGS v1's 384 x 128.
+UI_KIT_SHEET = "ui_02_panel_kit.jpg"
+UI_KIT = [
+    ("ui/win_frame.bin", (50, 48, 532, 336), (120, 72), "element"),
+    ("ui/grid_panel.bin", (568, 62, 912, 334), (86, 68), "element"),
+    ("ui/steel_panel.bin", (950, 62, 1198, 290), (62, 57), "element"),
+    ("ui/mk_avail.bin", (976, 332, 1020, 422), (12, 20), "element"),
+    ("ui/mk_ready.bin", (1042, 330, 1106, 422), (14, 20), "element"),
+    ("ui/ic_star.bin", (1124, 342, 1198, 414), (16, 16), "element"),
+    ("ui/ic_coin.bin", (1046, 446, 1102, 506), (16, 16), "element"),
+    ("ui/ic_pouch.bin", (1128, 438, 1192, 512), (16, 16), "element"),
+    ("ui/fr_lock.bin", (52, 378, 190, 516), (34, 34), "element"),
+    ("ui/fr_circuit.bin", (210, 370, 366, 524), (34, 34), "element"),
+    ("ui/fr_gold.bin", (380, 370, 536, 524), (34, 34), "element"),
+    ("ui/pf_anvil.bin", (570, 378, 706, 514), (34, 34), "element"),
+    ("ui/pf_cauldron.bin", (722, 378, 858, 516), (34, 34), "element"),
+    ("ui/pf_sprout.bin", (872, 378, 936, 442), (16, 16), "element"),
+    ("ui/pf_dock.bin", (872, 450, 936, 514), (16, 16), "element"),
+    ("ui/bar_hp.bin", (50, 554, 418, 632), (92, 20), "element"),
+    ("ui/bar_mp.bin", (52, 646, 416, 712), (92, 20), "element"),
+    ("ui/bar_xp.bin", (50, 730, 418, 784), (92, 20), "element"),
+    ("ui/banner.bin", (444, 568, 676, 640), (58, 18), "element"),
+    ("ui/btn_sword.bin", (708, 552, 812, 660), (24, 24), "icon"),
+    ("ui/btn_jump.bin", (834, 552, 942, 660), (24, 24), "icon"),
+    ("ui/btn_evade.bin", (962, 552, 1068, 660), (24, 24), "icon"),
+    ("ui/btn_shield.bin", (1088, 552, 1196, 660), (24, 24), "icon"),
+    ("ui/btn_bag.bin", (580, 680, 686, 788), (24, 24), "icon"),
+    ("ui/btn_scroll.bin", (708, 680, 814, 788), (24, 24), "icon"),
+    ("ui/btn_heart.bin", (834, 680, 942, 788), (24, 24), "icon"),
+    ("ui/btn_potion.bin", (962, 680, 1070, 788), (24, 24), "icon"),
+    ("ui/btn_gears.bin", (1088, 680, 1196, 788), (24, 24), "icon"),
+]
+
+
+def edge_keyed_mask(crop: Image.Image, tol: int) -> Image.Image:
+    """L mask of a UI element: 0 = the background connected to the crop border
+    (flood fill from every border pixel within `tol` of the border colour), 255
+    = the art, including dark areas the art encloses (no see-through holes)."""
+    rgb = crop.convert("RGB").filter(ImageFilter.MedianFilter(3))  # JPEG blocks
+    bg = border_color(rgb)
+    fg = foreground_mask(rgb, bg, tol)  # 255 = differs from the background
+    w, h = fg.size
+    work = fg.copy()
+    for x in range(w):
+        for y in (0, h - 1):
+            if work.getpixel((x, y)) == 0:
+                ImageDraw.floodfill(work, (x, y), 128, thresh=0)
+    for y in range(h):
+        for x in (0, w - 1):
+            if work.getpixel((x, y)) == 0:
+                ImageDraw.floodfill(work, (x, y), 128, thresh=0)
+    mask = work.point(lambda v: 0 if v == 128 else 255)
+    # Tight edges: one erode drops the 1 px navy halo JPEG leaves around the art.
+    return mask.filter(ImageFilter.MinFilter(3))
+
+
+def slice_ui(sheet: Image.Image, box: tuple[int, int, int, int], size: tuple[int, int], mode: str,
+             tol: int) -> Image.Image:
+    x0, y0, x1, y1 = box
+    if mode == "icon":  # the glyph inside a round button: its centre, face keyed
+        cx, cy, r = (x0 + x1) // 2, (y0 + y1) // 2, int(min(x1 - x0, y1 - y0) * 0.31)
+        x0, y0, x1, y1 = cx - r, cy - r, cx + r, cy + r
+    crop = sheet.crop((max(0, x0 - 2), max(0, y0 - 2), min(sheet.width, x1 + 2), min(sheet.height, y1 + 2)))
+    mask = edge_keyed_mask(crop, tol)
+    return crisp_fit(crop, mask, size, colors=32, anchor="centre")
+
+
 def rarity_for(n: int) -> str:
     for lo, hi, name in RARITY_RANGES:
         if lo <= n <= hi:
@@ -585,6 +660,22 @@ class Exporter:
                     f"{', '.join(sorted(self.own_maps)) or 'none'} (feet line y {FEET_Y})")
         return n
 
+    def ui_kit(self, kit: Path) -> int:
+        """PR D: the panel-kit sheet -> ui/*.bin (rpg_ui_kit.h names and caps)."""
+        if not kit.is_file():
+            self.report(f"[SKIP] ui: no kit sheet at {kit}")
+            return 0
+        sheet = Image.open(kit).convert("RGB")
+        if sheet.size != (1248, 832):
+            self.report(f"[WARN] ui: {kit.name} is {sheet.size[0]}x{sheet.size[1]}, the boxes are for 1248x832")
+        n = 0
+        for rel, box, size, mode in UI_KIT:
+            spr = slice_ui(sheet, box, size, mode, max(self.tol, 30))
+            self.save(rel, spr, encode_rpgs(spr))
+            n += 1
+        self.report(f"[OK] ui: {n} kit pieces (window 9-slice, quest markers, skill frames, button icons)")
+        return n
+
     def index(self) -> None:
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "index.txt").write_text(index_txt(self.own_maps), encoding="utf-8")
@@ -596,7 +687,9 @@ def main(argv=None) -> int:
     ap.add_argument("--raw", default=r"D:\rpg_sprites\raw", help="folder with the raw sheets")
     ap.add_argument("--out", default=r"D:\rpg_assets_v2", help="output folder (copy its contents to <card>/rpg_assets)")
     ap.add_argument("--only", default="hero,mobs,npcs,items,maps,index",
-                    help="comma list of hero,mobs,npcs,items,maps,index")
+                    help="comma list of hero,mobs,npcs,items,maps,index,ui (ui: PR D kit, not in the default)")
+    ap.add_argument("--kit", default=None,
+                    help=f"the UI kit sheet (default: <raw>/{UI_KIT_SHEET}, else <out>/ui/{UI_KIT_SHEET})")
     ap.add_argument("--preview", action="store_true", help="also write <name>_preview.png (4x for sprites)")
     ap.add_argument("--tol", type=int, default=26, help="background colour tolerance (default 26)")
     ap.add_argument("--map-fit", choices=("crop", "stretch"), default="crop")
@@ -615,6 +708,11 @@ def main(argv=None) -> int:
         ex.maps(a.map_fit)
     if "index" in want:
         ex.index()
+    if "ui" in want:
+        kit = Path(a.kit) if a.kit else Path(a.raw) / UI_KIT_SHEET
+        if not a.kit and not kit.is_file():
+            kit = Path(a.out) / "ui" / UI_KIT_SHEET
+        ex.ui_kit(kit)
     print(f"Done: {Path(a.out)}  ->  copy its contents to <card>/rpg_assets/")
     return 0
 

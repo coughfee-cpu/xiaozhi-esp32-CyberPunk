@@ -44,6 +44,7 @@ constexpr Glyph kFont[] = {
     {'W', {5, 5, 7, 7, 5}}, {'X', {5, 5, 2, 5, 5}}, {'Y', {5, 5, 2, 2, 2}}, {'Z', {7, 1, 2, 4, 7}},
     {'+', {0, 2, 7, 2, 0}}, {'!', {2, 2, 2, 0, 2}}, {'/', {1, 1, 2, 4, 4}}, {':', {0, 2, 0, 2, 0}},
     {'-', {0, 0, 7, 0, 0}}, {'.', {0, 0, 0, 0, 2}}, {'<', {1, 2, 4, 2, 1}}, {'>', {4, 2, 1, 2, 4}},
+    {'?', {7, 1, 2, 0, 2}}, {'\'', {2, 2, 0, 0, 0}},
 };
 
 const Glyph* Find(char c) {
@@ -777,6 +778,22 @@ void ComposeLane(uint16_t* frame, const Engine& e, const LaneAssets& a, const Fx
             mirror = tama::MirrorFor(n.x > e.player_x(), img.faces_left);
         }
         Blit(frame, kLaneW, kLaneH, img, x, n.y - img.h + n.anim.bob_y, 1, mirror);
+        // PR D: quest marker over the head: ? ready to turn in (cyan), ! new
+        // (gold), ... in progress (grey). UI kit art when on the card.
+        const progress::Marker mk = e.NpcMarker(n.role);
+        if (mk != progress::Marker::kNone) {
+            const int cx = x + art::kCell / 2;
+            const int top = n.y - img.h - (i == near ? 27 : 4) + ((tick / 8) & 1);
+            const Img& kit = a.kit[mk == progress::Marker::kReady ? uikit::kMarkReady : uikit::kMarkAvail];
+            if (mk != progress::Marker::kActive && kit.ok()) {
+                Blit(frame, kLaneW, kLaneH, kit, cx - kit.w / 2, top - kit.h, 1, false);
+            } else if (mk == progress::Marker::kActive) {
+                DrawText(frame, kLaneW, kLaneH, cx - 5, top - 5, "...", art::Rgb(0x9AA0A8), 1);
+            } else {
+                DrawText(frame, kLaneW, kLaneH, cx - 3, top - 11, mk == progress::Marker::kReady ? "?" : "!",
+                         mk == progress::Marker::kReady ? kCyan : kYellow, 2);
+            }
+        }
         if (i == near) {
             DrawText(frame, kLaneW, kLaneH, x + art::kCell / 2 - 1, n.y - img.h - 9 + n.npc_prompt_bob, "!", kYellow,
                      1);
@@ -1046,9 +1063,58 @@ void CenterText(uint16_t* frame, const Rect& r, const char* text, uint16_t color
 
 }  // namespace
 
+bool IconFits(const Img& icon, const controls::Rect& area) {
+    return icon.ok() && icon.w <= area.w && icon.h <= area.h;
+}
+
+void DrawNineSlice(uint16_t* frame, int fw, int fh, const Img& img, int corner, int x, int y, int w, int h,
+                   int crest_half) {
+    if (!img.ok() || frame == nullptr || w <= 0 || h <= 0) return;
+    const int c = std::clamp(corner, 1, std::min(img.w, img.h) / 2 - 1);
+    const int iw = img.w - 2 * c, ih = img.h - 2 * c;  // the source's middle
+    if (iw <= 0 || ih <= 0) return;
+    const int stride = img.stride > 0 ? img.stride : img.w;
+    // Edges repeat one plain column / row just past the corner (an ornament in
+    // the middle of an edge would otherwise repeat along 640 px); the centre
+    // tiles the source's middle; the crest (top-centre ornament) is drawn once.
+    const int ex = c + std::min(2, iw - 1), ey = c + std::min(2, ih - 1);
+    for (int dy = 0; dy < h; dy++) {
+        const int py = y + dy;
+        if (py < 0 || py >= fh) continue;
+        const bool top = dy < c, bottom = dy >= h - c;
+        const int sy_mid = c + (dy - c) % ih;
+        uint16_t* out = frame + py * fw;
+        for (int dx = 0; dx < w; dx++) {
+            const int px = x + dx;
+            if (px < 0 || px >= fw) continue;
+            const bool left = dx < c, right = dx >= w - c;
+            const int sx = left ? dx : right ? img.w - (w - dx) : (top || bottom) ? ex : c + (dx - c) % iw;
+            const int sy = top ? dy : bottom ? img.h - (h - dy) : (left || right) ? ey : sy_mid;
+            const uint16_t v = img.px[sy * stride + sx];
+            if (v != art::kKey) out[px] = v;
+        }
+    }
+    if (crest_half > 0 && crest_half * 2 < img.w && w > 2 * c + crest_half * 2) {
+        const int sx0 = img.w / 2 - crest_half, dx0 = x + w / 2 - crest_half;
+        for (int dy = 0; dy < c && y + dy < fh; dy++) {
+            if (y + dy < 0) continue;
+            for (int i = 0; i < crest_half * 2; i++) {
+                const int px = dx0 + i;
+                if (px < 0 || px >= fw) continue;
+                const uint16_t v = img.px[dy * stride + sx0 + i];
+                if (v != art::kKey) frame[(y + dy) * fw + px] = v;
+            }
+        }
+    }
+}
+
 void ComposeHud(uint16_t* frame, const HudState& h, const LaneAssets& a) {
     auto pressed = [&](Control c) { return (h.pressed & PressedBit(c)) != 0; };
     auto icon = [&](art::UiIcon i) -> const Img& { return a.ui[static_cast<int>(i)]; };
+    // PR D: a UI kit icon when it fits its area unscaled-or-larger, else the drawn one.
+    auto kit_or = [&](uikit::Id id, art::UiIcon i, const controls::Rect& area) -> const Img& {
+        return IconFits(a.kit[id], area) ? a.kit[id] : icon(i);
+    };
     char text[24];
     // ---- top corners: zone (left, under the back sign's 12 px), level + wallet (right)
     DrawText(frame, kLaneW, kLaneH, 4, 4, h.zone_name, kWhite, 1);
@@ -1060,6 +1126,44 @@ void ComposeHud(uint16_t* frame, const HudState& h, const LaneAssets& a) {
     snprintf(text, sizeof(text), "LV%d", std::clamp(h.level, 1, 999));
     DrawText(frame, kLaneW, kLaneH, kLaneW - 10 - cr_w - level_w, 3, text, kYellow, 2);
     if (h.buff) Fill(frame, kLaneW - 16 - cr_w - level_w, 6, kLaneW - 13 - cr_w - level_w, 9, kGreen);
+    // ---- PR D quest tracker pill (top centre, thin; its hit box is 44 px tall)
+    {
+        const Rect& q = controls::kQuestSkin;
+        const bool on = pressed(Control::kQuest);
+        Darken(frame, q.x, q.y, q.x + q.w - 1, q.y + q.h - 1, 2);
+        const uint16_t edge = on ? kWhite : h.quest_ready ? kCyan : art::Rgb(0xB8902A);
+        Fill(frame, q.x, q.y, q.x + q.w - 1, q.y, edge);
+        Fill(frame, q.x, q.y + q.h - 1, q.x + q.w - 1, q.y + q.h - 1, edge);
+        Fill(frame, q.x, q.y, q.x, q.y + q.h - 1, edge);
+        Fill(frame, q.x + q.w - 1, q.y, q.x + q.w - 1, q.y + q.h - 1, edge);
+        if (h.quest_title != nullptr) {
+            DrawText(frame, kLaneW, kLaneH, q.x + 4, q.y + 5, h.quest_ready ? "?" : "!", h.quest_ready ? kCyan : kYellow, 1);
+            if (h.quest_ready) {
+                snprintf(text, sizeof(text), "TURN IN");
+            } else {
+                snprintf(text, sizeof(text), "%d/%d", std::clamp(h.quest_prog, 0, 9999), std::clamp(h.quest_count, 0, 9999));
+            }
+            const int tw = TextWidth(text, 1);
+            DrawText(frame, kLaneW, kLaneH, q.x + q.w - 4 - tw, q.y + 5, text, h.quest_ready ? kCyan : kWhite, 1);
+            // Progress bar along the bottom edge (gold).
+            if (!h.quest_ready && h.quest_count > 0) {
+                const int bw = (q.w - 4) * std::clamp(h.quest_prog, 0, h.quest_count) / h.quest_count;
+                if (bw > 0) Fill(frame, q.x + 2, q.y + q.h - 3, q.x + 1 + bw, q.y + q.h - 3, art::Rgb(0xF9A825));
+            }
+            char title[28];
+            const int room = (q.w - 16 - tw) / 4;  // 4 px per glyph
+            snprintf(title, sizeof(title), "%.*s", std::clamp(room, 0, 27), h.quest_title);
+            DrawText(frame, kLaneW, kLaneH, q.x + 10, q.y + 5, title, kWhite, 1);
+        } else {
+            if (h.quests_new > 0) {
+                snprintf(text, sizeof(text), "QUESTS  ! %d NEW", std::clamp(h.quests_new, 0, 99));
+            } else {
+                snprintf(text, sizeof(text), "QUESTS");
+            }
+            DrawText(frame, kLaneW, kLaneH, q.x + q.w / 2 - TextWidth(text, 1) / 2, q.y + 5, text,
+                     h.quests_new > 0 ? kYellow : art::Rgb(0x9AA0A8), 1);
+        }
+    }
     // ---- D-pad
     for (int d = 1; d <= 4; d++) {
         const controls::Dir dir = static_cast<controls::Dir>(d);
@@ -1111,21 +1215,23 @@ void ComposeHud(uint16_t* frame, const HudState& h, const LaneAssets& a) {
             tc = kMagenta;
         }
         SquareSkin(frame, skin, on, cd);
-        BlitFit(frame, icon(ic), controls::SlotIconArea(skin), on ? 1 : 0, dim);
+        const uikit::Id kid = c == Control::kHpPotion ? uikit::kBtnPotion : c == Control::kMenu ? uikit::kBtnBag : uikit::kCount;
+        const Rect area = controls::SlotIconArea(skin);
+        BlitFit(frame, kid != uikit::kCount ? kit_or(kid, ic, area) : icon(ic), area, on ? 1 : 0, dim);
         CenterText(frame, controls::SlotTextArea(skin), text, tc);
         if (c == Control::kMenu && h.badge) Fill(frame, skin.x + skin.w - 7, skin.y + 3, skin.x + skin.w - 4, skin.y + 6, kYellow);
     }
     // ---- action buttons (round, icon only)
     const int evade_cd = h.evade_cd > 0 ? h.evade_cd * 1000 / std::max(1, h.evade_cd_max) : 0;
     RoundSkin(frame, controls::kJumpSkin, kGlowJump, pressed(Control::kJump), 0, h.airborne && h.double_jump);
-    BlitFit(frame, icon(art::UiIcon::kJump), controls::InnerOf(controls::kJumpSkin, true),
-            pressed(Control::kJump) ? 1 : 0, false);
+    BlitFit(frame, kit_or(uikit::kBtnJump, art::UiIcon::kJump, controls::InnerOf(controls::kJumpSkin, true)),
+            controls::InnerOf(controls::kJumpSkin, true), pressed(Control::kJump) ? 1 : 0, false);
     RoundSkin(frame, controls::kEvadeSkin, kGlowEvade, pressed(Control::kEvade), evade_cd, false);
-    BlitFit(frame, icon(art::UiIcon::kEvade), controls::InnerOf(controls::kEvadeSkin, true),
-            pressed(Control::kEvade) ? 1 : 0, evade_cd > 0);
+    BlitFit(frame, kit_or(uikit::kBtnEvade, art::UiIcon::kEvade, controls::InnerOf(controls::kEvadeSkin, true)),
+            controls::InnerOf(controls::kEvadeSkin, true), pressed(Control::kEvade) ? 1 : 0, evade_cd > 0);
     RoundSkin(frame, controls::kAttackSkin, kGlowAttack, pressed(Control::kAttack), 0, false);
-    BlitFit(frame, icon(art::UiIcon::kSword), controls::InnerOf(controls::kAttackSkin, true),
-            pressed(Control::kAttack) ? 1 : 0, false);
+    BlitFit(frame, kit_or(uikit::kBtnSword, art::UiIcon::kSword, controls::InnerOf(controls::kAttackSkin, true)),
+            controls::InnerOf(controls::kAttackSkin, true), pressed(Control::kAttack) ? 1 : 0, false);
 }
 
 }  // namespace rpg::render

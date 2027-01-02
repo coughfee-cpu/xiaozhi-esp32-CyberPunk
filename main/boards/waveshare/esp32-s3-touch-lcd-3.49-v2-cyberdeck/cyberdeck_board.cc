@@ -887,7 +887,7 @@ private:
             });
     }
 
-    // self.rpg.action (RPG v2): travel / rest / salvage / advance.
+    // self.rpg.action (RPG v2): travel / rest / salvage / advance, PR D: accept_quest / turn_in / reset_ap.
     __attribute__((noinline)) void RegisterRpgActionTool(McpServer& mcp) {
         mcp.AddTool(
             "self.rpg.action",
@@ -896,7 +896,10 @@ private:
             "only back to its camp or the hub), rest (safe zones: HP and MP full), salvage "
             "(unequipped Common / Uncommon weapons -> scrap and coins), advance (arg = vanguard, "
             "striker, cipher or ghost for the first advancement at Lv 10 in the hub; later tiers "
-            "at Lv 30 / 60 in any safe zone). Refusals come back with the reason.",
+            "at Lv 30 / 60 in any safe zone; each also needs the class quest done and the class "
+            "stats, see self.rpg.get_status advance_checklist), accept_quest / turn_in (arg = quest "
+            "title, in the quest giver's zone), reset_ap (stats back to base, AP refunded; first "
+            "free, then 50 scrap). Refusals come back with the reason.",
             PropertyList({Property("action", kPropertyTypeString), Property("arg", kPropertyTypeString, "")}),
             [](const PropertyList& properties) -> ReturnValue {
                 const std::string action = properties["action"].value<std::string>();
