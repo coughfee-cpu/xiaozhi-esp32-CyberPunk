@@ -592,16 +592,24 @@ void Engine::StepPlayer(uint8_t presses) {
         }
     }
     if (pressed(Press::kSkill)) {
+        // D.2: every SKILL tap answers: a cast (name + burst, even with no
+        // target), "ready in" while recharging, or the MP it needs. Before, a
+        // tap during the cooldown was silently ignored and a cast that hit
+        // nothing only showed the attack's swish, so the slot looked dead.
         const SkillInfo sk = active_skill();  // PR D: the equipped skill-tree active
-        if (skill_cd_ > 0) {
-            // still recharging: ignored
-        } else if (mp_ < sk.mp) {
-            Say("Not enough MP (%d)", sk.mp);
+        const SkillTap tap = SkillTapOf(skill_cd_, mp_, sk.mp);
+        if (tap == SkillTap::kRecharging) {
+            Push(EventType::kSkill, kSkillEvWait, skill_cd_);
+            Say("%s ready in %d.%ds", sk.name, skill_cd_ / 1000, (skill_cd_ % 1000) / 100);
+        } else if (tap == SkillTap::kNoMp) {
+            Push(EventType::kSkill, kSkillEvNoMp, sk.mp);
+            Say("%s needs %d MP", sk.name, sk.mp);
         } else {
             mp_ -= sk.mp;
             skill_cd_ = sk.cooldown_ms;
             attack_anim_ = kAttackAnimMs;
-            Push(EventType::kSkill, 1);
+            Push(EventType::kSkill, kSkillEvCast, sk.aoe ? 1 : 0);
+            Say("%s!", sk.name);
             Attack(sk.mult_pct * kTierSkillPct[tier()] / 100, sk.range, sk.aoe, true);
         }
     }
@@ -612,7 +620,7 @@ void Engine::StepPlayer(uint8_t presses) {
 
 void Engine::Attack(int mult_pct, int range, bool aoe, bool skill) {
     if (!v2::CanSpawnMob(zone_def())) {  // nothing to hit in a safe zone
-        Push(EventType::kMiss);
+        if (!skill) Push(EventType::kMiss);
         return;
     }
     const int hx = px_ / 1000, hy = py_ / 1000;
@@ -643,14 +651,13 @@ void Engine::Attack(int mult_pct, int range, bool aoe, bool skill) {
         }
         if (pass == 1 && (best >= 0 || hits > 0)) facing_ = facing_ == Facing::kLeft ? Facing::kRight : Facing::kLeft;
     }
-    if (best < 0 && hits == 0) Push(EventType::kMiss);
+    if (best < 0 && hits == 0 && !skill) Push(EventType::kMiss);  // a skill shows its own burst (D.2)
     if (best >= 0) {
         const int base = atk() * mult_pct / 100;
         const bool crit = static_cast<int>(Rand() % 100) < crit_pct();
         const int dmg = std::max(1, base * RandRange(90, 110) / 100 * (crit ? 3 : 2) / 2);
         DamageMob(best, dmg, crit);
     }
-    (void)skill;
 }
 
 bool Engine::MobInReach(int dir, int range) const {

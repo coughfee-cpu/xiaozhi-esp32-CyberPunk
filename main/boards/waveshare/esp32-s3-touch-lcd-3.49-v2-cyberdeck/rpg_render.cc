@@ -629,6 +629,31 @@ void FxList::OnEvent(const Event& ev, const Engine& e) {
         case EventType::kScrap:
             parts.Burst(hx, e.player_y() - 20, 3, art::Rgb(0xC8A060), 10, 300);
             break;
+        case EventType::kSkill: {
+            // D.2: a SKILL tap always answers on the lane: a cast is an energy
+            // burst in front of the hero (wider for an AoE skill) plus a ring of
+            // sparks, whether or not it hits; a refused tap floats WAIT / NO MP.
+            const int dir = e.facing() == Facing::kLeft ? -1 : 1;
+            if (ev.a == kSkillEvCast) {
+                f.kind = 2;
+                f.x = static_cast<int16_t>(hx + dir * 18);
+                f.y = static_cast<int16_t>(e.player_y() - 20);
+                f.life = 360;
+                Add(f);
+                const int n = ev.b ? 10 : 7;
+                parts.Burst(hx + dir * 14, e.player_y() - 20, n, kMagenta, ev.b ? 30 : 22, 420);
+                parts.Burst(hx, e.player_y() - 18, 4, kCyan, 14, 300);
+            } else {
+                f.kind = 4;
+                f.x = static_cast<int16_t>(hx);
+                f.y = static_cast<int16_t>(hy - 6);
+                f.life = 600;
+                f.word = ev.a == kSkillEvNoMp ? "NO MP" : "WAIT";
+                f.color = ev.a == kSkillEvNoMp ? art::Rgb(0x82B1FF) : art::Rgb(0xB8C0D0);
+                Add(f);
+            }
+            break;
+        }
         default:
             break;
     }
@@ -1428,7 +1453,12 @@ void ComposeHud(uint16_t* frame, const HudState& h, const LaneAssets& a) {
             cd = h.skill_cd > 0 ? h.skill_cd * 1000 / std::max(1, h.skill_cd_max) : 0;
             ic = art::UiIcon::kSkill;
             dim = h.mp < h.skill_mp;
-            snprintf(text, sizeof(text), "%dMP", std::clamp(h.skill_mp, 0, 99));
+            // D.2: recharging shows the seconds left (0.1 s), else the MP cost.
+            if (h.skill_cd > 0) {
+                snprintf(text, sizeof(text), "%d.%dS", std::min(h.skill_cd / 1000, 9), (h.skill_cd % 1000) / 100);
+            } else {
+                snprintf(text, sizeof(text), "%dMP", std::clamp(h.skill_mp, 0, 99));
+            }
             tc = dim ? art::Rgb(0x5A6A8A) : art::Rgb(0x82B1FF);
         } else if (c == Control::kHpPotion || c == Control::kMpPotion) {
             const int n = c == Control::kHpPotion ? h.hp_pots : h.mp_pots;

@@ -36,6 +36,12 @@ public:
         drawer_built_ = false;
         return b;
     }
+    int drawer_build_ms() const { return drawer_build_us_ / 1000; }  // D.2: last rebuild (widgets + layout)
+    int TakeDrawerSkips() {  // D.2: taps that changed nothing (no rebuild)
+        const int n = drawer_skips_;
+        drawer_skips_ = 0;
+        return n;
+    }
     // PR #54: the display allows the idle throttle (wake word listening, no
     // touch for 5 s); the page adds its own conditions (no combat, not
     // walking, no held direction, no effects, drawer closed).
@@ -111,6 +117,7 @@ private:
     void BuildIcons();
     void FillSdArt(const rpg::Engine& eng);
     void RebuildDrawer();
+    uint32_t DrawerSigNow();
     void BuildGear();
     void BuildZone();
     void BuildJob();    // PR D: the CLASS tab (advancement checklist)
@@ -167,6 +174,9 @@ private:
     int gear_page_ = 0;              // GEAR: 12 items per page
     int skill_page_ = 0;             // SKILL: 4 nodes per page
     bool drawer_built_ = false;      // PR D.1: a RebuildDrawer since TakeDrawerBuilt
+    uint32_t drawer_sig_ = 0;        // D.2: DrawerSignature of the built drawer (0 = rebuild)
+    int drawer_skips_ = 0;           // D.2: dirty ticks whose signature didn't change
+    int drawer_build_us_ = 0;        // D.2: the last RebuildDrawer, widgets + layout + canvas
     char banner_text_[24] = {};      // PR D.1: LEVEL UP / CLASS ADVANCED / QUEST COMPLETE
     int64_t banner_until_us_ = 0;
     uint16_t* win_px_ = nullptr;     // the kit window 9-slice, cached once (192,000 B PSRAM)

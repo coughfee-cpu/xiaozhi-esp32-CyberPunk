@@ -85,4 +85,86 @@ inline constexpr std::array<uint16_t, kRibbonW * kRibbonH> kRibbonPx = MakeRibbo
 // Label placement: centred on the body (the tails hang lower than the body).
 constexpr int kRibbonLabelDy = (kRibbonBodyTop + kRibbonBodyBottom) / 2 - (kRibbonH - 1) / 2;
 
+// D.2: the label is baked into the ribbon as 3 x 5 pixel glyphs at 2x (10 px
+// tall) with a 1 px dark drop shadow. Before, an LVGL label in the board font
+// (taller than the 15 px body, wider than its 56 px) overflowed onto the tails:
+// "< HUB" sat over the ribbon's edges on every view.
+constexpr int kGlyphW = 3, kGlyphH = 5, kGlyphScale = 2, kGlyphGap = 2;
+constexpr uint32_t kRibbonTextShadow = 0x2A0810;
+
+// Row bits of a glyph (bit 2 = left column); unknown characters are blank.
+constexpr uint8_t GlyphRow(char c, int row) {
+    constexpr uint8_t kLt[5] = {0b001, 0b010, 0b100, 0b010, 0b001};
+    constexpr uint8_t kH[5] = {0b101, 0b101, 0b111, 0b101, 0b101};
+    constexpr uint8_t kU[5] = {0b101, 0b101, 0b101, 0b101, 0b111};
+    constexpr uint8_t kB[5] = {0b110, 0b101, 0b110, 0b101, 0b110};
+    switch (c) {
+        case '<': return kLt[row];
+        case 'H': return kH[row];
+        case 'U': return kU[row];
+        case 'B': return kB[row];
+        default: return 0;
+    }
+}
+
+constexpr int RibbonTextLen(const char* t) {
+    int n = 0;
+    while (t[n] != 0) n++;
+    return n;
+}
+constexpr int RibbonTextWidth(const char* t) {
+    const int n = RibbonTextLen(t);
+    return n <= 0 ? 0 : n * kGlyphW * kGlyphScale + (n - 1) * kGlyphGap;
+}
+constexpr int RibbonTextX0(const char* t) { return (kRibbonW - RibbonTextWidth(t)) / 2; }
+// Inside the body, between its highlight row and its shade row.
+constexpr int kRibbonTextY0 = kRibbonBodyTop + 2;
+constexpr int kRibbonTextH = kGlyphH * kGlyphScale;
+
+// True when (x, y) is a lit pixel of text t laid out on the ribbon.
+constexpr bool RibbonTextAt(const char* t, int x, int y) {
+    const int lx = x - RibbonTextX0(t), ly = y - kRibbonTextY0;
+    if (lx < 0 || ly < 0 || ly >= kRibbonTextH || lx >= RibbonTextWidth(t)) return false;
+    const int cell = kGlyphW * kGlyphScale + kGlyphGap;
+    const int ci = lx / cell, cx = lx % cell;
+    if (cx >= kGlyphW * kGlyphScale) return false;
+    const int col = cx / kGlyphScale, row = ly / kGlyphScale;
+    return (GlyphRow(t[ci], row) >> (kGlyphW - 1 - col)) & 1;
+}
+
+constexpr std::array<uint16_t, kRibbonW * kRibbonH> MakeLabeledRibbon(const char* t, uint32_t fg) {
+    std::array<uint16_t, kRibbonW * kRibbonH> px = MakeRibbon();
+    for (int y = 0; y < kRibbonH; y++) {
+        for (int x = 0; x < kRibbonW; x++) {
+            if (RibbonTextAt(t, x, y)) {
+                px[y * kRibbonW + x] = Rgb565(fg);
+            } else if (RibbonTextAt(t, x - 1, y - 1)) {
+                px[y * kRibbonW + x] = Rgb565(kRibbonTextShadow);
+            }
+        }
+    }
+    return px;
+}
+
+constexpr uint32_t kRibbonTextColor = 0xE8F7FF;   // = the display's kColorText
+constexpr uint32_t kRibbonAlertColor = 0xFFD23F;  // = kColorYellow (TAMA needs care)
+inline constexpr char kRibbonHubText[] = "HUB";
+inline constexpr char kRibbonBackText[] = "< HUB";
+inline constexpr std::array<uint16_t, kRibbonW * kRibbonH> kRibbonHubPx =
+    MakeLabeledRibbon(kRibbonHubText, kRibbonTextColor);
+inline constexpr std::array<uint16_t, kRibbonW * kRibbonH> kRibbonBackPx =
+    MakeLabeledRibbon(kRibbonBackText, kRibbonTextColor);
+inline constexpr std::array<uint16_t, kRibbonW * kRibbonH> kRibbonBackAlertPx =
+    MakeLabeledRibbon(kRibbonBackText, kRibbonAlertColor);
+
+// The text (with its shadow) stays inside the red body: never on the tails,
+// the notch or the outline, on either label.
+constexpr bool RibbonTextInsideBody(const char* t) {
+    const int x0 = RibbonTextX0(t), x1 = x0 + RibbonTextWidth(t);  // shadow column = x1
+    return x0 > kRibbonBodyX0 && x1 < kRibbonW - 1 - kRibbonBodyX0 && kRibbonTextY0 > kRibbonBodyTop + 1 &&
+           kRibbonTextY0 + kRibbonTextH < kRibbonBodyBottom - 1 + 1;
+}
+static_assert(RibbonTextInsideBody(kRibbonHubText), "HUB fits the ribbon body");
+static_assert(RibbonTextInsideBody(kRibbonBackText), "< HUB fits the ribbon body");
+
 }  // namespace hub

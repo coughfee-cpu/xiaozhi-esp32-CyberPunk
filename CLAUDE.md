@@ -2305,6 +2305,36 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     - **`RPG hold:` underflow:** the pre-step panel read stamps a press after the tick's `now`;
       `controls::Since` clamps a start ahead of now to 0 (wrap-safe).
 
+68. **RPG v2 D.2: hero sheet key, SKILL slot feedback, baked `< HUB` label, drawer rebuild skip** (from
+    the PR #80 board photos on `map_1_1` at Lv 11 and its COM3 log). rpg.sav **v3, 320 bytes**, tama.sav v8,
+    NVS keys, hardware, power, audio, pinning, the lock sequence, `LCD_SLEEP_ON_LOCK` 0 and every control rect
+    of rule 58 untouched. Host-tested by `test_cyberdeck_pr_d2.py`.
+    - **Hero see-through:** asset side again. The save was a Lv 11 Novice, so `h_novice.bin` loaded (rule 59).
+      The hero sheets sit on a dark slate background (~34, 41, 49, noise <= 3), and `--tol 26` keyed the dark
+      hair, trousers and boots (12-30 levels away). Those gaps reach the cell edge, so D.1's `solid_subject`
+      (enclosed holes only) couldn't close them, and `hero_alpha.py` correctly read 0 enclosed holes. Hero strips
+      and tier cells now use `hero_mask`: tolerance `hero_tol` = border noise + 6 (>= 6, <= `--tol`), and the
+      sheet's drop shadow (a darker shade of the background) is keyed only in the bottom 14 % of the figure.
+      Mobs / NPCs / items keep `foreground_mask`. The firmware draw path (key blit, mirror, 800 ms blink) was
+      already right. The card needs a hero re-slice.
+    - **SKILL slot:** presses did reach the engine (`Mapper` press-down -> `Press::kSkill`), but a tap during
+      the cooldown was ignored and a cast with no mob in reach showed only the attack's swish. Now
+      `SkillTapOf` (pure): cast = MP spent + `EventType::kSkill` a `kSkillEvCast` (an energy burst in front of
+      the hero, magenta sparks, `Sfx::kCounter`, "<name>!"), never `kMiss`; recharging = `kSkillEvWait` +
+      "<name> ready in N.Ns" + a floating WAIT; short of MP = `kSkillEvNoMp` + "<name> needs N MP" + NO MP. The
+      slot shows `N.NS` while recharging, else the MP cost. Slot rect, the D-pad slide-to-JUMP and the
+      EVADE / ATTACK park rule are unchanged.
+    - **`< HUB` over the ribbon:** the ribbon's label was an LVGL label in the board font, taller than the
+      15 px body and wider than its 56 px, with overflow visible, so it spilled onto the tails. `hub_ribbon.h`
+      bakes the label into the pixels at compile time (3 x 5 glyphs at 2x + a 1 px shadow, `static_assert`ed
+      inside the body): `kRibbonHubPx`, `kRibbonBackPx`, `kRibbonBackAlertPx` (the yellow TAMA alert copy,
+      swapped with `lv_image_set_src`). 8 KB flash, no RAM. The 76 px hitbox and `BackDepth` are unchanged.
+    - **Drawer spikes:** every drawer tap cleared and recreated ~50 widgets; each sent a FULL-mode refresh
+      request (431-486). Tick now rebuilds only when `drawer::DrawerSignature` (page view + HP / MP / wallet /
+      level / ATK / class / tier + the SaveData bytes) changes; opening always builds. `RebuildDrawer` builds
+      with the drawer hidden (no requests), shows it once, runs `lv_obj_update_layout` in the tick, then
+      composes the canvas. `UI render spike` adds `(build N ms, M skipped)`.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2656,6 +2686,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   GEAR grid with your item sprites, 24 UI kit pieces on the HUD and drawer, a cached drawer canvas, drawer
   save debounce and the `RPG hold:` clamp. On-device check pending.
 
+- **RPG v2 D.2 (rule 68):** solid hero sprites (tight key on the dark hero sheets), a SKILL slot that always
+  answers (cast burst, WAIT / NO MP, seconds left), the `< HUB` label baked inside the ribbon, and drawer
+  rebuilds only on a real change. On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2725,6 +2759,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   - rule 62 is host-tested only (read `no-dir vx ... other 0` and `same N` on the board);
   - rule 66 is host-tested only: quest pacing, stat thresholds and skill numbers are paper / host
     balance; the drawer's kit window and skill frames need a look on the panel;
+  - rule 68 is host-tested only: the re-sliced heroes, the skill burst / WAIT feel and the drawer frame
+    times need a board run (read `UI render spike ... (build N ms, M skipped)`);
   - rule 67 is host-tested only: the canvas drawer's look / frame times, the box-scaled kit icons and
     bars, and the save debounce need a board run; the hero fix needs a re-slice of the hero strips;
   - rule 65 is host-tested only (read `RPG hold:` / `UI diag: RPG hero` lines; tier 1-3 look = the
