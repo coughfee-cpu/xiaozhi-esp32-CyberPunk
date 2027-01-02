@@ -180,7 +180,7 @@ def keep_main_subject(mask: Image.Image) -> Image.Image:
 
 
 def crisp_fit(img: Image.Image, mask: Image.Image, box: tuple[int, int], colors: int = 40,
-              anchor: str = "bottom") -> Image.Image:
+              anchor: str = "bottom", alpha_cut: int = 110) -> Image.Image:
     """Crop to the mask, fit inside box (aspect kept), crisp pixel-art reduce:
     median 3 (JPEG noise) -> area reduce -> unsharp -> palette snap (no dither).
     anchor 'bottom' puts the feet on the last row (heroes, mobs, NPCs)."""
@@ -199,7 +199,7 @@ def crisp_fit(img: Image.Image, mask: Image.Image, box: tuple[int, int], colors:
     bled.paste(rgb.filter(ImageFilter.MaxFilter(5)), (0, 0), ImageChops.subtract(halo, m))
     small = bled.resize((nw, nh), Image.Resampling.BOX)
     small = small.filter(ImageFilter.UnsharpMask(radius=1, percent=90, threshold=1))
-    alpha = m.resize((nw, nh), Image.Resampling.BOX).point(lambda v: 255 if v >= 110 else 0)
+    alpha = m.resize((nw, nh), Image.Resampling.BOX).point(lambda v: 255 if v >= alpha_cut else 0)
     if colors > 0:
         pal = small.quantize(colors=colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
         small = pal.convert("RGB")
@@ -467,13 +467,17 @@ UI_KIT = [
 ]
 
 
-def edge_keyed_mask(crop: Image.Image, tol: int) -> Image.Image:
+def edge_keyed_mask(crop: Image.Image, tol: int, erode: bool = True) -> Image.Image:
     """L mask of a UI element: 0 = the background connected to the crop border
     (flood fill from every border pixel within `tol` of the border colour), 255
-    = the art, including dark areas the art encloses (no see-through holes)."""
+    = the art, including dark areas the art encloses (no see-through holes).
+    The sheet's navy is flat, so a tight `tol` keeps dark stone / slate art
+    that touches it opaque; `erode` drops the 1 px JPEG halo (icons)."""
     rgb = crop.convert("RGB").filter(ImageFilter.MedianFilter(3))  # JPEG blocks
     bg = border_color(rgb)
-    fg = foreground_mask(rgb, bg, tol)  # 255 = differs from the background
+    diff = ImageChops.difference(rgb, Image.new("RGB", rgb.size, bg))
+    r, g, b = diff.split()
+    fg = ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v > tol else 0)
     w, h = fg.size
     work = fg.copy()
     for x in range(w):
@@ -485,8 +489,26 @@ def edge_keyed_mask(crop: Image.Image, tol: int) -> Image.Image:
             if work.getpixel((x, y)) == 0:
                 ImageDraw.floodfill(work, (x, y), 128, thresh=0)
     mask = work.point(lambda v: 0 if v == 128 else 255)
-    # Tight edges: one erode drops the 1 px navy halo JPEG leaves around the art.
-    return mask.filter(ImageFilter.MinFilter(3))
+    return mask.filter(ImageFilter.MinFilter(3)) if erode else mask
+
+
+def despeckle(spr: Image.Image, min_neighbours: int = 2) -> Image.Image:
+    """Clear opaque pixels with fewer than `min_neighbours` opaque 8-neighbours
+    (JPEG specks left around a glyph after keying)."""
+    a = spr.getchannel("A").load()
+    w, h = spr.size
+    drop = []
+    for y in range(h):
+        for x in range(w):
+            if a[x, y] == 0:
+                continue
+            n = sum(1 for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                    if (dx or dy) and 0 <= x + dx < w and 0 <= y + dy < h and a[x + dx, y + dy] > 0)
+            if n < min_neighbours:
+                drop.append((x, y))
+    for x, y in drop:
+        spr.putpixel((x, y), (0, 0, 0, 0))
+    return spr
 
 
 def slice_ui(sheet: Image.Image, box: tuple[int, int, int, int], size: tuple[int, int], mode: str,
@@ -495,9 +517,13 @@ def slice_ui(sheet: Image.Image, box: tuple[int, int, int, int], size: tuple[int
     if mode == "icon":  # the glyph inside a round button: its centre, face keyed
         cx, cy, r = (x0 + x1) // 2, (y0 + y1) // 2, int(min(x1 - x0, y1 - y0) * 0.31)
         x0, y0, x1, y1 = cx - r, cy - r, cx + r, cy + r
+        crop = sheet.crop((x0, y0, x1, y1))
+        mask = edge_keyed_mask(crop, tol, erode=True)
+        return despeckle(crisp_fit(crop, mask, size, colors=32, anchor="centre"))
+    # Frames, panels, bars, markers: tight key on the flat navy, keep thin trim.
     crop = sheet.crop((max(0, x0 - 2), max(0, y0 - 2), min(sheet.width, x1 + 2), min(sheet.height, y1 + 2)))
-    mask = edge_keyed_mask(crop, tol)
-    return crisp_fit(crop, mask, size, colors=32, anchor="centre")
+    mask = edge_keyed_mask(crop, min(tol, 16), erode=False)
+    return crisp_fit(crop, mask, size, colors=48, anchor="centre", alpha_cut=72)
 
 
 def rarity_for(n: int) -> str:
