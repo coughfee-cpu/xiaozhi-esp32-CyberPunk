@@ -2274,7 +2274,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     `test_cyberdeck_pr_d1.py`.
     - **Hero washed out:** asset side. The slicer keyed every pixel of the sheet's border colour, so
       enclosed body areas of the same colour became transparent. `slice_rpg_sheets.solid_subject` fills
-      every enclosed hole of the subject mask (strips and tier cells). `UI diag: RPG hero` adds
+      every enclosed hole of the subject mask (strips and tier cells), at full size and again on the final
+      48 px alpha (the 6x reduce closes thin arm / torso gaps into new enclosed holes). `UI diag: RPG hero` adds
       `alpha 1-bit mask, f0 opaque N px, holes H` (`cache::FrameAlpha`; `(re-slice)` above 8). The
       renderer (key blit, 800 ms blink, strip pick) was already right.
     - **SKILL:** `progress::BindStateOf` (passive / learn first / set / equipped), `CanUnbind`,

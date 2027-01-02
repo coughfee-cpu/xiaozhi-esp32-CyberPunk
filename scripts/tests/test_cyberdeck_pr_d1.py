@@ -382,6 +382,33 @@ class PrD1SlicerTest(unittest.TestCase):
         self.assertEqual(out.getpixel((10, 10)), 255)
         self.assertEqual(out.getpixel((1, 1)), 0)
 
+    def test_strip_has_no_holes_after_reduce(self):
+        # A body with a thin gap open to the outside at full size (3 px channel):
+        # the 6x reduce closes the channel; the final alpha must still be solid.
+        try:
+            from PIL import Image, ImageDraw
+        except ImportError:
+            raise unittest.SkipTest("Pillow not installed")
+        sys.path.insert(0, str(SCRIPTS))
+        try:
+            import slice_rpg_sheets as sl
+        finally:
+            sys.path.pop(0)
+        frames, fw, fh = 2, 288, 300
+        sheet = Image.new("RGB", (fw * frames, fh), (20, 24, 60))
+        d = ImageDraw.Draw(sheet)
+        for f in range(frames):
+            x0 = f * fw
+            d.rectangle((x0 + 60, 20, x0 + 228, 290), fill=(200, 160, 120))
+            d.rectangle((x0 + 100, 80, x0 + 180, 200), fill=(20, 24, 60))   # sheet-coloured pocket
+            d.rectangle((x0 + 139, 20, x0 + 141, 80), fill=(20, 24, 60))    # 3 px channel to the top
+        strip = sl.slice_strip(sheet, frames, 26)
+        a = strip.getchannel("A")
+        for f in range(frames):
+            fr = a.crop((f * sl.HERO_FRAME, 0, (f + 1) * sl.HERO_FRAME, sl.HERO_FRAME))
+            filled = sl.solid_subject(fr)
+            self.assertEqual(list(fr.getdata()), list(filled.getdata()), "frame %d has enclosed holes" % f)
+
     def test_hero_strips_use_solid(self):
         text = (SCRIPTS / "slice_rpg_sheets.py").read_text(encoding="utf-8")
         self.assertIn("def solid_subject(", text)
