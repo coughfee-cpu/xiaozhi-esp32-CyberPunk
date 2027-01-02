@@ -134,6 +134,29 @@ def foreground_mask(img: Image.Image, bg: tuple[int, int, int], tol: int) -> Ima
     return m
 
 
+def solid_subject(mask: Image.Image) -> Image.Image:
+    """PR D.1: only the EXTERIOR background is transparent. foreground_mask keys
+    every pixel near the sheet colour, so dark clothing / shading inside the
+    outline (navy coats on a navy sheet) punched see-through holes into the body
+    (the washed-out hero). Every transparent area that doesn't reach the cell
+    border is filled back in: a big dark coat is exactly such an area, so there
+    is no size limit (a true enclosed gap shows the sheet colour instead)."""
+    if mask.getbbox() is None:
+        return mask
+    w, h = mask.size
+    work = mask.point(lambda v: 0 if v else 255)  # 255 = transparent
+    for x in range(w):
+        for y in (0, h - 1):
+            if work.getpixel((x, y)) == 255:
+                ImageDraw.floodfill(work, (x, y), 128, thresh=0)
+    for y in range(h):
+        for x in (0, w - 1):
+            if work.getpixel((x, y)) == 255:
+                ImageDraw.floodfill(work, (x, y), 128, thresh=0)
+    # work: 128 exterior, 255 enclosed, 0 subject -> opaque unless exterior
+    return work.point(lambda v: 0 if v == 128 else 255)
+
+
 def components(mask: Image.Image, step: int) -> list[tuple[int, tuple[int, int, int, int]]]:
     """Connected components of a mask sampled every `step` px: (area, bbox in full px)."""
     w, h = mask.size
@@ -212,9 +235,12 @@ def crisp_fit(img: Image.Image, mask: Image.Image, box: tuple[int, int], colors:
     return out
 
 
-def slice_cell(cell: Image.Image, box: tuple[int, int], tol: int, colors: int, anchor: str) -> Image.Image:
+def slice_cell(cell: Image.Image, box: tuple[int, int], tol: int, colors: int, anchor: str,
+               solid: bool = False) -> Image.Image:
     bg = border_color(cell)
     mask = keep_main_subject(foreground_mask(cell, bg, tol))
+    if solid:  # PR D.1: heroes keep every pixel inside their outline
+        mask = solid_subject(mask)
     return crisp_fit(cell, mask, box, colors, anchor)
 
 
@@ -236,7 +262,7 @@ def slice_strip(sheet: Image.Image, frames: int, tol: int, colors: int = 48,
     `content` (40 x 48) centred in each square frame."""
     cw = sheet.width / frames
     cells = [sheet.crop((round(i * cw), 0, round((i + 1) * cw), sheet.height)) for i in range(frames)]
-    masks = [keep_main_subject(foreground_mask(c, border_color(c), tol)) for c in cells]
+    masks = [solid_subject(keep_main_subject(foreground_mask(c, border_color(c), tol))) for c in cells]
     boxes = [m.getbbox() for m in masks if m.getbbox() is not None]
     out = Image.new("RGBA", (frame * frames, frame), (0, 0, 0, 0))
     if not boxes:
@@ -582,7 +608,7 @@ class Exporter:
             if sheet is None:
                 continue
             for i, (_, _, cell) in enumerate(grid_cells(sheet, 4, 1)):
-                spr = slice_cell(cell, HERO_SIZE, self.tol, 40, "bottom")
+                spr = slice_cell(cell, HERO_SIZE, self.tol, 40, "bottom", solid=True)
                 data = encode_rpgs(spr)
                 self.save(f"hero/h_{cls}_{i}.bin", spr, data)
                 if f"h_{cls}_{i}" == NOVICE_FROM:

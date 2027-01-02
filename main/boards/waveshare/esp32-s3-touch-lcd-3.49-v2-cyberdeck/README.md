@@ -1014,8 +1014,14 @@ and PR D redoes the drawer (equipment UI). Asset contract: [`docs/RPG_V2_ASSET_S
   the top middle shows the tracked quest (tap: the quest log with ACTIVE / AVAIL / DONE, ACCEPT,
   TURN IN, TRACK, ABANDON). Up to 4 active quests.
 - **UI kit** (optional): `ui/*.bin` sliced from your own `ui_02_panel_kit.jpg`
-  (`scripts/slice_rpg_sheets.py --only ui`) skins the drawer window, the NPC markers, the skill frames
-  and the JUMP / EVADE / ATTACK / HP / MENU icons; without it everything is drawn the built-in way.
+  (`scripts/slice_rpg_sheets.py --only ui`) skins the drawer window, steel buttons / cards, the GEAR
+  grid, banners, the NPC markers, the skill frames, the HP / MP / XP bars, the coin / pouch / star
+  icons and every HUD / tab icon (24 pieces; the 4 `pf_*` tiles are for a later update); without it
+  everything is drawn the built-in way.
+- **Drawer (PR D.1)**: GEAR is a 4 × 3 grid (12 a page, `n/N >` pages) with your `items/w_*.bin`
+  sprites and a detail card; SKILL shows 4 skills a page with LEARN, a bind button (SET ON SKILL /
+  EQUIPPED: tap again to go back to the class skill / LEARN FIRST / PASSIVE) and RESET SKILLS.
+  Drawer taps save 2.5 s after the last tap, or when you close the drawer.
 
 **Screen (PR C).** The whole 640 × 150 view is the map; the hero's feet line is y 112 and the
 controls are drawn in the band below and at the sides (every hit box is at least 44 × 44 px, none

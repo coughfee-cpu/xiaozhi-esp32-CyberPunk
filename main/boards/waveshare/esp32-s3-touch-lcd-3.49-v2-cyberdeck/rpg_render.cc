@@ -1063,6 +1063,221 @@ void CenterText(uint16_t* frame, const Rect& r, const char* text, uint16_t color
 
 }  // namespace
 
+// ============================================================ PR D.1 UI kit
+// Drawn once into the drawer canvas (frame_) per rebuild, or pre-scaled once
+// for the HUD: nothing here runs per pixel per frame except DrawKitBar's
+// column copies (92 x 10 px x 3 bars).
+
+void FitSize(int sw, int sh, int max_w, int max_h, int* dw, int* dh) {
+    if (sw <= 0 || sh <= 0 || max_w <= 0 || max_h <= 0) {
+        *dw = *dh = 0;
+        return;
+    }
+    if (sw * max_h <= sh * max_w) {  // height-bound
+        *dh = max_h;
+        *dw = std::max(1, sw * max_h / sh);
+    } else {
+        *dw = max_w;
+        *dh = std::max(1, sh * max_w / sw);
+    }
+}
+
+Img ScaleBox(const Img& src, uint16_t* dst, int dw, int dh) {
+    Img out;
+    if (!src.ok() || dst == nullptr || dw <= 0 || dh <= 0) return out;
+    const int stride = src.stride > 0 ? src.stride : src.w;
+    for (int y = 0; y < dh; y++) {
+        // Source span [sy0, sy1) in 1/256 px.
+        const int sy0 = y * src.h * 256 / dh, sy1 = (y + 1) * src.h * 256 / dh;
+        for (int x = 0; x < dw; x++) {
+            const int sx0 = x * src.w * 256 / dw, sx1 = (x + 1) * src.w * 256 / dw;
+            uint32_t r = 0, g = 0, b = 0, opaque = 0, total = 0;
+            for (int yy = sy0 >> 8; yy < src.h && (yy << 8) < sy1; yy++) {
+                const int wy = std::min(sy1, (yy + 1) << 8) - std::max(sy0, yy << 8);
+                for (int xx = sx0 >> 8; xx < src.w && (xx << 8) < sx1; xx++) {
+                    const int wx = std::min(sx1, (xx + 1) << 8) - std::max(sx0, xx << 8);
+                    const uint32_t wgt = static_cast<uint32_t>(wx * wy);
+                    total += wgt;
+                    const uint16_t c = src.px[yy * stride + xx];
+                    if (c == art::kKey) continue;
+                    opaque += wgt;
+                    r += (c >> 11) * wgt;
+                    g += ((c >> 5) & 63) * wgt;
+                    b += (c & 31) * wgt;
+                }
+            }
+            uint16_t v = art::kKey;
+            if (total > 0 && opaque * 2 >= total) {
+                v = static_cast<uint16_t>(((r / opaque) << 11) | ((g / opaque) << 5) | (b / opaque));
+                if (v == art::kKey) v ^= 1;
+            }
+            dst[y * dw + x] = v;
+        }
+    }
+    out.px = dst;
+    out.w = dw;
+    out.h = dh;
+    out.stride = dw;
+    return out;
+}
+
+void SwapRedBlue(uint16_t* px, int count) {
+    for (int i = 0; i < count; i++) {
+        const uint16_t c = px[i];
+        if (c == art::kKey) continue;
+        uint16_t v = static_cast<uint16_t>(((c & 31) << 11) | (c & 0x07E0) | (c >> 11));
+        if (v == art::kKey) v ^= 1;
+        px[i] = v;
+    }
+}
+
+void BlitCentered(uint16_t* frame, const Img& img, const controls::Rect& r) {
+    if (!img.ok()) return;
+    Blit(frame, kLaneW, kLaneH, img, r.x + (r.w - img.w) / 2, r.y + (r.h - img.h) / 2, 1, false);
+}
+
+void FillRect(uint16_t* frame, int x, int y, int w, int h, uint16_t c) { Fill(frame, x, y, x + w - 1, y + h - 1, c); }
+void DarkenRect(uint16_t* frame, int x, int y, int w, int h, int level) {
+    Darken(frame, x, y, x + w - 1, y + h - 1, level);
+}
+void OutlineRect(uint16_t* frame, int x, int y, int w, int h, int t, uint16_t c) {
+    for (int i = 0; i < t; i++) {
+        Fill(frame, x + i, y + i, x + w - 1 - i, y + i, c);
+        Fill(frame, x + i, y + h - 1 - i, x + w - 1 - i, y + h - 1 - i, c);
+        Fill(frame, x + i, y + i, x + i, y + h - 1 - i, c);
+        Fill(frame, x + w - 1 - i, y + i, x + w - 1 - i, y + h - 1 - i, c);
+    }
+}
+
+void DrawSteel(uint16_t* frame, const Img& steel, int x, int y, int w, int h, Chrome state, uint16_t edge) {
+    if (steel.ok() && w >= 2 * kSteelCorner + 2 && h >= 2 * kSteelCorner + 2) {
+        DrawNineSlice(frame, kLaneW, kLaneH, steel, kSteelCorner, x, y, w, h);
+    } else if (steel.ok() && h >= 12 && w >= 12) {
+        // Too small for the rivets: the steel's plain middle + its dark rim.
+        const int stride = steel.stride > 0 ? steel.stride : steel.w;
+        const uint16_t mid = steel.px[(steel.h / 2) * stride + steel.w / 2];
+        const uint16_t rim = steel.px[(steel.h / 2) * stride + 1];
+        FillRect(frame, x, y, w, h, mid != art::kKey ? mid : art::Rgb(0x2A3142));
+        OutlineRect(frame, x, y, w, h, 1, rim != art::kKey ? rim : art::Rgb(0x0B0F1E));
+    } else {
+        FillRect(frame, x, y, w, h, art::Rgb(0x141A2E));
+        OutlineRect(frame, x, y, w, h, 1, art::Rgb(0x3A4666));
+    }
+    // Buttons / tabs: a dark face inside the riveted rim (text stays readable);
+    // kPlate keeps the steel face (cards, portrait boxes).
+    if (state != Chrome::kPlate) {
+        const uint32_t face = state == Chrome::kActive ? 0x1A2238 : state == Chrome::kEquipped ? 0x0D3A44 : 0x10162A;
+        FillRect(frame, x + 4, y + 4, w - 8, h - 8, art::Rgb(face));
+    }
+    if (state == Chrome::kDisabled) DarkenRect(frame, x + 2, y + 2, w - 4, h - 4, 1);
+    if (edge != 0) OutlineRect(frame, x + 3, y + 3, w - 6, h - 6, state == Chrome::kSelected ? 2 : 1, edge);
+}
+
+void DrawGridFrame(uint16_t* frame, const Img& grid, int x, int y, int w, int h) {
+    if (!grid.ok()) {
+        FillRect(frame, x, y, w, h, art::Rgb(0x0B0F1E));
+        OutlineRect(frame, x, y, w, h, 2, art::Rgb(0x6B5A2A));
+        return;
+    }
+    const int stride = grid.stride > 0 ? grid.stride : grid.w;
+    // Fill the inside with the colour between the slots, then the ornate rim.
+    const uint16_t gap = grid.px[(kSlotSrc.y + kSlotSrc.h / 2) * stride + kSlotSrc.x + kSlotSrc.w];
+    FillRect(frame, x, y, w, h, gap != art::kKey ? gap : art::Rgb(0x0B0F1E));
+    const int c = kGridCorner;
+    for (int dy = 0; dy < h; dy++) {
+        const int py = y + dy;
+        if (py < 0 || py >= kLaneH) continue;
+        const bool top = dy < c, bottom = dy >= h - c;
+        for (int dx = 0; dx < w; dx++) {
+            const bool left = dx < c, right = dx >= w - c;
+            if (!top && !bottom && !left && !right) {
+                dx = w - c - 1;  // skip the inside
+                continue;
+            }
+            const int px = x + dx;
+            if (px < 0 || px >= kLaneW) continue;
+            const int sx = left ? dx : right ? grid.w - (w - dx) : c + 2;
+            const int sy = top ? dy : bottom ? grid.h - (h - dy) : c + 2;
+            const uint16_t v = grid.px[sy * stride + sx];
+            if (v != art::kKey) frame[py * kLaneW + px] = v;
+        }
+    }
+}
+
+void DrawSlot(uint16_t* frame, const Img& grid, int x, int y, Chrome state, uint16_t rarity) {
+    if (grid.ok() && grid.w >= kSlotSrc.x + kSlotSrc.w && grid.h >= kSlotSrc.y + kSlotSrc.h) {
+        Img tile;
+        const int stride = grid.stride > 0 ? grid.stride : grid.w;
+        tile.px = grid.px + kSlotSrc.y * stride + kSlotSrc.x;
+        tile.w = kSlotSrc.w;
+        tile.h = kSlotSrc.h;
+        tile.stride = stride;
+        Blit(frame, kLaneW, kLaneH, tile, x, y, 2, false);
+    } else {
+        FillRect(frame, x, y, kSlotPx, kSlotPx, art::Rgb(0x141A2E));
+        OutlineRect(frame, x, y, kSlotPx, kSlotPx, 1, art::Rgb(0x3A4666));
+    }
+    if (rarity != 0) FillRect(frame, x + 8, y + kSlotPx - 5, kSlotPx - 16, 2, rarity);  // rarity beam
+    if (state == Chrome::kSelected) OutlineRect(frame, x, y, kSlotPx, kSlotPx, 2, kWhite);
+    if (state == Chrome::kEquipped) OutlineRect(frame, x + 1, y + 1, kSlotPx - 2, kSlotPx - 2, 1, kCyan);
+    if (state == Chrome::kDisabled) DarkenRect(frame, x + 3, y + 3, kSlotPx - 6, kSlotPx - 6, 1);
+}
+
+void DrawBanner(uint16_t* frame, const Img& banner, int x, int y, int w) {
+    if (!banner.ok() || w < 2 * kBannerEnd + 2) {
+        FillRect(frame, x, y + 2, w, 14, art::Rgb(0x8E1B22));
+        OutlineRect(frame, x, y + 2, w, 14, 1, art::Rgb(0x3A0A0E));
+        return;
+    }
+    const int stride = banner.stride > 0 ? banner.stride : banner.w;
+    const int mid0 = kBannerEnd, mid_w = banner.w - 2 * kBannerEnd;
+    for (int dy = 0; dy < banner.h; dy++) {
+        const int py = y + dy;
+        if (py < 0 || py >= kLaneH) continue;
+        for (int dx = 0; dx < w; dx++) {
+            const int px = x + dx;
+            if (px < 0 || px >= kLaneW) continue;
+            const int sx = dx < kBannerEnd ? dx : dx >= w - kBannerEnd ? banner.w - (w - dx) : mid0 + (dx - kBannerEnd) % mid_w;
+            const uint16_t v = banner.px[dy * stride + sx];
+            if (v != art::kKey) frame[py * kLaneW + px] = v;
+        }
+    }
+}
+
+void BuildBar(const Img& src, uint16_t* full_px, uint16_t* empty_px, int w, int h, Img* full, Img* empty) {
+    *full = ScaleBox(src, full_px, w, h);
+    *empty = Img{};
+    if (!full->ok() || empty_px == nullptr) return;
+    memcpy(empty_px, full_px, sizeof(uint16_t) * w * h);
+    // The tube's inside: between the end caps, the middle 60 % of the height.
+    const int y0 = h / 5, y1 = h - h / 5;
+    for (int y = y0; y < y1; y++) {
+        for (int x = BarFillX0(w); x < BarFillX1(w); x++) {
+            uint16_t& c = empty_px[y * w + x];
+            if (c != art::kKey) c = static_cast<uint16_t>((c >> 2) & 0x39E7);
+        }
+    }
+    empty->px = empty_px;
+    empty->w = w;
+    empty->h = h;
+    empty->stride = w;
+}
+
+void DrawKitBar(uint16_t* frame, const Img& full, const Img& empty, int x, int y, int value, int max) {
+    if (!full.ok() || !empty.ok()) return;
+    const int fill = BarFillColumn(full.w, value, max);
+    for (int dy = 0; dy < full.h; dy++) {
+        const int py = y + dy;
+        if (py < 0 || py >= kLaneH) continue;
+        for (int dx = 0; dx < full.w; dx++) {
+            const int px = x + dx;
+            if (px < 0 || px >= kLaneW) continue;
+            const uint16_t v = (dx < fill ? full : empty).px[dy * full.w + dx];
+            if (v != art::kKey) frame[py * kLaneW + px] = v;
+        }
+    }
+}
+
 bool IconFits(const Img& icon, const controls::Rect& area) {
     return icon.ok() && icon.w <= area.w && icon.h <= area.h;
 }
@@ -1123,6 +1338,7 @@ void ComposeHud(uint16_t* frame, const HudState& h, const LaneAssets& a) {
     snprintf(text, sizeof(text), "%lu CR", static_cast<unsigned long>(std::min<uint32_t>(h.wallet, 9999999u)));
     const int cr_w = TextWidth(text, 1);
     DrawText(frame, kLaneW, kLaneH, kLaneW - 4 - cr_w, 7, text, kGreen, 1);
+    if (a.wallet_coin.ok()) Blit(frame, kLaneW, kLaneH, a.wallet_coin, kLaneW - 6 - cr_w - a.wallet_coin.w, 6, 1, false);
     snprintf(text, sizeof(text), "LV%d", std::clamp(h.level, 1, 999));
     DrawText(frame, kLaneW, kLaneH, kLaneW - 10 - cr_w - level_w, 3, text, kYellow, 2);
     if (h.buff) Fill(frame, kLaneW - 16 - cr_w - level_w, 6, kLaneW - 13 - cr_w - level_w, 9, kGreen);
@@ -1179,16 +1395,26 @@ void ComposeHud(uint16_t* frame, const HudState& h, const LaneAssets& a) {
     // ---- bars (a darkened plate keeps them readable on a bright map)
     const Rect& b = controls::kBars;
     Darken(frame, b.x - 2, b.y - 2, b.x + b.w + 1, b.y + b.h + 1, 1);
-    DrawText(frame, kLaneW, kLaneH, b.x, b.y + 1, "HP", kRed, 1);
-    DrawText(frame, kLaneW, kLaneH, b.x, b.y + 11, "MP", art::Rgb(0x3FA9FF), 1);
-    DrawText(frame, kLaneW, kLaneH, b.x, b.y + 21, "XP", kYellow, 1);
-    const int bx = b.x + 14, bw = b.w - 14;
-    HudBar(frame, bx, b.y + 1, bw, h.hp, std::max(1, h.max_hp), h.hp * 4 <= h.max_hp ? art::Rgb(0xFF9F1C) : art::Rgb(0xE53935),
-           art::Rgb(0xFF8A80));
-    HudBar(frame, bx, b.y + 11, bw, h.mp, std::max(1, h.max_mp), art::Rgb(0x1E88E5), art::Rgb(0x82B1FF));
-    HudBar(frame, bx, b.y + 21, bw, static_cast<int>(std::min<uint32_t>(h.exp, 1u << 30)),
-           static_cast<int>(std::min<uint32_t>(std::max<uint32_t>(1, h.exp_next), 1u << 30)), art::Rgb(0xF9A825),
-           art::Rgb(0xFFE082));
+    if (a.bar_full[0].ok() && a.bar_full[1].ok() && a.bar_full[2].ok()) {
+        // PR D.1: the kit's ornate HP / MP / XP tubes (pre-scaled to 92 x 10 once):
+        // full columns up to the value, the darkened copy after it.
+        DrawKitBar(frame, a.bar_full[0], a.bar_empty[0], b.x, b.y, h.hp, std::max(1, h.max_hp));
+        DrawKitBar(frame, a.bar_full[1], a.bar_empty[1], b.x, b.y + 10, h.mp, std::max(1, h.max_mp));
+        DrawKitBar(frame, a.bar_full[2], a.bar_empty[2], b.x, b.y + 20,
+                   static_cast<int>(std::min<uint32_t>(h.exp, 1u << 30)),
+                   static_cast<int>(std::min<uint32_t>(std::max<uint32_t>(1, h.exp_next), 1u << 30)));
+    } else {
+        DrawText(frame, kLaneW, kLaneH, b.x, b.y + 1, "HP", kRed, 1);
+        DrawText(frame, kLaneW, kLaneH, b.x, b.y + 11, "MP", art::Rgb(0x3FA9FF), 1);
+        DrawText(frame, kLaneW, kLaneH, b.x, b.y + 21, "XP", kYellow, 1);
+        const int bx = b.x + 14, bw = b.w - 14;
+        HudBar(frame, bx, b.y + 1, bw, h.hp, std::max(1, h.max_hp), h.hp * 4 <= h.max_hp ? art::Rgb(0xFF9F1C) : art::Rgb(0xE53935),
+               art::Rgb(0xFF8A80));
+        HudBar(frame, bx, b.y + 11, bw, h.mp, std::max(1, h.max_mp), art::Rgb(0x1E88E5), art::Rgb(0x82B1FF));
+        HudBar(frame, bx, b.y + 21, bw, static_cast<int>(std::min<uint32_t>(h.exp, 1u << 30)),
+               static_cast<int>(std::min<uint32_t>(std::max<uint32_t>(1, h.exp_next), 1u << 30)), art::Rgb(0xF9A825),
+               art::Rgb(0xFFE082));
+    }
     // ---- quick bar: SKILL, HP, MP, MENU (icon above, micro text below: never overlapping)
     for (int i = 0; i < controls::kSlots; i++) {
         const Control c = controls::kSlotControl[i];
@@ -1217,21 +1443,35 @@ void ComposeHud(uint16_t* frame, const HudState& h, const LaneAssets& a) {
         SquareSkin(frame, skin, on, cd);
         const uikit::Id kid = c == Control::kHpPotion ? uikit::kBtnPotion : c == Control::kMenu ? uikit::kBtnBag : uikit::kCount;
         const Rect area = controls::SlotIconArea(skin);
-        BlitFit(frame, kid != uikit::kCount ? kit_or(kid, ic, area) : icon(ic), area, on ? 1 : 0, dim);
+        // PR D.1: the kit icon pre-scaled to this area (gears, potion, blue potion,
+        // bag); PR D only used a kit icon that fit unscaled, which none did.
+        const Img& kit_slot = a.hud_slot[i];
+        BlitFit(frame, kit_slot.ok() ? kit_slot : kid != uikit::kCount ? kit_or(kid, ic, area) : icon(ic), area,
+                on ? 1 : 0, dim);
         CenterText(frame, controls::SlotTextArea(skin), text, tc);
         if (c == Control::kMenu && h.badge) Fill(frame, skin.x + skin.w - 7, skin.y + 3, skin.x + skin.w - 4, skin.y + 6, kYellow);
     }
     // ---- action buttons (round, icon only)
     const int evade_cd = h.evade_cd > 0 ? h.evade_cd * 1000 / std::max(1, h.evade_cd_max) : 0;
     RoundSkin(frame, controls::kJumpSkin, kGlowJump, pressed(Control::kJump), 0, h.airborne && h.double_jump);
-    BlitFit(frame, kit_or(uikit::kBtnJump, art::UiIcon::kJump, controls::InnerOf(controls::kJumpSkin, true)),
+    BlitFit(frame, a.hud_act[0].ok() ? a.hud_act[0] : kit_or(uikit::kBtnJump, art::UiIcon::kJump, controls::InnerOf(controls::kJumpSkin, true)),
             controls::InnerOf(controls::kJumpSkin, true), pressed(Control::kJump) ? 1 : 0, false);
     RoundSkin(frame, controls::kEvadeSkin, kGlowEvade, pressed(Control::kEvade), evade_cd, false);
-    BlitFit(frame, kit_or(uikit::kBtnEvade, art::UiIcon::kEvade, controls::InnerOf(controls::kEvadeSkin, true)),
+    BlitFit(frame, a.hud_act[1].ok() ? a.hud_act[1] : kit_or(uikit::kBtnEvade, art::UiIcon::kEvade, controls::InnerOf(controls::kEvadeSkin, true)),
             controls::InnerOf(controls::kEvadeSkin, true), pressed(Control::kEvade) ? 1 : 0, evade_cd > 0);
     RoundSkin(frame, controls::kAttackSkin, kGlowAttack, pressed(Control::kAttack), 0, false);
-    BlitFit(frame, kit_or(uikit::kBtnSword, art::UiIcon::kSword, controls::InnerOf(controls::kAttackSkin, true)),
+    BlitFit(frame, a.hud_act[2].ok() ? a.hud_act[2] : kit_or(uikit::kBtnSword, art::UiIcon::kSword, controls::InnerOf(controls::kAttackSkin, true)),
             controls::InnerOf(controls::kAttackSkin, true), pressed(Control::kAttack) ? 1 : 0, false);
+    // PR D.1: the kit's red ribbon with a big moment (LEVEL UP, CLASS ADVANCED,
+    // QUEST COMPLETE) under the quest pill for ~1.8 s.
+    if (h.banner != nullptr && h.banner[0] != 0) {
+        const int tw = TextWidth(h.banner, 2);
+        const int bw = std::max(120, tw + 2 * kBannerEnd + 8);
+        const int bx = (kLaneW - bw) / 2, by = 48;
+        DrawBanner(frame, a.kit[uikit::kBanner], bx, by, bw);
+        DrawText(frame, kLaneW, kLaneH, (kLaneW - tw) / 2 + 1, by + 5, h.banner, art::Rgb(0x3A0A0E), 2);
+        DrawText(frame, kLaneW, kLaneH, (kLaneW - tw) / 2, by + 4, h.banner, kWhite, 2);
+    }
 }
 
 }  // namespace rpg::render

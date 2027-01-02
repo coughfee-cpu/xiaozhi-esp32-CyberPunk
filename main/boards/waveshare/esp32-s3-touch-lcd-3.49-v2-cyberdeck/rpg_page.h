@@ -29,6 +29,13 @@ public:
     bool in_combat() const { return combat_; }
     int fx_live() const { return fx_.Live(); }               // PR #76 render spike diag
     int particles_live() const { return fx_.parts.Live(); }
+    // PR D.1 render spike diag: the drawer is open / was rebuilt since the last ask.
+    bool drawer_open() const { return drawer_open_; }
+    bool TakeDrawerBuilt() {
+        const bool b = drawer_built_;
+        drawer_built_ = false;
+        return b;
+    }
     // PR #54: the display allows the idle throttle (wake word listening, no
     // touch for 5 s); the page adds its own conditions (no combat, not
     // walking, no held direction, no effects, drawer closed).
@@ -78,8 +85,23 @@ private:
         // PR D
         kActClassSel, kActQuestSel, kActQuestFilter, kActQuestAccept, kActQuestTurnIn, kActQuestAbandon,
         kActQuestTrack, kActQuestGo, kActSkillSel, kActSkillLearn, kActSkillEquip, kActSkillReset, kActResetAp,
-        kActShowAll
+        kActShowAll,
+        // PR D.1
+        kActGearPage, kActSkillPage
     };
+    // PR D.1 drawer canvas: every piece of drawer chrome is drawn into frame_
+    // (the view image under the drawer; Tick doesn't compose while it is open)
+    // once per rebuild by ComposeDrawerCanvas; the LVGL widgets on top are
+    // transparent hit areas + labels only.
+    enum class CKind : uint8_t { kSteel, kGrid, kSlot, kBanner, kTabIcon, kKitIcon, kItem, kItemBig, kDot, kInset };
+    struct ChromeBox {
+        int16_t x = 0, y = 0, w = 0, h = 0;
+        CKind kind = CKind::kSteel;
+        rpg::render::Chrome state = rpg::render::Chrome::kNormal;
+        uint16_t color = 0;   // edge / rarity / dot colour (RGB565, 0 = none)
+        uint16_t arg = 0;     // tab icon index, kit id or item key
+    };
+    static constexpr int kMaxChrome = 64;
     enum class QuestView : uint8_t { kActive = 0, kAvailable, kDone };
 
     static void OnLaneEvent(lv_event_t* e);
@@ -95,16 +117,25 @@ private:
     void BuildStats();
     void BuildSkill();
     void BuildQuest();
-    void BuildKitFrames();  // PR D: UI kit skill frames on the row colour (once)
-    void DrawDrawerBackdrop();  // PR D: the UI kit window into frame_ behind the drawer
     lv_obj_t* BarButton(int x, int w, const char* text, uint32_t color, uint8_t action, int arg, bool enabled);
+    // PR D.1: a fixed drawer button: steel chrome on the canvas + a transparent
+    // LVGL hit area with its label (no bg / radius drawn by LVGL).
+    lv_obj_t* CanvasButton(int x, int y, int w, int h, const char* text, uint32_t color, uint8_t action, int arg,
+                           rpg::render::Chrome state, uint32_t edge);
+    lv_obj_t* CanvasLabel(int x, int y, int w, const char* text, uint32_t color);
+    lv_obj_t* HitArea(int x, int y, int w, int h, uint8_t action, int arg);
+    void AddChrome(CKind kind, int x, int y, int w, int h, rpg::render::Chrome state = rpg::render::Chrome::kNormal,
+                   uint16_t color = 0, uint16_t arg = 0);
+    void ComposeDrawerCanvas();  // window + chrome + item sprites into frame_
+    void ShowBanner(const char* text, int64_t now_us);
+    void BuildHudKit();          // pre-scale the kit icons / bars once (hud_px_)
+    rpg::render::Img ProcIcon(uint16_t key) const;  // built-in item icon (keyed)
     lv_obj_t* DrawerRow(const char* text, uint32_t color, uint8_t action, int arg, bool enabled);
     void SetDrawer(bool open, Tab tab);
     void ApplyInput();
     void ReleaseIfLifted(uint32_t now);
     void AddIdleMotion(const rpg::MoveStats& m);
     void LogNpcFallback(int role, int state);
-    const lv_image_dsc_t* IconFor(uint16_t key) const;
 
     lv_obj_t* page_ = nullptr;
     lv_obj_t* lane_ = nullptr;
@@ -122,8 +153,24 @@ private:
     uint16_t* pool_ = nullptr;      // procedural art (PSRAM)
     uint16_t* icons_ = nullptr;     // drawer icons on the panel colour (PSRAM)
     lv_image_dsc_t lane_dsc_{};
-    static constexpr int kIconSlots = 4 + 2;  // 4 weapon classes, HP + MP consumables
-    lv_image_dsc_t icon_dsc_[kIconSlots]{};
+    static constexpr int kIconSlots = 4 + 2;  // 4 weapon classes, HP + MP consumables (kKey transparent)
+    // PR D.1: pre-scaled kit pieces (BuildHudKit, once after the kit loads).
+    static constexpr int kHudKitPixels = 16384;
+    uint16_t* hud_px_ = nullptr;
+    bool hud_kit_done_ = false;
+    rpg::render::Img tab_icon_[6];   // CLASS shield, STATS heart, SKILL gears, QUEST scroll, GEAR bag, ZONE boot
+    rpg::render::Img reward_icon_[3];  // coin, pouch, star at 12 px
+    ChromeBox chrome_[kMaxChrome];
+    int chrome_n_ = 0;
+    bool drawer_pending_ = false;    // an item sprite on the canvas is still loading
+    uint32_t items_diag_sig_ = 0;    // the last `UI diag: RPG items` line
+    int gear_page_ = 0;              // GEAR: 12 items per page
+    int skill_page_ = 0;             // SKILL: 4 nodes per page
+    bool drawer_built_ = false;      // PR D.1: a RebuildDrawer since TakeDrawerBuilt
+    char banner_text_[24] = {};      // PR D.1: LEVEL UP / CLASS ADVANCED / QUEST COMPLETE
+    int64_t banner_until_us_ = 0;
+    uint16_t* win_px_ = nullptr;     // the kit window 9-slice, cached once (192,000 B PSRAM)
+    bool win_ready_ = false;
     rpg::render::LaneAssets assets_{};
     rpg::render::FxList fx_{};
 
@@ -165,10 +212,6 @@ private:
     int skill_sel_ = -1;         // SKILL: selected node
     int quest_role_ = -1;        // QUEST: opened from this NPC role (-1 = all)
     QuestView quest_view_ = QuestView::kActive;
-    bool backdrop_done_ = false; // PR D: drawer backdrop drawn for this opening
-    bool kit_frames_ = false;    // skill frames composited (BuildKitFrames)
-    uint16_t* kit_px_ = nullptr; // 3 x 34 x 34 RGB565 on the row colour (PSRAM)
-    lv_image_dsc_t kit_dsc_[3]{};
     int art_zone_ = -1, art_cls_ = -1, art_tier_ = -1, art_wpn_ = -2;
     // Audit fix: paths (never pointers) of the SD images drawn last; see FillSdArt.
     char held_hero_[rpg::v2::kPathMax] = {};

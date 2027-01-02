@@ -16,8 +16,8 @@ namespace rpg::uikit {
 
 enum Id : uint8_t {
     kWindow = 0,     // ornate slate window: the drawer / modal 9-slice frame
-    kGridPanel,      // 4 x 3 inventory panel (stored, not wired yet)
-    kSteelPanel,     // riveted steel panel (stored)
+    kGridPanel,      // 4 x 3 inventory panel: the GEAR grid (PR D.1)
+    kSteelPanel,     // riveted steel panel: drawer buttons, cards (PR D.1)
     kMarkAvail,      // gold "!" quest available
     kMarkReady,      // cyan "?" quest ready to turn in
     kStar,           // gold star: milestone / reward
@@ -30,10 +30,10 @@ enum Id : uint8_t {
     kTileCauldron,   // reserved (stored)
     kTileSprout,     // reserved (stored)
     kTileDock,       // reserved (stored)
-    kBarHp,          // HUD bars (stored; the HUD keeps its drawn bars)
+    kBarHp,          // HUD bars (PR D.1: pre-scaled to 92 x 10)
     kBarMp,
     kBarXp,
-    kBanner,         // red ribbon banner: quest log title
+    kBanner,         // red ribbon banner: drawer titles
     kBtnSword,       // ATTACK icon
     kBtnJump,        // winged boot: JUMP icon
     kBtnEvade,       // speed boot: EVADE icon
@@ -52,20 +52,20 @@ struct Entry {
     bool wired;         // drawn by this firmware and loaded (false: sliced for later PRs, never loaded)
 };
 inline constexpr Entry kEntries[kCount] = {
-    {"ui/win_frame.bin", 160, 96, true},   {"ui/grid_panel.bin", 86, 68, false},
-    {"ui/steel_panel.bin", 62, 57, false}, {"ui/mk_avail.bin", 12, 20, true},
-    {"ui/mk_ready.bin", 14, 20, true},     {"ui/ic_star.bin", 16, 16, false},
-    {"ui/ic_coin.bin", 16, 16, false},      {"ui/ic_pouch.bin", 16, 16, false},
+    {"ui/win_frame.bin", 160, 96, true},   {"ui/grid_panel.bin", 86, 68, true},
+    {"ui/steel_panel.bin", 62, 57, true}, {"ui/mk_avail.bin", 12, 20, true},
+    {"ui/mk_ready.bin", 14, 20, true},     {"ui/ic_star.bin", 16, 16, true},
+    {"ui/ic_coin.bin", 16, 16, true},      {"ui/ic_pouch.bin", 16, 16, true},
     {"ui/fr_lock.bin", 34, 34, true},      {"ui/fr_circuit.bin", 34, 34, true},
     {"ui/fr_gold.bin", 34, 34, true},      {"ui/pf_anvil.bin", 34, 34, false},
     {"ui/pf_cauldron.bin", 34, 34, false}, {"ui/pf_sprout.bin", 16, 16, false},
-    {"ui/pf_dock.bin", 16, 16, false},     {"ui/bar_hp.bin", 92, 20, false},
-    {"ui/bar_mp.bin", 92, 20, false},      {"ui/bar_xp.bin", 92, 20, false},
-    {"ui/banner.bin", 58, 18, false},       {"ui/btn_sword.bin", 24, 24, true},
+    {"ui/pf_dock.bin", 16, 16, false},     {"ui/bar_hp.bin", 92, 20, true},
+    {"ui/bar_mp.bin", 92, 20, true},      {"ui/bar_xp.bin", 92, 20, true},
+    {"ui/banner.bin", 58, 18, true},       {"ui/btn_sword.bin", 24, 24, true},
     {"ui/btn_jump.bin", 24, 24, true},     {"ui/btn_evade.bin", 24, 24, true},
-    {"ui/btn_shield.bin", 24, 24, false},   {"ui/btn_bag.bin", 24, 24, true},
-    {"ui/btn_scroll.bin", 24, 24, false},   {"ui/btn_heart.bin", 24, 24, false},
-    {"ui/btn_potion.bin", 24, 24, true},   {"ui/btn_gears.bin", 24, 24, false},
+    {"ui/btn_shield.bin", 24, 24, true},   {"ui/btn_bag.bin", 24, 24, true},
+    {"ui/btn_scroll.bin", 24, 24, true},   {"ui/btn_heart.bin", 24, 24, true},
+    {"ui/btn_potion.bin", 24, 24, true},   {"ui/btn_gears.bin", 24, 24, true},
 };
 // The window's 9-slice corner (px in the 160 x 96 frame, 3x down from the sheet).
 constexpr int kWindowCorner = 16;
@@ -93,6 +93,13 @@ constexpr int kBudgetBytes = [] {
     for (const Entry& e : kEntries) n += e.max_w * e.max_h * 2 + (e.max_w * e.max_h + 7) / 8;
     return n;
 }();
+// PR D.1: every piece but the 4 reserved pf_* tiles is drawn (24 in use).
+constexpr int kWiredCount = [] {
+    int n = 0;
+    for (const Entry& e : kEntries) n += e.wired ? 1 : 0;
+    return n;
+}();
+static_assert(kWiredCount == 24, "24 kit pieces in use; the pf_* tiles stay for a later PR");
 static_assert(kBudgetBytes <= 96 * 1024, "the UI kit stays under 96 KB of PSRAM (loaded once)");
 static_assert(IdOfFile("ui/btn_gears.bin") == kBtnGears && IdOfFile("ui/nope.bin") < 0, "manifest lookup");
 

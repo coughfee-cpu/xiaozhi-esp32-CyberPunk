@@ -864,6 +864,7 @@ void Engine::Defeat() {
     EnterZone(camp != nullptr ? IndexOf(camp) : v2::kHubIndex, -1);
     Say("Knocked out: back at %s, nothing lost", zone_def().name);
     save_wanted_ = true;
+    save_immediate_ = true;  // PR D.1: never held by the drawer debounce
 }
 
 void Engine::GainExp(int exp) {
@@ -1111,6 +1112,7 @@ void Engine::EnterZone(int zone, int spawn_x) {
     Push(EventType::kZone, zone_);
     Say("%s", z.name);
     save_wanted_ = true;
+    save_immediate_ = true;  // PR D.1: never held by the drawer debounce
     QuestFeed(progress::QEvent::kZone);  // PR D: "reach <zone>" quests
 }
 
@@ -1279,6 +1281,7 @@ bool Engine::Advance(PlayerClass choice) {
     Push(EventType::kAdvance, s_.job_tier, s_.player_class);
     Say("Advanced: %s!", title());
     save_wanted_ = true;
+    save_immediate_ = true;  // PR D.1: never held by the drawer debounce
     return true;
 }
 
@@ -1770,6 +1773,7 @@ bool Engine::TurnInQuest(int q) {
     Say("Quest done: %s  +%lu EXP", d.title, static_cast<unsigned long>(exp));
     if (exp > 0) GainExp(static_cast<int>(std::min<uint32_t>(exp, 1u << 30)));
     save_wanted_ = true;
+    save_immediate_ = true;  // PR D.1: never held by the drawer debounce
     return true;
 }
 
@@ -1817,8 +1821,32 @@ bool Engine::LearnSkill(int node) {
 }
 
 bool Engine::EquipSkill(int node) {
+    // PR D.1: every refusal is named (the bind button used to fail silently,
+    // so it looked dead), and tapping the bound skill again unbinds it back
+    // to the innate default.
     const progress::SkillNode* n = progress::NodeOf(cls(), node);
-    if (n == nullptr || n->kind != progress::NodeKind::kActive || SkillRank(node) < 1) return false;
+    switch (progress::BindStateOf(progress(), cls(), s_.job_tier, node)) {
+        case progress::BindState::kNotActive:
+            if (n != nullptr) Say("%s is passive: always on", n->name);
+            return false;
+        case progress::BindState::kLearnFirst:
+            Say("Learn %s first (LEARN, 1 SP)", n->name);
+            return false;
+        case progress::BindState::kEquipped: {
+            progress::Block b = progress::Get(s_);
+            if (b.skill_equip == 0 || node == progress::ActiveNode(progress::Block{}, cls(), s_.job_tier)) {
+                Say("%s is on the SKILL button", n->name);
+                return false;
+            }
+            b.skill_equip = 0;
+            progress::Put(s_, b);
+            const progress::SkillNode* d = progress::NodeOf(cls(), active_skill_node());
+            Say("SKILL button: back to %s", d != nullptr ? d->name : "-");
+            save_wanted_ = true;
+            return true;
+        }
+        case progress::BindState::kSet: break;
+    }
     progress::Block b = progress::Get(s_);
     b.skill_equip = static_cast<uint8_t>(node + 1);
     progress::Put(s_, b);

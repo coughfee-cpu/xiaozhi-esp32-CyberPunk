@@ -228,6 +228,46 @@ inline void ApplyMask(uint16_t* px, const uint8_t* mask, size_t count, uint16_t 
     }
 }
 
+// PR D.1: alpha summary of one sprite frame for `UI diag: RPG hero`.
+// `opaque` = drawn pixels; `holes` = key pixels enclosed on all four sides:
+// inside both their row's and their column's drawn span (see-through holes in
+// the body, like PR #78's washed-out hero whose dark clothing the slicer keyed
+// out). The gap between the legs isn't counted: nothing is drawn below it.
+struct AlphaStats {
+    int opaque = 0;
+    int holes = 0;
+};
+constexpr int kAlphaMaxW = 128;
+inline AlphaStats FrameAlpha(const uint16_t* px, int stride, int x0, int w, int h, uint16_t key) {
+    AlphaStats st;
+    if (px == nullptr || w <= 0 || h <= 0 || w > kAlphaMaxW) return st;
+    int16_t top[kAlphaMaxW], bottom[kAlphaMaxW];
+    for (int x = 0; x < w; x++) top[x] = bottom[x] = -1;
+    for (int y = 0; y < h; y++) {
+        const uint16_t* row = px + y * stride + x0;
+        for (int x = 0; x < w; x++) {
+            if (row[x] == key) continue;
+            if (top[x] < 0) top[x] = static_cast<int16_t>(y);
+            bottom[x] = static_cast<int16_t>(y);
+            st.opaque++;
+        }
+    }
+    for (int y = 0; y < h; y++) {
+        const uint16_t* row = px + y * stride + x0;
+        int first = -1, last = -1;
+        for (int x = 0; x < w; x++) {
+            if (row[x] != key) {
+                if (first < 0) first = x;
+                last = x;
+            }
+        }
+        for (int x = first + 1; first >= 0 && x < last; x++) {
+            if (row[x] == key && y > top[x] && y < bottom[x]) st.holes++;
+        }
+    }
+    return st;
+}
+
 }  // namespace rpg::cache
 
 #endif  // CYBERDECK_RPG_SPRITE_CACHE_H

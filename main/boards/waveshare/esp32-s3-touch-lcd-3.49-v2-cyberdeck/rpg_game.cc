@@ -152,13 +152,18 @@ int RpgGame::Service(uint32_t daily_steps, int32_t today) {
         const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000);
         // PR #76: routine saves wait while a fight is on screen (NVS stalls
         // both cores' cache: LVGL render spikes); urgent ones never do.
-        if (save_throttle_.Due(engine_.save_urgent(), engine_.save_routine(), now_ms,
-                               SaveMirror::GetInstance().combat())) {
+        // PR D.1: drawer taps are debounced (rpg::DrawerSaveGate): the save
+        // waits for 2.5 s without a drawer action, or the drawer closing.
+        const bool held = drawer_gate_.Hold(engine_.save_urgent(), engine_.save_immediate(), now_ms);
+        if (!held && (save_throttle_.Due(engine_.save_urgent(), engine_.save_routine(), now_ms,
+                                         SaveMirror::GetInstance().combat()) ||
+                      (drawer_gate_.flush && engine_.save_wanted()))) {
             engine_.ClearSaveWanted();
             snapshot = engine_.save();
             save = true;
             save_throttle_.Wrote(now_ms);
         }
+        if (!engine_.save_wanted()) drawer_gate_.Wrote();
     }
     if (coins > 0) {
         // Shared wallet: through the pet engine's capped earn::kRpg source. An
@@ -267,6 +272,16 @@ bool RpgGame::Action(const char* action, const char* arg, char* msg, int size) {
     }
     if (msg[0] == 0) snprintf(msg, static_cast<size_t>(size), "%s", e.message());
     return ok;
+}
+
+void RpgGame::SetDrawerOpen(bool open) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    drawer_gate_.SetOpen(open);
+}
+
+void RpgGame::NoteDrawerAction() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    drawer_gate_.Action(static_cast<uint32_t>(esp_timer_get_time() / 1000));
 }
 
 void RpgGame::FlushNow() {

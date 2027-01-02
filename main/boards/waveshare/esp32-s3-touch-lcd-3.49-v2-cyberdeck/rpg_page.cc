@@ -10,6 +10,7 @@
 
 #include "rpg_cache.h"
 #include "rpg_data.h"
+#include "rpg_drawer_layout.h"
 #include "rpg_game.h"
 #include "rpg_index.h"
 #include "rpg_sprite_cache.h"
@@ -38,7 +39,6 @@ static_assert(index::kMapSpriteBudget <= cache::kBudgetBytes, "per-map sprites f
 constexpr int kIconPx = art::kWeaponIcon * art::kWeaponIcon;
 // Drawer.
 constexpr int kDrawerListY = 34, kDrawerListH = 82, kDrawerBarY = 118;
-constexpr int kTileW = 44, kTileH = 40;
 constexpr int kTabW = 94;  // PR D: 6 tabs + the 46 px X across the 640 px view
 static_assert(4 + 6 * (kTabW + 2) <= art::kLaneW - 50, "drawer tabs clear the close button");
 
@@ -79,10 +79,6 @@ intptr_t Pack(uint8_t action, int arg) {
     return static_cast<intptr_t>((static_cast<uint32_t>(action) << 16) | static_cast<uint16_t>(arg + 1));
 }
 
-void Composite(uint16_t* dst, const uint16_t* src, int n) {  // colour key -> panel colour
-    const uint16_t panel = art::Rgb(kPanel);
-    for (int i = 0; i < n; i++) dst[i] = src[i] == art::kKey ? panel : src[i];
-}
 
 }  // namespace
 
@@ -93,7 +89,6 @@ lv_obj_t* RpgPage::MakeButton(lv_obj_t* parent, int x, int y, int w, int h, cons
     Plain(b, kPanel);
     lv_obj_set_pos(b, x, y);
     lv_obj_set_size(b, w, h);
-    lv_obj_set_style_radius(b, 4, 0);
     lv_obj_set_style_border_width(b, 2, 0);
     lv_obj_set_style_border_color(b, lv_color_hex(color), 0);
     lv_obj_set_style_border_color(b, lv_color_hex(kText), LV_STATE_PRESSED);
@@ -116,7 +111,7 @@ void RpgPage::Build(lv_obj_t* parent) {
     pool_ = static_cast<uint16_t*>(heap_caps_calloc(render::kProceduralPixels, sizeof(uint16_t), MALLOC_CAP_SPIRAM));
     icons_ = static_cast<uint16_t*>(heap_caps_calloc(kIconSlots * kIconPx, sizeof(uint16_t), MALLOC_CAP_SPIRAM));
     swing_buf_ = static_cast<uint16_t*>(heap_caps_malloc(render::kSwingPixels * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
-    kit_px_ = static_cast<uint16_t*>(heap_caps_malloc(3 * 34 * 34 * sizeof(uint16_t), MALLOC_CAP_SPIRAM));  // PR D
+    hud_px_ = static_cast<uint16_t*>(heap_caps_malloc(kHudKitPixels * sizeof(uint16_t), MALLOC_CAP_SPIRAM));  // PR D.1
     if (frame_ == nullptr || pool_ == nullptr || icons_ == nullptr || swing_buf_ == nullptr) {
         ESP_LOGE(TAG, "No PSRAM for the RPG view");
         lv_obj_t* l = lv_label_create(page_);
@@ -156,36 +151,36 @@ void RpgPage::Build(lv_obj_t* parent) {
     lv_obj_add_flag(msg_, LV_OBJ_FLAG_HIDDEN);
 
     // Drawer (covers the view while open).
+    // PR D.1: transparent: its picture is the canvas in frame_ (ComposeDrawerCanvas).
     drawer_ = lv_obj_create(page_);
     Plain(drawer_, kPanel);
+    lv_obj_set_style_bg_opa(drawer_, LV_OPA_TRANSP, 0);
     lv_obj_set_pos(drawer_, 0, 0);
     lv_obj_set_size(drawer_, art::kLaneW, art::kLaneH);
-    lv_obj_set_style_border_width(drawer_, 1, 0);
-    lv_obj_set_style_border_color(drawer_, lv_color_hex(kMagenta), 0);
     lv_obj_add_flag(drawer_, LV_OBJ_FLAG_HIDDEN);
 }
 
-// Drawer icons (procedural, on the panel colour): 4 weapon classes, HP / MP items.
+// Built-in item icons (procedural, colour-keyed): 4 weapon classes, HP / MP
+// items. PR D.1: drawn on the drawer canvas only for a file the card lacks.
 void RpgPage::BuildIcons() {
     static constexpr int kWeaponArt[v2::kWeaponClasses] = {2, 1, 3, 6};
-    uint16_t* tmp = static_cast<uint16_t*>(heap_caps_malloc(kIconPx * 2, MALLOC_CAP_SPIRAM));
-    if (tmp == nullptr) return;
     for (int s = 0; s < kIconSlots; s++) {
+        uint16_t* dst = icons_ + s * kIconPx;
         if (s < v2::kWeaponClasses) {
-            art::DrawWeapon(tmp, kWeaponArt[s]);
+            art::DrawWeapon(dst, kWeaponArt[s]);
         } else {
-            art::DrawLootIcon(tmp, static_cast<int>(art::LootCat::kDataSnack), s - v2::kWeaponClasses);
+            art::DrawLootIcon(dst, static_cast<int>(art::LootCat::kDataSnack), s - v2::kWeaponClasses);
         }
-        Composite(icons_ + s * kIconPx, tmp, kIconPx);
-        InitDsc(icon_dsc_[s], icons_ + s * kIconPx, art::kWeaponIcon, art::kWeaponIcon);
     }
-    heap_caps_free(tmp);
 }
 
-const lv_image_dsc_t* RpgPage::IconFor(uint16_t key) const {
+render::Img RpgPage::ProcIcon(uint16_t key) const {
     const v2::ItemId id = v2::ItemFromKey(key);
-    if (v2::IsWeapon(id.cls)) return &icon_dsc_[static_cast<int>(id.cls)];
-    return &icon_dsc_[v2::kWeaponClasses + (RestoresMp(id.num) ? 1 : 0)];
+    const int s = v2::IsWeapon(id.cls) ? static_cast<int>(id.cls) : v2::kWeaponClasses + (RestoresMp(id.num) ? 1 : 0);
+    render::Img r;
+    r.px = icons_ + s * kIconPx;
+    r.w = r.h = r.stride = art::kWeaponIcon;
+    return r;
 }
 
 // SD art from RpgCache for this frame (caller holds RpgCache::Hold()).
@@ -405,7 +400,7 @@ void RpgPage::OnLaneEvent(lv_event_t* e) {
 }
 
 void RpgPage::SetDrawer(bool open, Tab tab) {
-    if (open != drawer_open_) backdrop_done_ = false;  // dim + window once per opening
+    if (open != drawer_open_) RpgGame::GetInstance().SetDrawerOpen(open);  // PR D.1: close flushes a held save
     drawer_open_ = open;
     tab_ = tab;
     sel_ = -1;
@@ -435,6 +430,8 @@ void RpgPage::OnDrawer(lv_event_t* e) {
             self->tab_ = static_cast<Tab>(arg);
             self->sel_ = -1;
             self->skill_sel_ = -1;
+            self->gear_page_ = 0;
+            self->skill_page_ = 0;
             if (self->tab_ != Tab::kQuest) self->quest_role_ = -1;
             break;
         case kActClose:
@@ -528,20 +525,98 @@ void RpgPage::OnDrawer(lv_event_t* e) {
             self->skill_sel_ = -1;
             break;
         case kActResetAp: run([](Engine& eng) { eng.ResetAp(); }); break;
+        case kActGearPage:
+            self->gear_page_++;  // wraps in BuildGear (ClampPage / NextPage)
+            self->sel_ = -1;
+            break;
+        case kActSkillPage:
+            self->skill_page_++;
+            self->skill_sel_ = -1;
+            break;
         default: break;
     }
+    // PR D.1: drawer saves wait for 2.5 s without a tap (or the drawer closing).
+    RpgGame::GetInstance().NoteDrawerAction();
     self->dirty_ = true;
 }
 
 // ================================================================= drawer
+//
+// PR D.1: the drawer is a canvas. Every fixed piece of chrome (the kit window,
+// steel buttons / tabs / cards, the GEAR grid + slots, banners, tab icons,
+// item sprites, kit frames) is drawn into frame_ by ComposeDrawerCanvas once
+// per rebuild (tab / page / selection change) and whenever a pending item
+// sprite arrives. The LVGL widgets on top are transparent hit areas + labels:
+// no radius, no fill, a 1 px border only on scrolling rows, a border only in
+// the pressed state on buttons. Tick doesn't compose the view while the
+// drawer is open, so an idle drawer sends no frames.
 
+void RpgPage::AddChrome(CKind kind, int x, int y, int w, int h, render::Chrome state, uint16_t color, uint16_t arg) {
+    if (chrome_n_ >= kMaxChrome) return;
+    ChromeBox& c = chrome_[chrome_n_++];
+    c.x = static_cast<int16_t>(x);
+    c.y = static_cast<int16_t>(y);
+    c.w = static_cast<int16_t>(w);
+    c.h = static_cast<int16_t>(h);
+    c.kind = kind;
+    c.state = state;
+    c.color = color;
+    c.arg = arg;
+}
+
+// A label straight on the drawer (no container), clipped to `w`.
+lv_obj_t* RpgPage::CanvasLabel(int x, int y, int w, const char* text, uint32_t color) {
+    lv_obj_t* l = lv_label_create(drawer_);
+    lv_label_set_text(l, text);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(l, w);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_obj_set_pos(l, x, y);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    return l;
+}
+
+// A transparent hit area (pressed: a 2 px border) on the drawer.
+lv_obj_t* RpgPage::HitArea(int x, int y, int w, int h, uint8_t action, int arg) {
+    lv_obj_t* b = lv_button_create(drawer_);
+    lv_obj_remove_style_all(b);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_size(b, w, h);
+    lv_obj_set_style_anim_duration(b, 0, 0);
+    lv_obj_set_style_border_width(b, 2, LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(b, lv_color_hex(kText), LV_STATE_PRESSED);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_PRESS_LOCK);
+    if (action != 0) {
+        lv_obj_set_user_data(b, reinterpret_cast<void*>(Pack(action, arg)));
+        lv_obj_add_event_cb(b, OnDrawer, LV_EVENT_CLICKED, this);
+    }
+    return b;
+}
+
+lv_obj_t* RpgPage::CanvasButton(int x, int y, int w, int h, const char* text, uint32_t color, uint8_t action, int arg,
+                                render::Chrome state, uint32_t edge) {
+    AddChrome(CKind::kSteel, x, y, w, h, state, edge != 0 ? art::Rgb(edge) : 0);
+    lv_obj_t* b = HitArea(x, y, w, h, action, arg);
+    if (text != nullptr && text[0] != 0) {
+        lv_obj_t* l = lv_label_create(b);
+        lv_label_set_text(l, text);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
+        lv_obj_set_width(l, w - 10);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+        lv_obj_center(l);
+    }
+    return b;
+}
+
+// A row of a scrolling list (ZONE / CLASS / STATS / QUEST): transparent over
+// the canvas inset, 1 px border, no radius (cheap in FULL render mode).
 lv_obj_t* RpgPage::DrawerRow(const char* text, uint32_t color, uint8_t action, int arg, bool enabled) {
     lv_obj_t* row = lv_button_create(drawer_list_);
     FastRow(row);
     lv_obj_set_size(row, art::kLaneW - 16, 28);
-    lv_obj_set_style_radius(row, 3, 0);
-    lv_obj_set_style_bg_color(row, lv_color_hex(kBg), 0);
-    lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(row, 1, 0);
     const uint32_t c = enabled ? color : kDim;
     lv_obj_set_style_border_color(row, lv_color_hex(c), 0);
@@ -563,71 +638,189 @@ lv_obj_t* RpgPage::DrawerRow(const char* text, uint32_t color, uint8_t action, i
 
 // A button in the drawer's bottom bar (y kDrawerBarY, 30 px tall).
 lv_obj_t* RpgPage::BarButton(int x, int w, const char* text, uint32_t color, uint8_t action, int arg, bool enabled) {
-    lv_obj_t* b = MakeButton(drawer_, x, kDrawerBarY, w, 30, text, enabled ? color : kDim);
-    lv_label_set_long_mode(lv_obj_get_child(b, 0), LV_LABEL_LONG_CLIP);
-    lv_obj_set_width(lv_obj_get_child(b, 0), w - 10);
-    lv_obj_set_style_text_align(lv_obj_get_child(b, 0), LV_TEXT_ALIGN_CENTER, 0);
     // Refused actions stay tappable: the engine names the reason in the log.
-    lv_obj_set_user_data(b, reinterpret_cast<void*>(Pack(action, arg)));
-    lv_obj_add_event_cb(b, OnDrawer, LV_EVENT_CLICKED, this);
-    return b;
+    return CanvasButton(x, kDrawerBarY, w, 30, text, enabled ? color : kDim, action, arg,
+                        enabled ? render::Chrome::kNormal : render::Chrome::kDisabled, enabled ? color : 0);
 }
 
-// PR D: the UI kit's skill frames (padlock / circuit / gold), composited once
-// onto the row colour like the drawer icons (plain RGB565, no key in LVGL).
-void RpgPage::BuildKitFrames() {
-    if (kit_frames_ || kit_px_ == nullptr || !RpgCache::GetInstance().ui_done()) return;
-    kit_frames_ = true;
-    static constexpr uikit::Id kIds[3] = {uikit::kFrameLock, uikit::kFrameCircuit, uikit::kFrameGold};
-    constexpr int kS = 34;
-    const uint16_t bg = art::Rgb(kBg);
-    for (int f = 0; f < 3; f++) {
-        uint16_t* dst = kit_px_ + f * kS * kS;
-        for (int i = 0; i < kS * kS; i++) dst[i] = bg;
-        const RpgCache::Image* img = RpgCache::GetInstance().Ui(kIds[f]);
-        if (img == nullptr) {
-            kit_dsc_[f].data = nullptr;
-            continue;
+namespace {
+render::Img KitImg(int id) {
+    render::Img r;
+    const RpgCache::Image* u = RpgCache::GetInstance().Ui(id);
+    if (u == nullptr || !u->ok()) return r;
+    r.px = u->px;
+    r.w = u->w;
+    r.h = u->h;
+    r.stride = u->w;
+    return r;
+}
+}  // namespace
+
+// PR D.1: the kit pieces the HUD and the drawer draw scaled, built once into
+// hud_px_ (box filter: no nearest-neighbour dropouts). A piece that already
+// fits is used as is (no copy). Missing pieces stay empty: the drawn art.
+void RpgPage::BuildHudKit() {
+    if (hud_kit_done_ || hud_px_ == nullptr || !RpgCache::GetInstance().ui_done()) return;
+    hud_kit_done_ = true;
+    int used = 0;
+    auto fit = [&](const render::Img& src, int max_w, int max_h) {
+        render::Img out;
+        if (!src.ok()) return out;
+        if (src.w <= max_w && src.h <= max_h) return src;
+        int dw = 0, dh = 0;
+        render::FitSize(src.w, src.h, max_w, max_h, &dw, &dh);
+        if (dw <= 0 || used + dw * dh > kHudKitPixels) return out;
+        out = render::ScaleBox(src, hud_px_ + used, dw, dh);
+        used += dw * dh;
+        return out;
+    };
+    auto scaled = [&](const render::Img& src, int dw, int dh) {
+        render::Img out;
+        if (!src.ok() || used + dw * dh > kHudKitPixels) return out;
+        out = render::ScaleBox(src, hud_px_ + used, dw, dh);
+        used += dw * dh;
+        return out;
+    };
+    // Quick bar: SKILL gears, HP potion, MP potion (red -> blue), MENU bag.
+    static constexpr uikit::Id kSlotKit[controls::kSlots] = {uikit::kBtnGears, uikit::kBtnPotion, uikit::kBtnPotion,
+                                                              uikit::kBtnBag};
+    for (int i = 0; i < controls::kSlots; i++) {
+        const controls::Rect area = controls::SlotIconArea(controls::SlotSkin(i));
+        const render::Img src = KitImg(kSlotKit[i]);
+        int dw = 0, dh = 0;
+        render::FitSize(src.w, src.h, area.w, area.h, &dw, &dh);
+        assets_.hud_slot[i] = src.ok() ? scaled(src, dw, dh) : render::Img{};
+        if (i == 2 && assets_.hud_slot[i].ok()) {
+            render::SwapRedBlue(const_cast<uint16_t*>(assets_.hud_slot[i].px), dw * dh);
         }
-        const int ox = (kS - img->w) / 2, oy = (kS - img->h) / 2;
-        for (int y = 0; y < img->h; y++) {
-            for (int x = 0; x < img->w; x++) {
-                const uint16_t v = img->px[y * img->w + x];
-                if (v != art::kKey) dst[(oy + y) * kS + ox + x] = v;
+    }
+    const controls::Rect act[3] = {controls::InnerOf(controls::kJumpSkin, true),
+                                   controls::InnerOf(controls::kEvadeSkin, true),
+                                   controls::InnerOf(controls::kAttackSkin, true)};
+    static constexpr uikit::Id kActKit[3] = {uikit::kBtnJump, uikit::kBtnEvade, uikit::kBtnSword};
+    for (int i = 0; i < 3; i++) assets_.hud_act[i] = fit(KitImg(kActKit[i]), act[i].w, act[i].h);
+    static constexpr uikit::Id kBars[3] = {uikit::kBarHp, uikit::kBarMp, uikit::kBarXp};
+    for (int i = 0; i < 3; i++) {
+        const render::Img src = KitImg(kBars[i]);
+        const int w = controls::kBars.w, h = controls::kBars.h / 3;
+        if (!src.ok() || used + 2 * w * h > kHudKitPixels) continue;
+        render::BuildBar(src, hud_px_ + used, hud_px_ + used + w * h, w, h, &assets_.bar_full[i], &assets_.bar_empty[i]);
+        used += 2 * w * h;
+    }
+    assets_.wallet_coin = scaled(KitImg(uikit::kCoin), 8, 8);
+    static constexpr uikit::Id kTabKit[kTabs] = {uikit::kBtnShield, uikit::kBtnHeart, uikit::kBtnGears,
+                                                 uikit::kBtnScroll, uikit::kBtnSword,  uikit::kBtnJump};
+    for (int i = 0; i < kTabs; i++) tab_icon_[i] = scaled(KitImg(kTabKit[i]), 18, 18);
+    static constexpr uikit::Id kReward[3] = {uikit::kCoin, uikit::kPouch, uikit::kStar};
+    for (int i = 0; i < 3; i++) reward_icon_[i] = scaled(KitImg(kReward[i]), 12, 12);
+    ESP_LOGI(TAG, "UI diag: RPG hud kit %s, %d px pre-scaled (of %d)",
+             assets_.bar_full[0].ok() ? "bars + icons" : "icons only (no bar art)", used, kHudKitPixels);
+}
+
+// The whole drawer picture into frame_: the kit window (9-slice, cached once
+// in win_px_), then the chrome list in order. Item sprites come from RpgCache
+// under its Hold; one still loading leaves its slot empty (rule 35: never the
+// built-in icon for a moment) and drawer_pending_ asks Tick to redo it.
+void RpgPage::ComposeDrawerCanvas() {
+    if (frame_ == nullptr) return;
+    const size_t n = static_cast<size_t>(art::kLaneW) * art::kLaneH;
+    const render::Img win = KitImg(uikit::kWindow);
+    if (win.ok() && win_px_ == nullptr) {
+        win_px_ = static_cast<uint16_t*>(heap_caps_malloc(n * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
+    }
+    if (win.ok() && win_px_ != nullptr) {
+        if (!win_ready_) {
+            win_ready_ = true;
+            for (size_t i = 0; i < n; i++) win_px_[i] = art::Rgb(kPanel);
+            render::DrawNineSlice(win_px_, art::kLaneW, art::kLaneH, win, uikit::kWindowCorner, 0, 0, art::kLaneW,
+                                  art::kLaneH, uikit::kWindowCrestHalf);
+        }
+        memcpy(frame_, win_px_, n * sizeof(uint16_t));
+    } else {
+        for (size_t i = 0; i < n; i++) frame_[i] = art::Rgb(kPanel);
+        render::OutlineRect(frame_, 0, 0, art::kLaneW, art::kLaneH, 1, art::Rgb(kMagenta));
+    }
+    const render::Img steel = KitImg(uikit::kSteelPanel);
+    const render::Img grid = KitImg(uikit::kGridPanel);
+    const render::Img banner = KitImg(uikit::kBanner);
+    static constexpr uikit::Id kFrames[3] = {uikit::kFrameLock, uikit::kFrameCircuit, uikit::kFrameGold};
+    drawer_pending_ = false;
+    int sd = 0, builtin = 0, loading = 0;
+    auto& cache = RpgCache::GetInstance();
+    auto hold = cache.Hold();
+    for (int i = 0; i < chrome_n_; i++) {
+        const ChromeBox& c = chrome_[i];
+        const controls::Rect r{c.x, c.y, c.w, c.h};
+        switch (c.kind) {
+            case CKind::kSteel: render::DrawSteel(frame_, steel, c.x, c.y, c.w, c.h, c.state, c.color); break;
+            case CKind::kInset: render::DarkenRect(frame_, c.x, c.y, c.w, c.h, 1); break;
+            case CKind::kGrid: render::DrawGridFrame(frame_, grid, c.x, c.y, c.w, c.h); break;
+            case CKind::kSlot: render::DrawSlot(frame_, grid, c.x, c.y, c.state, c.color); break;
+            case CKind::kBanner: render::DrawBanner(frame_, banner, c.x, c.y, c.w); break;
+            case CKind::kTabIcon:
+                if (c.arg < kTabs) render::BlitCentered(frame_, tab_icon_[c.arg], r);
+                break;
+            case CKind::kKitIcon:
+                if (c.arg < 3) {
+                    render::BlitCentered(frame_, KitImg(kFrames[c.arg]), r);
+                } else if (c.arg >= 10 && c.arg < 13) {
+                    render::BlitCentered(frame_, reward_icon_[c.arg - 10], r);
+                }
+                break;
+            case CKind::kDot: render::FillRect(frame_, c.x, c.y, c.w, c.h, c.color); break;
+            case CKind::kItem:
+            case CKind::kItemBig: {
+                const int scale = c.kind == CKind::kItemBig ? 2 : 1;
+                char path[v2::kPathMax];
+                const v2::ItemId id = v2::ItemFromKey(c.arg);
+                RpgCache::Image img;
+                const assets::LoadState st = v2::ItemValid(id) && v2::ItemPath(id, path, sizeof(path))
+                                                 ? cache.Sprite(path, false, &img)
+                                                 : assets::LoadState::kMissing;
+                render::Img art_img;
+                if (st == assets::LoadState::kReady && img.ok()) {
+                    art_img.px = img.px;
+                    art_img.w = img.w;
+                    art_img.h = img.h;
+                    art_img.stride = img.w;
+                    sd += scale == 1 ? 1 : 0;
+                } else if (st == assets::LoadState::kMissing) {
+                    art_img = ProcIcon(c.arg);
+                    builtin += scale == 1 ? 1 : 0;
+                } else {
+                    loading++;
+                    drawer_pending_ = true;
+                    break;
+                }
+                if (!art_img.ok()) break;
+                // Integer scale only, centred; an oversized icon is centred + clipped by Blit.
+                const int s = std::max(1, std::min({scale, c.w / std::max(1, art_img.w), c.h / std::max(1, art_img.h)}));
+                render::Blit(frame_, art::kLaneW, art::kLaneH, art_img, c.x + (c.w - art_img.w * s) / 2,
+                             c.y + (c.h - art_img.h * s) / 2, s, false);
+                break;
             }
         }
-        InitDsc(kit_dsc_[f], dst, kS, kS);
     }
-}
-
-// PR D: the UI kit window (9-slice) over a dimmed view, into frame_, behind
-// the drawer's widgets (the drawer is transparent then). Only on a rebuild:
-// the view isn't composed while the drawer is open, so nothing redraws it.
-void RpgPage::DrawDrawerBackdrop() {
-    const RpgCache::Image* win = RpgCache::GetInstance().Ui(uikit::kWindow);
-    const bool kit = win != nullptr && frame_ != nullptr;
-    lv_obj_set_style_bg_opa(drawer_, kit ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
-    // Once per opening: Tick doesn't compose while the drawer is open, so the
-    // dimmed view + window stay; redrawing on each tab tap would dim it again.
-    if (!kit || backdrop_done_) return;
-    backdrop_done_ = true;
-    const size_t n = static_cast<size_t>(art::kLaneW) * art::kLaneH;
-    for (size_t i = 0; i < n; i++) frame_[i] = static_cast<uint16_t>((frame_[i] >> 2) & 0x39E7);  // ~1/4 brightness
-    render::Img img;
-    img.px = win->px;
-    img.w = win->w;
-    img.h = win->h;
-    img.stride = win->w;
-    render::DrawNineSlice(frame_, art::kLaneW, art::kLaneH, img, uikit::kWindowCorner, 0, 0, art::kLaneW, art::kLaneH,
-                          uikit::kWindowCrestHalf);
+    hold.unlock();
+    if (tab_ == Tab::kGear) {
+        // `UI diag: RPG items sd N built-in M loading L` once per change.
+        const uint32_t sig = static_cast<uint32_t>(sd) | static_cast<uint32_t>(builtin) << 8 |
+                             static_cast<uint32_t>(loading) << 16 | 1u << 24;
+        if (sig != items_diag_sig_ && loading == 0) {
+            items_diag_sig_ = sig;
+            ESP_LOGI(TAG, "UI diag: RPG items: %d from SD (items/w_*.bin), %d built-in (missing on the card)", sd,
+                     builtin);
+        }
+    }
     lv_obj_invalidate(lane_);
 }
 
 void RpgPage::RebuildDrawer() {
+    drawer_built_ = true;
     lv_obj_clean(drawer_);
     lv_obj_remove_flag(drawer_, LV_OBJ_FLAG_HIDDEN);
-    DrawDrawerBackdrop();
-    BuildKitFrames();
+    chrome_n_ = 0;
+    drawer_list_ = nullptr;
     // Display order: CLASS, STATS, SKILL, QUEST, GEAR, ZONE.
     static constexpr Tab kOrder[kTabs] = {Tab::kJob, Tab::kStats, Tab::kSkill, Tab::kQuest, Tab::kGear, Tab::kZone};
     static constexpr const char* kNames[kTabs] = {"CLASS", "STATS", "SKILL", "QUEST", "GEAR", "ZONE"};
@@ -643,35 +836,36 @@ void RpgPage::RebuildDrawer() {
     for (int i = 0; i < kTabs; i++) {
         const Tab t = kOrder[i];
         const bool on = tab_ == t;
-        lv_obj_t* b = MakeButton(drawer_, 4 + i * (kTabW + 2), 2, kTabW, 30, kNames[i], on ? kYellow : kDim);
-        if (on) lv_obj_set_style_bg_color(b, lv_color_hex(0x1A2238), 0);
-        lv_obj_set_user_data(b, reinterpret_cast<void*>(Pack(kActTab, static_cast<int>(t))));
-        lv_obj_add_event_cb(b, OnDrawer, LV_EVENT_CLICKED, this);
-        if (dot[i]) {  // something to do there
-            lv_obj_t* d = lv_obj_create(b);
-            Plain(d, i == 3 ? kCyan : kYellow);
-            lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_size(d, 6, 6);
-            lv_obj_set_style_radius(d, 3, 0);
-            lv_obj_align(d, LV_ALIGN_TOP_RIGHT, -3, 3);
-        }
+        const int x = 4 + i * (kTabW + 2);
+        lv_obj_t* b = CanvasButton(x, drawer::kTabY, kTabW, drawer::kTabH, nullptr, 0, kActTab, static_cast<int>(t),
+                                   on ? render::Chrome::kActive : render::Chrome::kNormal, on ? kYellow : 0);
+        const bool icon = tab_icon_[i].ok();
+        if (icon) AddChrome(CKind::kTabIcon, x + 4, drawer::kTabY + 6, 18, 18, render::Chrome::kNormal, 0,
+                            static_cast<uint16_t>(i));
+        lv_obj_t* l = lv_label_create(b);
+        lv_label_set_text(l, kNames[i]);
+        lv_obj_set_style_text_color(l, lv_color_hex(on ? kYellow : kDim), 0);
+        lv_obj_align(l, icon ? LV_ALIGN_LEFT_MID : LV_ALIGN_CENTER, icon ? 26 : 0, 0);
+        if (dot[i]) AddChrome(CKind::kDot, x + kTabW - 10, drawer::kTabY + 5, 5, 5, render::Chrome::kNormal,
+                              art::Rgb(i == 3 ? kCyan : kYellow));
     }
-    lv_obj_t* close = MakeButton(drawer_, art::kLaneW - 50, 2, 46, 30, "X", kRed);
-    lv_obj_set_user_data(close, reinterpret_cast<void*>(Pack(kActClose, 0)));
-    lv_obj_add_event_cb(close, OnDrawer, LV_EVENT_CLICKED, this);
-
-    const bool bar = tab_ == Tab::kGear || tab_ == Tab::kSkill || tab_ == Tab::kQuest;
-    drawer_list_ = lv_obj_create(drawer_);
-    Plain(drawer_list_, kPanel);
-    if (RpgCache::GetInstance().Ui(uikit::kWindow) != nullptr) lv_obj_set_style_bg_opa(drawer_list_, LV_OPA_TRANSP, 0);
-    lv_obj_set_pos(drawer_list_, 4, kDrawerListY);
-    lv_obj_set_size(drawer_list_, art::kLaneW - 8, bar ? kDrawerListH : art::kLaneH - kDrawerListY - 2);
-    lv_obj_add_flag(drawer_list_, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_scroll_dir(drawer_list_, LV_DIR_VER);
-    lv_obj_remove_flag(drawer_list_, LV_OBJ_FLAG_SCROLL_ELASTIC);
-    lv_obj_set_flex_flow(drawer_list_, tab_ == Tab::kGear ? LV_FLEX_FLOW_ROW_WRAP : LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(drawer_list_, 2, 0);
-    lv_obj_set_style_pad_column(drawer_list_, 2, 0);
+    CanvasButton(art::kLaneW - 50, drawer::kTabY, 46, drawer::kTabH, "X", kRed, kActClose, 0, render::Chrome::kNormal,
+                 kRed);
+    if (tab_ != Tab::kGear && tab_ != Tab::kSkill) {
+        // Scrolling list over a darkened inset of the window.
+        const int list_h = tab_ == Tab::kQuest && quest_sel_ >= 0 ? drawer::kQuestDetail.y - kDrawerListY - 2 : kDrawerListH;
+        AddChrome(CKind::kInset, 4, kDrawerListY, art::kLaneW - 8, list_h);
+        drawer_list_ = lv_obj_create(drawer_);
+        Plain(drawer_list_, kPanel);
+        lv_obj_set_style_bg_opa(drawer_list_, LV_OPA_TRANSP, 0);
+        lv_obj_set_pos(drawer_list_, 4, kDrawerListY);
+        lv_obj_set_size(drawer_list_, art::kLaneW - 8, list_h);
+        lv_obj_add_flag(drawer_list_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scroll_dir(drawer_list_, LV_DIR_VER);
+        lv_obj_remove_flag(drawer_list_, LV_OBJ_FLAG_SCROLL_ELASTIC);
+        lv_obj_set_flex_flow(drawer_list_, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(drawer_list_, 2, 0);
+    }
     switch (tab_) {
         case Tab::kGear: BuildGear(); break;
         case Tab::kZone: BuildZone(); break;
@@ -680,8 +874,39 @@ void RpgPage::RebuildDrawer() {
         case Tab::kSkill: BuildSkill(); break;
         case Tab::kQuest: BuildQuest(); break;
     }
+    if (tab_ == Tab::kZone || tab_ == Tab::kJob || tab_ == Tab::kStats) {
+        // Bottom row: the red banner with the tab's title + a short summary.
+        char text[96] = {};
+        int ap = 0, sp = 0, level = 1;
+        const char* where = "";
+        const char* title = "";
+        RpgGame::GetInstance().Run([&](Engine& eng) {
+            ap = eng.save().ap;
+            sp = eng.save().sp;
+            level = eng.level();
+            where = eng.zone_def().name;
+            title = kClassTable[static_cast<int>(eng.cls())].titles[eng.tier()];
+        });
+        AddChrome(CKind::kBanner, 4, kDrawerBarY + 6, 150, 18);
+        lv_obj_t* bl = CanvasLabel(4, kDrawerBarY + 7, 150, tab_ == Tab::kZone ? "METRO" : tab_ == Tab::kJob ? "CLASS" : "STATS",
+                                   kText);
+        lv_obj_set_style_text_align(bl, LV_TEXT_ALIGN_CENTER, 0);
+        if (tab_ == Tab::kStats) {
+            AddChrome(CKind::kKitIcon, 162, kDrawerBarY + 9, 12, 12, render::Chrome::kNormal, 0, 12);  // star
+            snprintf(text, sizeof(text), "AP %d   SP %d   Lv %d", ap, sp, level);
+        } else if (tab_ == Tab::kZone) {
+            snprintf(text, sizeof(text), "You are in %s", where);
+        } else {
+            snprintf(text, sizeof(text), "%s  Lv %d", title, level);
+        }
+        CanvasLabel(178, kDrawerBarY + 7, art::kLaneW - 186, text, kYellow);
+    }
+    ComposeDrawerCanvas();
 }
 
+// PR D.1 GEAR: a 4 x 3 grid of kit slots with the real items/w_*.bin sprites
+// (built-in icons only for a file the card doesn't have), 12 a page with a
+// pager, and a steel detail card with the 2x sprite, stats and actions.
 void RpgPage::BuildGear() {
     SaveData s;
     EquipWhy why[kInvSlots] = {};
@@ -689,101 +914,107 @@ void RpgPage::BuildGear() {
         s = eng.save();
         for (int i = 0; i < kInvSlots; i++) why[i] = eng.CanEquipSlot(i);
     });
-    int count = 0;
     // Rarity descending, then slot order (the bag itself stays unsorted).
+    int order[kInvSlots];
+    const int count = drawer::SortBag(s, order);
+    const int pages = drawer::GearPages(count);
+    gear_page_ = drawer::ClampPage(gear_page_, pages);
+    AddChrome(CKind::kGrid, drawer::kGridFrame.x, drawer::kGridFrame.y, drawer::kGridFrame.w, drawer::kGridFrame.h);
     char text[128];
-    for (int r = v2::kRarities - 1; r >= 0; r--) {
-        for (int i = 0; i < kInvSlots; i++) {
-            const InvSlot& it = s.inv[i];
-            if (it.key == kNoItem) continue;
-            const v2::ItemId id = v2::ItemFromKey(it.key);
-            if (static_cast<int>(v2::RarityOfNum(id.num)) != r) continue;
-            count++;
-            lv_obj_t* tile = lv_button_create(drawer_list_);
-            FastRow(tile);
-            lv_obj_set_size(tile, kTileW, kTileH);
-            lv_obj_set_style_radius(tile, 3, 0);
-            lv_obj_set_style_bg_color(tile, lv_color_hex(kPanel), 0);
-            lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
-            lv_obj_set_style_border_width(tile, sel_ == i ? 2 : 1, 0);
-            lv_obj_set_style_border_color(tile, lv_color_hex(sel_ == i ? kText : kRarityColor[r]), 0);
-            lv_obj_t* img = lv_image_create(tile);
-            lv_image_set_src(img, IconFor(it.key));
-            lv_obj_align(img, LV_ALIGN_TOP_MID, 0, 2);
-            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
-            if (!v2::IsWeapon(id.cls) && it.count > 1) {
-                lv_obj_t* n = lv_label_create(tile);
-                snprintf(text, sizeof(text), "%u", static_cast<unsigned>(it.count));
-                lv_label_set_text(n, text);
-                lv_obj_set_style_text_color(n, lv_color_hex(kText), 0);
-                lv_obj_align(n, LV_ALIGN_BOTTOM_RIGHT, -2, 0);
-                lv_obj_remove_flag(n, LV_OBJ_FLAG_CLICKABLE);
-            }
-            lv_obj_t* strip = lv_obj_create(tile);  // rarity beam (grey: this character can't use it)
-            Plain(strip, why[i] == EquipWhy::kOk ? kRarityColor[r] : kDim);
-            lv_obj_remove_flag(strip, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_size(strip, 20, 3);
-            lv_obj_align(strip, LV_ALIGN_BOTTOM_MID, 0, -4);
-            lv_obj_set_user_data(tile, reinterpret_cast<void*>(Pack(kActSel, i)));
-            lv_obj_add_event_cb(tile, OnDrawer, LV_EVENT_CLICKED, this);
+    for (int k = 0; k < drawer::kGearPerPage; k++) {
+        const controls::Rect r = drawer::GearSlot(k);
+        const int idx = gear_page_ * drawer::kGearPerPage + k;
+        if (idx >= count) {
+            AddChrome(CKind::kSlot, r.x, r.y, r.w, r.h);
+            continue;
+        }
+        const int i = order[idx];
+        const InvSlot& it = s.inv[i];
+        const v2::ItemId id = v2::ItemFromKey(it.key);
+        const int rar = static_cast<int>(v2::RarityOfNum(id.num));
+        AddChrome(CKind::kSlot, r.x, r.y, r.w, r.h,
+                  sel_ == i                                ? render::Chrome::kSelected
+                  : why[i] != EquipWhy::kOk && v2::IsWeapon(id.cls) ? render::Chrome::kDisabled
+                                                           : render::Chrome::kNormal,
+                  art::Rgb(kRarityColor[rar]));
+        AddChrome(CKind::kItem, r.x + 4, r.y + 3, 28, 28, render::Chrome::kNormal, 0, it.key);
+        lv_obj_t* hit = HitArea(r.x, r.y, r.w, r.h, kActSel, i);
+        if (!v2::IsWeapon(id.cls) && it.count > 1) {
+            lv_obj_t* cnt = lv_label_create(hit);
+            snprintf(text, sizeof(text), "%u", static_cast<unsigned>(it.count));
+            lv_label_set_text(cnt, text);
+            lv_obj_set_style_text_color(cnt, lv_color_hex(kText), 0);
+            lv_obj_align(cnt, LV_ALIGN_BOTTOM_RIGHT, -2, 1);
         }
     }
-    if (count == 0) {
-        lv_obj_t* l = lv_label_create(drawer_list_);
-        lv_label_set_text(l, "Bag empty: hunt on a map for loot.");
-        lv_obj_set_style_text_color(l, lv_color_hex(kDim), 0);
+    if (pages > 1) {
+        snprintf(text, sizeof(text), "%d/%d\n>", gear_page_ + 1, pages);
+        CanvasButton(drawer::kGearPager.x, drawer::kGearPager.y, drawer::kGearPager.w, drawer::kGearPager.h, text, kCyan,
+                     kActGearPage, 0, render::Chrome::kNormal, kCyan);
     }
-    // Bottom bar: the selected item + its actions, or the hand + SALVAGE ALL.
+    // Detail card: the selected item, else the equipped weapon / the bag summary.
+    const controls::Rect& card = drawer::kGearCard;
+    AddChrome(CKind::kSteel, card.x, card.y, card.w, card.h, render::Chrome::kPlate, 0);
+    const bool have_sel = sel_ >= 0 && sel_ < kInvSlots && s.inv[sel_].key != kNoItem;
+    const uint16_t shown = have_sel ? s.inv[sel_].key : s.weapon;
+    const int tx = drawer::kGearBig.x + drawer::kGearBig.w + 12, tw = card.x + card.w - 10 - tx;
     char name[40];
-    if (sel_ >= 0 && sel_ < kInvSlots && s.inv[sel_].key != kNoItem) {
+    AddChrome(CKind::kBanner, tx - 4, card.y + 6, std::min(tw + 4, 260), 18);
+    if (shown != kNoItem) {
+        AddChrome(CKind::kItemBig, drawer::kGearBig.x, drawer::kGearBig.y, drawer::kGearBig.w, drawer::kGearBig.h,
+                  render::Chrome::kNormal, 0, shown);
+        ItemName(shown, name, sizeof(name));
+        CanvasLabel(tx, card.y + 7, std::min(tw, 252), name, kText);
+        const v2::ItemId sid = v2::ItemFromKey(shown);
+        if (v2::IsWeapon(sid.cls)) {
+            const progress::WeaponInfo wi = progress::WeaponInfoOf(sid);
+            snprintf(text, sizeof(text), "ATK %d   %s +%d%%   %s %d", wi.base_atk,
+                     kStatNames[static_cast<int>(wi.scale_stat)], wi.scale_pct, wi.ranged ? "RANGE" : "REACH", wi.range);
+            CanvasLabel(tx, card.y + 30, tw, text, kCyan);
+            const EquipWhy w = have_sel ? why[sel_] : EquipWhy::kOk;
+            if (!have_sel) {
+                snprintf(text, sizeof(text), "In your hand");
+            } else if (w == EquipWhy::kOk) {
+                snprintf(text, sizeof(text), "Lv %d, job tier %d: you can equip it", wi.level, wi.job_tier);
+            } else if (w == EquipWhy::kLevel || w == EquipWhy::kJobTier) {
+                snprintf(text, sizeof(text), "LOCKED: needs Lv %d, job tier %d", wi.level, wi.job_tier);
+            } else {
+                snprintf(text, sizeof(text), "LOCKED: %s", EquipWhyText(w));
+            }
+            CanvasLabel(tx, card.y + 52, tw, text, have_sel && w != EquipWhy::kOk ? kRed : kGreen);
+        } else {
+            snprintf(text, sizeof(text), "x%u   %s", static_cast<unsigned>(have_sel ? s.inv[sel_].count : 1),
+                     RestoresMp(sid.num) ? "restores MP" : "restores HP");
+            CanvasLabel(tx, card.y + 30, tw, text, kCyan);
+            CanvasLabel(tx, card.y + 52, tw, "GIVE ANYA: a data-snack for her", kMagenta);
+        }
+    } else {
+        CanvasLabel(tx, card.y + 7, std::min(tw, 252), "Unarmed", kText);
+        CanvasLabel(tx, card.y + 30, tw, count == 0 ? "Bag empty: hunt on a map for loot." : "Tap an item in the grid",
+                    kDim);
+    }
+    // Bag + scrap line with the pouch icon.
+    AddChrome(CKind::kKitIcon, card.x + card.w - 110, card.y + card.h - 16, 12, 12, render::Chrome::kNormal, 0, 11);
+    snprintf(text, sizeof(text), "%d/%d  %u", count, kInvSlots, static_cast<unsigned>(s.scrap));
+    CanvasLabel(card.x + card.w - 94, card.y + card.h - 19, 86, text, kAmber);
+    // Actions.
+    if (have_sel) {
         const bool weapon = v2::IsWeapon(v2::ItemFromKey(s.inv[sel_].key).cls);
         const bool ok = why[sel_] == EquipWhy::kOk;
-        ItemName(s.inv[sel_].key, name, sizeof(name));
-        // PR D weapon card: base ATK, archetype scaling, reach / range, or the
-        // exact lock in red.
-        const progress::WeaponInfo wi = progress::WeaponInfoOf(v2::ItemFromKey(s.inv[sel_].key));
-        if (!weapon) {
-            snprintf(text, sizeof(text), "USE  %s", name);
-        } else if (ok) {
-            snprintf(text, sizeof(text), "EQUIP %s  ATK %d  %s +%d%%  %s %d", name, wi.base_atk,
-                     kStatNames[static_cast<int>(wi.scale_stat)], wi.scale_pct, wi.ranged ? "RANGE" : "REACH", wi.range);
-        } else if (why[sel_] == EquipWhy::kLevel || why[sel_] == EquipWhy::kJobTier) {
-            snprintf(text, sizeof(text), "LOCKED: Lv %d, job tier %d  %s", wi.level, wi.job_tier, name);
-        } else {
-            snprintf(text, sizeof(text), "LOCKED: %s  %s", EquipWhyText(why[sel_]), name);
-        }
-        lv_obj_t* go = MakeButton(drawer_, 4, kDrawerBarY, weapon ? 400 : 188, 30, text,
-                                  ok ? kCyan : weapon ? kRed : kDim);
-        lv_label_set_long_mode(lv_obj_get_child(go, 0), LV_LABEL_LONG_CLIP);
-        lv_obj_set_width(lv_obj_get_child(go, 0), weapon ? 388 : 176);
         // A locked weapon stays tappable: Equip() names the rule in the log.
-        lv_obj_set_user_data(go, reinterpret_cast<void*>(Pack(kActGo, sel_)));
-        lv_obj_add_event_cb(go, OnDrawer, LV_EVENT_CLICKED, this);
+        CanvasButton(drawer::kGearGo.x, drawer::kGearGo.y, drawer::kGearGo.w, drawer::kGearGo.h,
+                     weapon ? (ok ? "EQUIP" : "LOCKED") : "USE", ok ? kCyan : weapon ? kRed : kDim, kActGo, sel_,
+                     ok ? render::Chrome::kNormal : render::Chrome::kDisabled, ok ? kCyan : kRed);
         if (!weapon) {
-            lv_obj_t* give = MakeButton(drawer_, 194, kDrawerBarY, 92, 30, "GIVE ANYA", kMagenta);
-            lv_obj_set_user_data(give, reinterpret_cast<void*>(Pack(kActGive, sel_)));
-            lv_obj_add_event_cb(give, OnDrawer, LV_EVENT_CLICKED, this);
+            CanvasButton(drawer::kGearGive.x, drawer::kGearGive.y, drawer::kGearGive.w, drawer::kGearGive.h, "GIVE ANYA",
+                         kMagenta, kActGive, sel_, render::Chrome::kNormal, kMagenta);
         }
     } else if (s.weapon != kNoItem) {
-        ItemName(s.weapon, name, sizeof(name));
-        snprintf(text, sizeof(text), "UNEQUIP  %s", name);
-        lv_obj_t* un = MakeButton(drawer_, 4, kDrawerBarY, 400, 30, text, kYellow);
-        lv_label_set_long_mode(lv_obj_get_child(un, 0), LV_LABEL_LONG_CLIP);
-        lv_obj_set_width(lv_obj_get_child(un, 0), 388);
-        lv_obj_set_user_data(un, reinterpret_cast<void*>(Pack(kActUnequip, 0)));
-        lv_obj_add_event_cb(un, OnDrawer, LV_EVENT_CLICKED, this);
-    } else {
-        snprintf(text, sizeof(text), "%d/%d  SCRAP %u  (unarmed)", count, kInvSlots, static_cast<unsigned>(s.scrap));
-        lv_obj_t* l = lv_label_create(drawer_);
-        lv_label_set_text(l, text);
-        lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
-        lv_obj_set_width(l, 396);
-        lv_obj_set_style_text_color(l, lv_color_hex(kDim), 0);
-        lv_obj_set_pos(l, 8, kDrawerBarY + 6);
+        CanvasButton(drawer::kGearGo.x, drawer::kGearGo.y, drawer::kGearGo.w, drawer::kGearGo.h, "UNEQUIP", kYellow,
+                     kActUnequip, 0, render::Chrome::kNormal, kYellow);
     }
-    lv_obj_t* salvage = MakeButton(drawer_, 408, kDrawerBarY, art::kLaneW - 412, 30, "SALVAGE", kAmber);
-    lv_obj_set_user_data(salvage, reinterpret_cast<void*>(Pack(kActSalvage, 0)));
-    lv_obj_add_event_cb(salvage, OnDrawer, LV_EVENT_CLICKED, this);
+    CanvasButton(drawer::kGearSalvage.x, drawer::kGearSalvage.y, drawer::kGearSalvage.w, drawer::kGearSalvage.h,
+                 "SALVAGE", kAmber, kActSalvage, 0, render::Chrome::kNormal, kAmber);
 }
 
 void RpgPage::BuildZone() {
@@ -991,86 +1222,109 @@ void RpgPage::BuildStats() {
     DrawerRow(safe ? "REST  (HP and MP full)" : "REST  (in a safe zone)", safe ? kGreen : kDim, kActRest, 0, safe);
 }
 
-// PR D: the SP skill tree (Novice + the class's tier 1-3 actives / passives).
-// Frames follow the UI kit: padlock = locked, gold = unlocked / learned, cyan
-// circuit = on the SKILL button. Bottom bar: LEARN / EQUIP / RESET.
+// PR D.1 SKILL: 4 node cells a page (2 x 2, each 40 px with its kit frame and
+// two text lines: nothing is clipped), a pager, and LEARN / bind / RESET in
+// the bar. The bind button names its state: SET ON SKILL (binds at once: the
+// SKILL slot + header follow), EQUIPPED (tap again: back to the innate skill),
+// LEARN FIRST (rank 0), PASSIVE (always on). RESET SKILLS refunds every SP.
 void RpgPage::BuildSkill() {
     int sp = 0, equipped = 0, nodes = progress::kNoviceNodes, tier = 0;
     int rank[progress::kNodes] = {};
     progress::LearnWhy why[progress::kNodes] = {};
+    progress::BindState bind[progress::kNodes] = {};
+    progress::Block blk;
     PlayerClass cls = PlayerClass::kNovice;
     RpgGame::GetInstance().Run([&](Engine& eng) {
         sp = eng.save().sp;
         cls = eng.cls();
         tier = eng.tier();
+        blk = eng.progress();
         nodes = cls == PlayerClass::kNovice ? progress::kNoviceNodes : progress::kNodes;
         equipped = eng.active_skill_node();
         for (int n = 0; n < nodes; n++) {
             rank[n] = eng.SkillRank(n);
             why[n] = eng.CanLearnSkill(n);
+            bind[n] = progress::BindStateOf(blk, cls, tier, n);
         }
     });
-    char text[120];
-    const progress::SkillNode* eq = progress::NodeOf(cls, equipped);
-    snprintf(text, sizeof(text), "SP %d   SKILL button: %s", sp, eq != nullptr ? eq->name : "-");
-    DrawerRow(text, kYellow, 0, 0, true);
-    for (int n = 0; n < nodes; n++) {
+    const int pages = drawer::SkillPages(nodes);
+    skill_page_ = drawer::ClampPage(skill_page_, pages);
+    char text[120], detail[64];
+    for (int k = 0; k < drawer::kSkillPerPage; k++) {
+        const int n = skill_page_ * drawer::kSkillPerPage + k;
+        if (n >= nodes) break;
+        const controls::Rect r = drawer::SkillCell(k);
         const progress::SkillNode* node = progress::NodeOf(cls, n);
+        if (node == nullptr) continue;
         const bool locked = rank[n] == 0 && why[n] != progress::LearnWhy::kOk && why[n] != progress::LearnWhy::kNoSp;
         const bool on = n == equipped;
-        char detail[64];
+        const uint32_t color = locked ? kDim : on ? kCyan : kYellow;
+        AddChrome(CKind::kSteel, r.x, r.y, r.w, r.h,
+                  skill_sel_ == n ? render::Chrome::kSelected
+                  : on            ? render::Chrome::kEquipped
+                  : locked        ? render::Chrome::kDisabled
+                                  : render::Chrome::kNormal,
+                  art::Rgb(skill_sel_ == n ? kText : color));
+        AddChrome(CKind::kKitIcon, r.x + 3, r.y + (r.h - drawer::kSkillFrame) / 2, drawer::kSkillFrame,
+                  drawer::kSkillFrame, render::Chrome::kNormal, 0, static_cast<uint16_t>(locked ? 0 : on ? 1 : 2));
+        lv_obj_t* hit = HitArea(r.x, r.y, r.w, r.h, kActSkillSel, n);
         if (node->kind == progress::NodeKind::kActive) {
             const SkillInfo si = progress::SkillAt(progress::Block{}, cls, tier, n);
             snprintf(detail, sizeof(detail), "%u MP  %u.%us  %u%%%s", si.mp, si.cooldown_ms / 1000,
-                     (si.cooldown_ms % 1000) / 100, node->mult_pct * (100 + progress::kRankMultPct * (std::max(rank[n], 1) - 1)) / 100,
+                     (si.cooldown_ms % 1000) / 100,
+                     node->mult_pct * (100 + progress::kRankMultPct * (std::max(rank[n], 1) - 1)) / 100,
                      node->aoe ? " AoE" : "");
         } else {
             static constexpr const char* kPassive[] = {"", "HP", "MP", "ATK", "CRIT", "DEF", "SKILL CD -", "EVADE CD -"};
             const bool pct = node->passive != progress::Passive::kCritPts && node->passive != progress::Passive::kDefPts;
-            snprintf(detail, sizeof(detail), "%s +%d%s / rank", kPassive[static_cast<int>(node->passive)], node->per_rank,
-                     pct ? "%" : "");
+            snprintf(detail, sizeof(detail), "passive %s +%d%s / rank", kPassive[static_cast<int>(node->passive)],
+                     node->per_rank, pct ? "%" : "");
         }
+        snprintf(text, sizeof(text), "%s%s  R%d/%d", on ? "[SKILL] " : "", node->name, rank[n], progress::kMaxRank);
+        lv_obj_t* l1 = lv_label_create(hit);
+        lv_label_set_text(l1, text);
+        lv_label_set_long_mode(l1, LV_LABEL_LONG_CLIP);
+        lv_obj_set_width(l1, r.w - drawer::kSkillFrame - 12);
+        lv_obj_set_style_text_color(l1, lv_color_hex(color), 0);
+        lv_obj_set_pos(l1, drawer::kSkillFrame + 8, 2);
         if (locked) {
             const progress::SkillNode* pre = node->prereq >= 0 ? progress::NodeOf(cls, node->prereq) : nullptr;
-            snprintf(text, sizeof(text), "LOCKED  %s  (tier %d, Lv %d%s%s)  %s", node->name, node->tier, node->level,
-                     pre != nullptr ? ", needs " : "", pre != nullptr ? pre->name : "", detail);
+            snprintf(text, sizeof(text), "tier %d, Lv %d%s%s", node->tier, node->level, pre != nullptr ? ", needs " : "",
+                     pre != nullptr ? pre->name : "");
         } else {
-            snprintf(text, sizeof(text), "%s%s  R%d/%d  %s  %s", on ? "[SKILL] " : "", node->name, rank[n],
-                     progress::kMaxRank, node->kind == progress::NodeKind::kActive ? "active" : "passive", detail);
+            snprintf(text, sizeof(text), "%s", detail);
         }
-        const uint32_t color = locked ? kDim : on ? kCyan : kYellow;
-        lv_obj_t* row = DrawerRow(text, color, kActSkillSel, n, true);
-        if (skill_sel_ == n) lv_obj_set_style_border_width(row, 2, 0);
-        // UI kit frame at the left (the label moves right of it).
-        const int f = locked ? 0 : on ? 1 : 2;
-        if (kit_frames_ && kit_dsc_[f].data != nullptr) {
-            lv_obj_set_height(row, 36);
-            lv_obj_t* img = lv_image_create(row);
-            lv_image_set_src(img, &kit_dsc_[f]);
-            lv_obj_align(img, LV_ALIGN_LEFT_MID, -4, 0);
-            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_t* l = lv_obj_get_child(row, 0);
-            lv_obj_set_width(l, art::kLaneW - 72);
-            lv_obj_align(l, LV_ALIGN_LEFT_MID, 36, 0);
-        }
+        lv_obj_t* l2 = lv_label_create(hit);
+        lv_label_set_text(l2, text);
+        lv_label_set_long_mode(l2, LV_LABEL_LONG_CLIP);
+        lv_obj_set_width(l2, r.w - drawer::kSkillFrame - 12);
+        lv_obj_set_style_text_color(l2, lv_color_hex(locked ? kDim : kText), 0);
+        lv_obj_set_pos(l2, drawer::kSkillFrame + 8, r.h / 2);
+    }
+    if (pages > 1) {
+        snprintf(text, sizeof(text), "%d/%d\n>", skill_page_ + 1, pages);
+        CanvasButton(drawer::kSkillPager.x, drawer::kSkillPager.y, drawer::kSkillPager.w, drawer::kSkillPager.h, text,
+                     kCyan, kActSkillPage, 0, render::Chrome::kNormal, kCyan);
     }
     const int s = skill_sel_;
     const progress::SkillNode* sn = s >= 0 && s < nodes ? progress::NodeOf(cls, s) : nullptr;
     if (sn != nullptr) {
         const bool can = why[s] == progress::LearnWhy::kOk;
         snprintf(text, sizeof(text), "LEARN %s (1 SP)", sn->name);
-        BarButton(4, 300, text, kYellow, kActSkillLearn, s, can);
-        if (sn->kind == progress::NodeKind::kActive) {
-            BarButton(308, 160, s == equipped ? "ON SKILL" : "SET ON SKILL", kCyan, kActSkillEquip, s,
-                      rank[s] >= 1 && s != equipped);
-        }
+        BarButton(drawer::kSkillLearn.x, drawer::kSkillLearn.w, text, kYellow, kActSkillLearn, s, can);
+        const uint32_t bc = progress::BindLit(bind[s]) ? kCyan : kDim;
+        CanvasButton(drawer::kSkillBind.x, drawer::kSkillBind.y, drawer::kSkillBind.w, drawer::kSkillBind.h,
+                     progress::BindLabel(bind[s], progress::CanUnbind(blk, cls, tier, s)), bc, kActSkillEquip, s,
+                     bind[s] == progress::BindState::kEquipped ? render::Chrome::kEquipped
+                     : bc == kCyan                              ? render::Chrome::kNormal
+                                                                : render::Chrome::kDisabled,
+                     bc);
     } else {
-        lv_obj_t* l = lv_label_create(drawer_);
-        lv_label_set_text(l, "Tap a skill to learn or set it");
-        lv_obj_set_style_text_color(l, lv_color_hex(kDim), 0);
-        lv_obj_set_pos(l, 8, kDrawerBarY + 6);
+        const progress::SkillNode* eq = progress::NodeOf(cls, equipped);
+        snprintf(text, sizeof(text), "SP %d   SKILL: %s   (tap a skill)", sp, eq != nullptr ? eq->name : "-");
+        CanvasLabel(8, kDrawerBarY + 7, drawer::kSkillReset.x - 16, text, kYellow);
     }
-    BarButton(472, art::kLaneW - 476, "RESET SKILLS", kMagenta, kActSkillReset, 0, true);
+    BarButton(drawer::kSkillReset.x, drawer::kSkillReset.w, "RESET SKILLS", kMagenta, kActSkillReset, 0, true);
 }
 
 // PR D: the quest log. ACTIVE / AVAILABLE / DONE views, rows with the marker,
@@ -1143,37 +1397,7 @@ void RpgPage::BuildQuest() {
                                    : st[q] == progress::QState::kDone      ? kGreen
                                                                            : kDim;
             lv_obj_t* row = DrawerRow(text, color, kActQuestSel, q, st[q] != progress::QState::kLocked);
-            if (quest_sel_ == q) {
-                lv_obj_set_style_border_width(row, 2, 0);
-                // Detail row: objective, gold progress bar, rewards.
-                char obj[72];
-                progress::ObjectiveText(q, obj, sizeof(obj));
-                char reward[112];
-                const unsigned long exp = static_cast<unsigned long>(progress::RewardExp(q));
-                if (d.item_num > 0) {
-                    char item[32];
-                    ItemName(static_cast<uint16_t>(v2::ItemKey(v2::ItemId{v2::ItemClass::kConsumable, d.item_num})),
-                             item, sizeof(item));
-                    snprintf(reward, sizeof(reward), "+%lu EXP  %u scrap  %ux %s  %u CR", exp, d.scrap, d.item_count,
-                             item, d.coins);
-                } else {
-                    snprintf(reward, sizeof(reward), "+%lu EXP  %u scrap  %u CR", exp, d.scrap, d.coins);
-                }
-                snprintf(text, sizeof(text), "   %s   |   %s", obj, reward);
-                lv_obj_t* det = DrawerRow(text, kText, 0, 0, true);
-                lv_obj_set_style_border_width(det, 0, 0);
-                if (d.count > 1 && st[q] != progress::QState::kLocked) {
-                    lv_obj_t* bar = lv_obj_create(det);
-                    Plain(bar, 0x3A2E10);
-                    lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
-                    lv_obj_set_size(bar, art::kLaneW - 40, 3);
-                    lv_obj_align(bar, LV_ALIGN_BOTTOM_LEFT, 0, 2);
-                    lv_obj_t* fill = lv_obj_create(bar);
-                    Plain(fill, 0xF9A825);
-                    lv_obj_remove_flag(fill, LV_OBJ_FLAG_CLICKABLE);
-                    lv_obj_set_size(fill, (art::kLaneW - 40) * std::min<int>(prog[q], d.count) / d.count, 3);
-                }
-            }
+            if (quest_sel_ == q) lv_obj_set_style_border_width(row, 2, 0);
         }
     }
     if (shown == 0) {
@@ -1183,13 +1407,48 @@ void RpgPage::BuildQuest() {
                                                                    : "No quests done yet";
         DrawerRow(empty, kDim, 0, 0, false);
     }
+    // PR D.1: the selected quest's objective + rewards in a fixed steel strip
+    // under the list, with the kit's star (EXP), pouch (scrap / items) and
+    // coin (CR) icons; the gold bar shows the progress.
+    if (quest_sel_ >= 0 && quest_sel_ < progress::kQuestCount) {
+        const int qs = quest_sel_;
+        const progress::QuestDef& d = progress::kQuests[qs];
+        const controls::Rect& r = drawer::kQuestDetail;
+        AddChrome(CKind::kSteel, r.x, r.y, r.w, r.h, render::Chrome::kPlate, 0);
+        char obj[72];
+        progress::ObjectiveText(qs, obj, sizeof(obj));
+        CanvasLabel(r.x + 8, r.y + 6, 300, obj, kText);
+        int x = r.x + 316;
+        const int iy = r.y + (r.h - 12) / 2;
+        auto reward = [&](int icon, const char* t, uint32_t c) {
+            AddChrome(CKind::kKitIcon, x, iy, 12, 12, render::Chrome::kNormal, 0, static_cast<uint16_t>(icon));
+            CanvasLabel(x + 14, r.y + 6, 86, t, c);
+            x += 104;
+        };
+        char t1[24], t2[32], t3[16];
+        snprintf(t1, sizeof(t1), "%lu EXP", static_cast<unsigned long>(progress::RewardExp(qs)));
+        if (d.item_num > 0) {
+            snprintf(t2, sizeof(t2), "%u + %ux item", d.scrap, d.item_count);
+        } else {
+            snprintf(t2, sizeof(t2), "%u scrap", d.scrap);
+        }
+        snprintf(t3, sizeof(t3), "%u CR", d.coins);
+        reward(12, t1, kYellow);
+        reward(11, t2, kAmber);
+        reward(10, t3, kGreen);
+        if (d.count > 1 && st[qs] != progress::QState::kLocked) {
+            const int bw = 300 * std::min<int>(prog[qs], d.count) / d.count;
+            AddChrome(CKind::kDot, r.x + 8, r.y + r.h - 6, 300, 2, render::Chrome::kNormal, art::Rgb(0x3A2E10));
+            if (bw > 0) AddChrome(CKind::kDot, r.x + 8, r.y + r.h - 6, bw, 2, render::Chrome::kNormal, art::Rgb(0xF9A825));
+        }
+    }
     // Bottom bar: the three views (left), the selected quest's actions (right).
     static constexpr const char* kViews[3] = {"ACTIVE", "AVAIL", "DONE"};
     for (int v = 0; v < 3; v++) {
         snprintf(text, sizeof(text), v == 0 ? "%s %d/4" : "%s", kViews[v], active);
-        lv_obj_t* b = BarButton(4 + v * 86, 84, text, quest_role_ < 0 && static_cast<int>(quest_view_) == v ? kYellow : kDim,
-                                kActQuestFilter, v, true);
-        if (quest_role_ < 0 && static_cast<int>(quest_view_) == v) lv_obj_set_style_bg_color(b, lv_color_hex(0x1A2238), 0);
+        const bool on = quest_role_ < 0 && static_cast<int>(quest_view_) == v;
+        CanvasButton(4 + v * 86, kDrawerBarY, 84, 30, text, on ? kYellow : kDim, kActQuestFilter, v,
+                     on ? render::Chrome::kActive : render::Chrome::kNormal, on ? kYellow : 0);
     }
     const int q = quest_sel_;
     if (q >= 0 && q < progress::kQuestCount) {
@@ -1209,6 +1468,11 @@ void RpgPage::BuildQuest() {
 }
 
 // ================================================================= tick
+
+void RpgPage::ShowBanner(const char* text, int64_t now_us) {
+    snprintf(banner_text_, sizeof(banner_text_), "%s", text);
+    banner_until_us_ = now_us + 1800 * 1000;
+}
 
 void RpgPage::OnShown() {
     last_us_ = 0;
@@ -1335,6 +1599,17 @@ void RpgPage::LogHero(const Engine& eng, const char* hero_path, int hero_state, 
         snprintf(strip, sizeof(strip), "%s single %dx%d (tier art, weapon may be painted in)", rel(hero_path),
                  assets_.sd_hero.w, assets_.sd_hero.h);
     }
+    // PR D.1: 1-bit RPGS mask applied as the magenta key; holes = key pixels
+    // enclosed inside the idle frame's outline (0 after a solid re-slice).
+    char alpha[64] = "-";
+    if (assets_.sd_hero.ok()) {
+        const int fw = frames > 0 ? assets_.sd_hero.w / frames : assets_.sd_hero.w;
+        const int stride = assets_.sd_hero.stride > 0 ? assets_.sd_hero.stride : assets_.sd_hero.w;
+        const cache::AlphaStats st =
+            cache::FrameAlpha(assets_.sd_hero.px, stride, 0, fw, assets_.sd_hero.h, art::kKey);
+        snprintf(alpha, sizeof(alpha), "1-bit mask, f0 opaque %d px, holes %d%s", st.opaque, st.holes,
+                 st.holes > 8 ? " (re-slice)" : "");
+    }
     const char* ov = overlay == 0 ? "skipped (unarmed)" : overlay == 1 ? "ok (sd icon)" : "ok (built-in icon)";
     char wpn[40];
     if (overlay == 0) {
@@ -1343,8 +1618,8 @@ void RpgPage::LogHero(const Engine& eng, const char* hero_path, int hero_state, 
         snprintf(wpn, sizeof(wpn), "%u %s%s", static_cast<unsigned>(eng.save().weapon), rel(weapon_path),
                  overlay == 2 ? " (missing)" : "");
     }
-    ESP_LOGI(TAG, "UI diag: RPG hero: strip %s, Lv %d %s tier %d%s, weapon %s, overlay %s", strip, eng.level(),
-             ClassOf(eng.cls()).titles[std::clamp(eng.tier(), 0, kJobTiers - 1)], eng.tier(),
+    ESP_LOGI(TAG, "UI diag: RPG hero: strip %s, alpha %s, Lv %d %s tier %d%s, weapon %s, overlay %s", strip, alpha,
+             eng.level(), ClassOf(eng.cls()).titles[std::clamp(eng.tier(), 0, kJobTiers - 1)], eng.tier(),
              index::NoviceLook(eng.cls(), eng.tier(), eng.level()) ? " (novice look)" : "", wpn, ov);
 }
 
@@ -1369,9 +1644,12 @@ void RpgPage::Tick() {
     int ms = last_us_ == 0 ? static_cast<int>(kTickMs) : static_cast<int>((now - last_us_) / 1000);
     last_us_ = now;
     ms = std::clamp(ms, 0, 120);  // a long gap (tab hidden, lock) never fast-forwards a fight
+    BuildHudKit();  // PR D.1: once, after the UI kit is in PSRAM
     if (dirty_ && drawer_open_) {
         dirty_ = false;
         RebuildDrawer();
+    } else if (drawer_open_ && drawer_pending_ && tick_ % 5 == 0) {
+        ComposeDrawerCanvas();  // an item sprite was still loading: redraw the canvas only (no widgets)
     }
     ReleaseIfLifted(now_ms);
     if (input_.active() == controls::Control::kDpad &&
@@ -1402,6 +1680,10 @@ void RpgPage::Tick() {
         while (eng.TakeEvent(ev)) {
             fx_.OnEvent(ev, eng);
             if (ev.type == EventType::kZone) zone_changed = true;
+            // PR D.1: the kit ribbon banner over the view for the big moments.
+            if (ev.type == EventType::kLevelUp) ShowBanner("LEVEL UP", now);
+            if (ev.type == EventType::kAdvance) ShowBanner("CLASS ADVANCED", now);
+            if (ev.type == EventType::kQuest && ev.b == 3) ShowBanner("QUEST COMPLETE", now);
             if (!sfx_) continue;
             switch (ev.type) {
                 case EventType::kHit: sfx_(Sfx::kHit); break;
@@ -1476,6 +1758,8 @@ void RpgPage::Tick() {
     });
     profile_.Add(rpg::profile::kUpdate, esp_timer_get_time() - t_upd);
     hud.wallet = wallet_;
+    if (banner_until_us_ != 0 && now > banner_until_us_) banner_until_us_ = 0;
+    hud.banner = banner_until_us_ != 0 ? banner_text_ : nullptr;
     if (req != UiRequest::kNone && !drawer_open_) {
         int role = -1;
         RpgGame::GetInstance().Run([&](Engine& eng) { role = eng.talk_role(); });
@@ -1546,6 +1830,7 @@ void RpgPage::Tick() {
     // for 5 s) composed every 12th tick (~2 fps); the engine above still
     // stepped. PR #55: the reason it is off is kept for `UI frame`.
     const bool animating = walking || input_.HoldAt(now_ms) != 0 || input_.attack_held() || flashing ||
+                           banner_until_us_ != 0 ||
                            fx_.Busy() || map_fade_.Dim() > 0;
     idle_block_ = framepolicy::IdleBlockOf(wake_ok_, false, since_touch_ms_, combat_, animating, drawer_open_);
     still_ticks_ = (animating || combat_) ? 0 : std::min(still_ticks_ + 1, 1000);

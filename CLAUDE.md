@@ -2267,6 +2267,43 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       with the pill, markers and kit icons within run-to-run noise of PR C; the window draw (~1.8 lane
       frames) only on opening the drawer.
 
+67. **RPG v2 PR D.1: drawer canvas, GEAR grid with SD item sprites, SKILL bind fix, 24 kit pieces,
+    drawer save debounce** (from the PR #78 board photos at Lv 10 / `map_1_3` and its COM3 log).
+    rpg.sav **v3, 320 bytes**, tama.sav v8, NVS keys, hardware, power, audio, pinning, the lock sequence,
+    `LCD_SLEEP_ON_LOCK` 0 and every control rect of rule 58 untouched. Host-tested by
+    `test_cyberdeck_pr_d1.py`.
+    - **Hero washed out:** asset side. The slicer keyed every pixel of the sheet's border colour, so
+      enclosed body areas of the same colour became transparent. `slice_rpg_sheets.solid_subject` fills
+      every enclosed hole of the subject mask (strips and tier cells). `UI diag: RPG hero` adds
+      `alpha 1-bit mask, f0 opaque N px, holes H` (`cache::FrameAlpha`; `(re-slice)` above 8). The
+      renderer (key blit, 800 ms blink, strip pick) was already right.
+    - **SKILL:** `progress::BindStateOf` (passive / learn first / set / equipped), `CanUnbind`,
+      `BindLabel`. `Engine::EquipSkill` names every refusal (the innate skill's button was dim and a re-bind
+      said nothing: "dead"); EQUIPPED on a hand-bound node unbinds back to the innate skill. 2 x 2 pages of
+      290 x 40 cells (`rpg_drawer_layout.h`, `static_assert`ed: nothing clipped) + a 48 px pager.
+    - **Drawer canvas:** every fixed piece of chrome (kit window cached once in `win_px_` 192,000 B PSRAM,
+      steel buttons / tabs / cards, grid + slots, banners, tab icons, item sprites, kit frames) is drawn
+      into `frame_` by `ComposeDrawerCanvas` once per rebuild (tab / page / selection) and again only
+      while an item sprite is still loading (every 5th tick). LVGL widgets are transparent hit areas +
+      labels (rows: 1 px border, no radius / fill). An idle drawer sends no frames.
+    - **GEAR:** `drawer::SortBag` (rarity descending), 4 x 3 kit slots (36 px = the grid panel's cell
+      at 2x), 12 a page + pager, the real `items/w_<cls>_<NNN>.bin` via `RpgCache::Sprite` under `Hold()`
+      (built-in icon only for a confirmed missing file, nothing while loading), 2x sprite on the steel
+      detail card, EQUIP / USE / UNEQUIP, GIVE ANYA, SALVAGE. `UI diag: RPG items: N from SD, M built-in`.
+    - **Kit:** 24 of 28 pieces wired (`uikit::kWiredCount`, the 4 `pf_*` stay); `BuildHudKit` box-scales
+      once into `hud_px_` (16,384 px = 32 KB PSRAM): quick-bar icons (gears, potion, blue potion, bag),
+      the bars at 92 x 10 (full + darkened copies, `DrawKitBar` splits at `BarFillColumn`), tab icons,
+      coin / pouch / star. Banner: drawer titles, the GEAR card, and LEVEL UP / CLASS ADVANCED / QUEST
+      COMPLETE over the view for 1.8 s.
+    - **Render spikes:** `UI render spike` read `dirty 0 area(s)` because LVGL 9.x in FULL render mode
+      returns from `lv_inv_area` before `LV_EVENT_INVALIDATE_AREA`; `LV_EVENT_REFR_REQUEST` is counted as
+      whole-screen requests, and the line adds `drawer rebuilt | idle | closed`.
+    - **Save debounce** (`rpg::DrawerSaveGate`, `kDrawerIdleMs` 2500): urgent saves from drawer taps wait
+      until 2.5 s after the last drawer action; closing the drawer flushes; `save_immediate()` (knock-out,
+      zone change, advancement, quest turn-in) and `FlushNow` never wait.
+    - **`RPG hold:` underflow:** the pre-step panel read stamps a press after the tick's `now`;
+      `controls::Since` clamps a start ahead of now to 0 (wrap-safe).
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2614,6 +2651,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   skill tree, 48 named tier weapons with level / tier locks, a 48-quest catalogue with NPC `!` / `?`
   markers, a tracker pill and a quest log, and your UI kit sliced into `ui/`. On-device check pending.
 
+- **RPG v2 PR D.1 (rule 67):** solid hero masks, a working SKILL bind button and 2 x 2 skill pages, a 4 x 3
+  GEAR grid with your item sprites, 24 UI kit pieces on the HUD and drawer, a cached drawer canvas, drawer
+  save debounce and the `RPG hold:` clamp. On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2682,8 +2723,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     and the map fade timing need a board run; single touch means no walking while attacking
   - rule 62 is host-tested only (read `no-dir vx ... other 0` and `same N` on the board);
   - rule 66 is host-tested only: quest pacing, stat thresholds and skill numbers are paper / host
-    balance; the drawer's kit window and skill frames need a look on the panel; the kit's panels, bars,
-    banner, reward icons and tab icons are sliced but not drawn yet;
+    balance; the drawer's kit window and skill frames need a look on the panel;
+  - rule 67 is host-tested only: the canvas drawer's look / frame times, the box-scaled kit icons and
+    bars, and the save debounce need a board run; the hero fix needs a re-slice of the hero strips;
   - rule 65 is host-tested only (read `RPG hold:` / `UI diag: RPG hero` lines; tier 1-3 look = the
     class strip until `h_<cls>_<1..3>` are 8-frame strips);
   - rule 64 is host-tested only (read `UI render spike` lines: `nvs ... during render` should not show

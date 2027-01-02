@@ -42,6 +42,9 @@ public:
     // Returns Anya affection earned since the last call (Data-Snacks).
     int Service(uint32_t daily_steps, int32_t today);
     void FlushNow();
+    // PR D.1: the drawer save debounce (rpg::DrawerSaveGate).
+    void SetDrawerOpen(bool open);
+    void NoteDrawerAction();
     rpg::SaveData Snapshot() const;
 
     // SD art present (RpgCache), for status.
@@ -68,6 +71,7 @@ private:
     std::atomic<bool> loaded_flag_{false};
     std::atomic<bool> assets_loaded_{false};
     rpg::SaveData* sd_fallback_ = nullptr;  // freed by Load()
+    rpg::DrawerSaveGate drawer_gate_;        // PR D.1: drawer taps debounced 2.5 s
     rpg::SaveThrottle save_throttle_;        // audit: routine saves <= 1 per 30 s
     int unpaid_coins_ = 0;                  // TAMA not loaded yet: retried
     std::atomic<int> credits_today_{0};     // earn::kRpg paid today (TAMA's counter)

@@ -288,9 +288,13 @@ public:
     bool save_urgent() const { return save_wanted_; }
     bool save_routine() const { return save_routine_; }
     bool save_wanted() const { return save_wanted_ || save_routine_; }
+    // PR D.1: an urgent save that must not wait for the drawer debounce
+    // (knock-out, zone change, class advancement, quest turn-in).
+    bool save_immediate() const { return save_immediate_; }
     void ClearSaveWanted() {
         save_wanted_ = false;
         save_routine_ = false;
+        save_immediate_ = false;
     }
     void Seed(uint32_t seed) { rng_ = seed != 0 ? seed : 0x9E3779B9u; }
 
@@ -525,6 +529,7 @@ private:
     bool care_buff_ = false;
     bool save_wanted_ = false;    // urgent
     bool save_routine_ = false;   // throttled (SaveThrottle)
+    bool save_immediate_ = false; // PR D.1: urgent and never debounced
     int pending_coins_ = 0;
     int talk_role_ = -1;          // PR D: the NPC the last Interact() talked to
     int pending_affection_ = 0;
