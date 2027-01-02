@@ -691,7 +691,7 @@ void RpgPage::BuildGear() {
     });
     int count = 0;
     // Rarity descending, then slot order (the bag itself stays unsorted).
-    char text[64];
+    char text[128];
     for (int r = v2::kRarities - 1; r >= 0; r--) {
         for (int i = 0; i < kInvSlots; i++) {
             const InvSlot& it = s.inv[i];
@@ -965,7 +965,7 @@ void RpgPage::BuildStats() {
     static constexpr const char* kEffect[kStats] = {"+1: HP +2", "+1: DEF +1 per 6", "+1: MP +3", "+1: CRIT +1% per 5"};
     for (int i = 0; i < kStats; i++) {
         const Stat st = static_cast<Stat>(i);
-        char need[48] = {};
+        char need[64] = {};
         const int want = k.tier_next > 0 && k.cls != PlayerClass::kNovice
                              ? (st == k.primary ? k.primary_need : st == k.secondary ? k.secondary_need : 0)
                              : 0;
@@ -1091,7 +1091,7 @@ void RpgPage::BuildQuest() {
         level = eng.level();
         active = eng.active_quests();
     });
-    char text[140];
+    char text[208];
     if (quest_role_ >= 0) {
         snprintf(text, sizeof(text), "%s's quests in %s   (tap: SHOW ALL)", kNpcRoleTable[quest_role_].name,
                  v2::kZoneDefs[zone].name);
@@ -1148,7 +1148,7 @@ void RpgPage::BuildQuest() {
                 // Detail row: objective, gold progress bar, rewards.
                 char obj[72];
                 progress::ObjectiveText(q, obj, sizeof(obj));
-                char reward[64];
+                char reward[112];
                 const unsigned long exp = static_cast<unsigned long>(progress::RewardExp(q));
                 if (d.item_num > 0) {
                     char item[32];
