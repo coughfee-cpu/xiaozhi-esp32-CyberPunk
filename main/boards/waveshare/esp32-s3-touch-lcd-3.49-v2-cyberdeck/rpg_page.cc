@@ -217,17 +217,25 @@ void RpgPage::FillSdArt(const Engine& eng) {
         for (auto& h : held_npc_) h[0] = 0;
         for (auto& l : npc_logged_) l = 0;
     }
-    // Hero: the first candidate that isn't missing (Novice fallbacks in order).
-    bool hero_found = false;
-    for (int n = 0; index::HeroCandidate(eng.cls(), eng.tier(), eng.level(), n, path, sizeof(path)); n++) {
-        if (c.Sprite(path, true, nullptr) != assets::LoadState::kMissing) {
-            hero_found = true;
-            break;
+    // Hero. PR #77: a weaponless 8-frame motion strip wins over a single-frame
+    // class tier file (index::PickHeroCandidate); one still loading is held.
+    index::HeroCand cand[index::kMaxHeroCandidates];
+    int n_cand = 0;
+    for (; n_cand < index::kMaxHeroCandidates &&
+           index::HeroCandidate(eng.cls(), eng.tier(), eng.level(), n_cand, path, sizeof(path));
+         n_cand++) {
+        cand[n_cand].state = c.Sprite(path, true, &img);
+        if (cand[n_cand].state == assets::LoadState::kReady && img.ok()) {
+            cand[n_cand].frames = index::FramesOf(img.w, img.h);
         }
     }
-    if (!hero_found) held_hero_[0] = 0;
-    assets_.sd_hero = hero_found && c.SpriteHeld(path, true, held_hero_, sizeof(held_hero_), &img) ? take(img)
-                                                                                                    : render::Img{};
+    const int pick = index::PickHeroCandidate(cand, n_cand);
+    char hero_path[v2::kPathMax] = {};
+    if (pick >= 0) index::HeroCandidate(eng.cls(), eng.tier(), eng.level(), pick, hero_path, sizeof(hero_path));
+    if (pick < 0) held_hero_[0] = 0;
+    assets_.sd_hero = pick >= 0 && c.SpriteHeld(hero_path, true, held_hero_, sizeof(held_hero_), &img)
+                          ? take(img)
+                          : render::Img{};
     // Weapon: the SD icon (else the procedural one) turned into the 4 swing
     // frames of render::WeaponSwing, rebuilt only when the equipped item or
     // its source changes. The frames are the page's own PSRAM copy, so no
@@ -258,6 +266,15 @@ void RpgPage::FillSdArt(const Engine& eng) {
         }
     }
     for (int f = 0; f < render::kSwingFrames; f++) assets_.swing[f] = swing_.Frame(f);
+    // PR #77: one `UI diag: RPG hero` line when the strip / weapon / overlay changes.
+    {
+        const int overlay = !armed                                          ? 0
+                            : swing_.key().item == w && swing_.Frame(0).ok() ? (swing_.key().source == render::kSwingSd ? 1 : 2)
+                                                                            : 3;
+        const int hero_state = pick < 0 ? static_cast<int>(assets::LoadState::kMissing)
+                                        : static_cast<int>(cand[pick].state);
+        LogHero(eng, hero_path, hero_state, armed ? path : "", overlay);
+    }
     const int region = eng.zone_def().region_id;
     for (int k = 0; k < kMobsPerRegion; k++) {
         if (region < 1 || !index::MobSpritePath(region, k + 1, path, sizeof(path))) {
@@ -779,6 +796,76 @@ void RpgPage::LogNpcFallback(int role, int state) {
              kNpcRoleTable[role].key, kNpcRoleTable[role].name, kNpcRoleTable[role].key, role + 1);
 }
 
+// PR #77: at most one line every 2 s. Raw = LVGL's pointer (screen px) and
+// its state; lane = the mapper's last sample (view px).
+void RpgPage::LogHold(const char* why, int zone, uint32_t now) {
+    if (now - hold_log_ms_ < 2000 && hold_log_ms_ != 0) return;
+    hold_log_ms_ = now == 0 ? 1 : now;
+    lv_point_t p = {0, 0};
+    bool pressed = false;
+    for (lv_indev_t* i = lv_indev_get_next(nullptr); i != nullptr; i = lv_indev_get_next(i)) {
+        if (lv_indev_get_type(i) != LV_INDEV_TYPE_POINTER) continue;
+        lv_indev_get_point(i, &p);
+        pressed = lv_indev_get_state(i) == LV_INDEV_STATE_PRESSED;
+        break;
+    }
+    const controls::Dir d = input_.dir();
+    const char* dn = d == controls::Dir::kLeft    ? "LEFT"
+                     : d == controls::Dir::kRight ? "RIGHT"
+                     : d == controls::Dir::kUp    ? "UP"
+                     : d == controls::Dir::kDown  ? "DOWN"
+                                                  : "none";
+    const int z = std::clamp(zone, 0, v2::kZones - 1);
+    ESP_LOGI(TAG, "RPG hold: %s: dpad_dir %s, raw x %d y %d %s, lane x %d y %d, held %u ms, zone %s (%s)", why, dn,
+             static_cast<int>(p.x), static_cast<int>(p.y), pressed ? "pressed" : "released", input_.last_x(),
+             input_.last_y(), static_cast<unsigned>(input_.HeldFor(now)), v2::kZoneDefs[z].id, v2::kZoneDefs[z].name);
+}
+
+// PR #77: which hero strip is drawn and whether the weapon overlay is on it.
+// Logged once per change (strip file / frames, class look, weapon, overlay);
+// nothing while the hero or the weapon is still loading.
+void RpgPage::LogHero(const Engine& eng, const char* hero_path, int hero_state, const char* weapon_path,
+                      int overlay) {
+    const auto hs = static_cast<assets::LoadState>(hero_state);
+    if (hs == assets::LoadState::kLoading || hs == assets::LoadState::kUnloaded || overlay == 3) return;
+    const int frames = assets_.sd_hero.ok() ? index::FramesOf(assets_.sd_hero.w, assets_.sd_hero.h) : 0;
+    uint32_t sig = 2166136261u;
+    auto mix = [&sig](uint32_t v) { sig = (sig ^ v) * 16777619u; };
+    for (const char* q = hero_path; q != nullptr && *q; q++) mix(static_cast<uint8_t>(*q));
+    mix(static_cast<uint32_t>(frames));
+    mix(eng.save().weapon);
+    mix(static_cast<uint32_t>(overlay));
+    mix(static_cast<uint32_t>(hero_state));
+    if (sig == hero_diag_sig_) return;
+    hero_diag_sig_ = sig;
+    hero_frames_ = frames;
+    auto rel = [](const char* full) {
+        const char* r = full != nullptr ? strstr(full, "rpg_assets/") : nullptr;
+        return r != nullptr ? r + 11 : (full != nullptr && full[0] != 0 ? full : "-");
+    };
+    char strip[72];
+    if (!assets_.sd_hero.ok()) {
+        snprintf(strip, sizeof(strip), "%s missing -> built-in hero", hero_path[0] ? rel(hero_path) : "none");
+    } else if (frames >= index::kHeroStripFrames) {
+        snprintf(strip, sizeof(strip), "%s %d frames %dx%d (motion strip)", rel(hero_path), frames,
+                 assets_.sd_hero.h, assets_.sd_hero.h);
+    } else {
+        snprintf(strip, sizeof(strip), "%s single %dx%d (tier art, weapon may be painted in)", rel(hero_path),
+                 assets_.sd_hero.w, assets_.sd_hero.h);
+    }
+    const char* ov = overlay == 0 ? "skipped (unarmed)" : overlay == 1 ? "ok (sd icon)" : "ok (built-in icon)";
+    char wpn[40];
+    if (overlay == 0) {
+        snprintf(wpn, sizeof(wpn), "none");
+    } else {
+        snprintf(wpn, sizeof(wpn), "%u %s%s", static_cast<unsigned>(eng.save().weapon), rel(weapon_path),
+                 overlay == 2 ? " (missing)" : "");
+    }
+    ESP_LOGI(TAG, "UI diag: RPG hero: strip %s, Lv %d %s tier %d%s, weapon %s, overlay %s", strip, eng.level(),
+             ClassOf(eng.cls()).titles[std::clamp(eng.tier(), 0, kJobTiers - 1)], eng.tier(),
+             index::NoviceLook(eng.cls(), eng.tier(), eng.level()) ? " (novice look)" : "", wpn, ov);
+}
+
 void RpgPage::Tick() {
     if (frame_ == nullptr || !RpgGame::GetInstance().loaded()) return;
     if (!RpgCache::GetInstance().ready()) {
@@ -805,6 +892,14 @@ void RpgPage::Tick() {
         RebuildDrawer();
     }
     ReleaseIfLifted(now_ms);
+    if (input_.active() == controls::Control::kDpad &&
+        (input_.dir() == controls::Dir::kLeft || input_.dir() == controls::Dir::kRight)) {
+        if (input_.last_x() >= controls::kDpadHit.x + controls::kDpadHit.w) {
+            LogHold("slide-out past the pad", art_zone_, now_ms);
+        } else if (input_.HeldFor(now_ms) > controls::kLongHoldMs) {
+            LogHold("held > 1.5 s", art_zone_, now_ms);
+        }
+    }
     ApplyInput();  // a held direction / ATTACK reaches every step
     if (input_.active() == controls::Control::kNone && input_.HoldAt(now_ms) != 0) {
         move_stats_.idle_tap = static_cast<uint16_t>(move_stats_.idle_tap + 1);  // PR #74: short-tap walk
@@ -816,6 +911,7 @@ void RpgPage::Tick() {
     char msg[64] = {};
     bool walking = false;
     render::HudState hud;
+    bool zone_changed = false;
     profile_.CountTick();
     const int64_t t_upd = esp_timer_get_time();
     RpgGame::GetInstance().Run([&](Engine& eng) {
@@ -823,6 +919,7 @@ void RpgPage::Tick() {
         Event ev;
         while (eng.TakeEvent(ev)) {
             fx_.OnEvent(ev, eng);
+            if (ev.type == EventType::kZone) zone_changed = true;
             if (!sfx_) continue;
             switch (ev.type) {
                 case EventType::kHit: sfx_(Sfx::kHit); break;
@@ -833,7 +930,7 @@ void RpgPage::Tick() {
                 case EventType::kLoot: sfx_(Sfx::kLoot); break;
                 case EventType::kLevelUp: sfx_(Sfx::kLevel); break;
                 case EventType::kDefeat: sfx_(Sfx::kDefeat); break;
-                case EventType::kZone: sfx_(Sfx::kWorld); break;
+                case EventType::kZone: sfx_(Sfx::kWorld); break;  // (zone_changed set above)
                 case EventType::kAdvance: sfx_(Sfx::kPromote); break;
                 case EventType::kBagFull: sfx_(Sfx::kButton); break;
                 default: break;
@@ -892,6 +989,15 @@ void RpgPage::Tick() {
                                                    : Tab::kGear);
     }
     accent_ = accent;
+    // PR #77: a map change ends the touch that led there (a thumb held through
+    // the portal / the dark map load no longer walks on the new map: lift and
+    // press again). The engine dropped its hold in EnterZone too.
+    if (zone_changed) {
+        if (input_.dir() != controls::Dir::kNone) LogHold("held across map change", zone, now_ms);
+        input_.Cancel();
+        RpgGame::GetInstance().Run([](Engine& eng) { eng.SetHold(0); });
+        if (timer_ != nullptr) lv_timer_ready(timer_);
+    }
     if (zone != art_zone_) {
         art_zone_ = zone;
         render::RebuildZone(pool_, zone, assets_);

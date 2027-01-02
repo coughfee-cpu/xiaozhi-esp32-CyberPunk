@@ -1052,6 +1052,13 @@ void Engine::EnterZone(int zone, int spawn_x) {
     for (Drop& d : drops_) d = Drop{};
     for (Shot& s : shots_) s = Shot{};
     air_carry_ = 0;
+    // PR #77: nothing from the old map keeps moving the hero on the new one:
+    // no held direction (the page also cancels the touch; a new press is
+    // needed), no just-released direction for a jump carry, no push-back.
+    hold_ = 0;
+    last_dir_ = 0;
+    since_dir_ms_ = 100000;
+    if (hurt_ms_ > 0) knock_cut_ = true;
     prev_sx_ = -100000;
     const v2::MapZoneDef& z = zone_def();
     if (v2::CanSpawnNpc(z)) {  // the only NPC spawn gate

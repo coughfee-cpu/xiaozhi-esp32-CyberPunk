@@ -2191,6 +2191,32 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       `LV_EVENT_INVALIDATE_AREA` outside renders; NVS commits marked with `SaveMirror::NoteFlashWrite`),
       logged from the main task.
 
+65. **RPG v2 stuck walk after a map change / slide-out, hero strip pick (PR #77)**, from the PR #76 board
+    log (hero sometimes kept walking on Pigeon Rooftops `map_1_2`; the hero looked wrong under the weapon
+    overlay). rpg.sav v3, tama.sav v8, NVS keys, the control layout (rule 58), PR #76 combat / save values,
+    the lock shutdown sequence and `LCD_SLEEP_ON_LOCK` 0 untouched. Host-tested by `test_cyberdeck_pr77.py`.
+    - **Map change:** `EnterZone` cleared only the jump carry; the page never cancelled the touch, so a thumb
+      held through a portal (UP) and the dark map load kept walking on the new map, and the old released
+      direction could feed a jump carry. Now `EnterZone` drops `hold_`, `last_dir_` / `since_dir_ms_` and
+      the push-back, and `RpgPage::Tick` cancels the mapper on the `kZone` event (lift and press again).
+    - **Slide-out (supersedes that part of rule 61):** past the pad's right edge a LEFT / RIGHT walk is kept
+      only up to `controls::kSlideLaneEndX` (= EVADE's x 488: the quick bar and JUMP are on the way, so
+      slide-to-jump still works); a thumb on EVADE / ATTACK stops the hero (still captured, no EVADE /
+      ATTACK fired) until it is back on the pad. Slide-to-turn inside the pad unchanged. The `fresh`
+      pre-step read releases through the mapper, so the pad skin and the engine hold clear together.
+    - **`RPG hold:`** (at most every 2 s): `<why>: dpad_dir, raw x y pressed|released, lane x y, held ms,
+      zone id (name)` for a slide-out past the pad, a hold across a map change, or one held > 1.5 s
+      (`kLongHoldMs`). The jump carry after a lift (`no-dir vx carry`, 220 ms grace) is by design.
+    - **Hero strip:** class tier files `h_<cls>_<1..3>` are single frames from the tier sheets (weapon
+      possibly painted in); at Lv 10+ they were picked before the weaponless 8-frame `h_<cls>_0` strip, so
+      the hero froze on one frame under the overlay. `index::PickHeroCandidate` prefers a full strip
+      (`kHeroStripFrames` 8), a single frame only when no candidate is a strip; a candidate still loading
+      is held (never a single-frame flash). Below Lv 10 only `h_novice.bin` (unchanged).
+    - **`UI diag: RPG hero: strip <file> <n> frames <h>x<h> (motion strip) | single WxH (tier art ...) |
+      missing -> built-in hero, Lv N <title> tier T (novice look), weapon <key> <items/...> | none, overlay
+      ok (sd icon) | ok (built-in icon) | skipped (unarmed)`**, once per change (strip, frames, weapon,
+      overlay), never while loading.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2530,6 +2556,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   the nearest mob, no routine NVS / SD save while a fight is on screen (NVS commits stalled LVGL's render),
   and a `UI render spike` line. On-device check pending.
 
+- **RPG v2 stuck walk + hero strip (rule 65, PR #77):** a map change ends the touch (lift and press
+  again), a thumb parked on EVADE / ATTACK stops the walk, the weaponless 8-frame strip wins over a
+  single-frame tier file, `RPG hold:` and `UI diag: RPG hero` lines. On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2597,6 +2627,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     640 px view + HUD (estimated ~6-9 ms at 25 fps), the swing angles' look with SD weapon icons,
     and the map fade timing need a board run; single touch means no walking while attacking
   - rule 62 is host-tested only (read `no-dir vx ... other 0` and `same N` on the board);
+  - rule 65 is host-tested only (read `RPG hold:` / `UI diag: RPG hero` lines; tier 1-3 look = the
+    class strip until `h_<cls>_<1..3>` are 8-frame strips);
   - rule 64 is host-tested only (read `UI render spike` lines: `nvs ... during render` should not show
     in fights any more; the knock-back feel needs a board run);
   - rule 63 is host-tested only (read `lost releases N fresh M`, `no-dir vx carry` after lifts, and

@@ -188,6 +188,14 @@ constexpr int kSlideSlopPx = 8;        // a released slot tap may wander this fa
 // this long from its press: with an 80 ms touch gap a press + release could
 // arrive between two engine steps and the tap did nothing at all.
 constexpr uint32_t kMinWalkMs = 60;
+// PR #77: past the pad's right edge a LEFT / RIGHT walk keeps its direction
+// only in the lane up to the end of JUMP (the quick bar and JUMP sit on the
+// way there, so slide-to-jump still works); from the EVADE column on, the
+// thumb is parked on the buttons and the hero stops. Back inside the pad the
+// direction follows the thumb again.
+constexpr int kSlideLaneEndX = kEvadeHit.x;
+// PR #77: `RPG hold:` diagnostic when one direction is held this long.
+constexpr uint32_t kLongHoldMs = 1500;
 
 constexpr uint8_t PressBit(Press p) { return static_cast<uint8_t>(1u << static_cast<int>(p)); }
 
@@ -200,10 +208,13 @@ class Mapper {
 public:
     void Down(int x, int y, uint32_t now) {
         Cancel();
+        now_hint_ = now;
         active_ = HitTest(x, y);
         down_ms_ = now;
         x0_ = x;
         y0_ = y;
+        last_x_ = x;
+        last_y_ = y;
         inside_ = true;
         switch (active_) {
             case Control::kDpad:
@@ -223,6 +234,9 @@ public:
     }
     void Move(int x, int y, uint32_t now) {
         if (active_ == Control::kNone) return;
+        now_hint_ = now;
+        last_x_ = x;
+        last_y_ = y;
         if (active_ == Control::kDpad) {
             // PR #73: slide-to-jump. A walking thumb that slides onto JUMP
             // jumps once per entry and keeps its direction (the engine carries
@@ -236,7 +250,19 @@ public:
             // PR #73: past the pad's right edge (toward the buttons) a LEFT /
             // RIGHT walk keeps its direction; inside the pad, and above /
             // below / left of it, the direction follows the thumb (PR C).
-            if (x >= kDpadHit.x + kDpadHit.w && (dir_ == Dir::kLeft || dir_ == Dir::kRight)) return;
+            // PR #77: only up to the end of JUMP (kSlideLaneEndX); a thumb
+            // resting on EVADE / ATTACK no longer keeps the hero walking.
+            if (x >= kDpadHit.x + kDpadHit.w) {
+                if (x >= kSlideLaneEndX) {
+                    if (dir_ != Dir::kNone) dir_changed_ = true;
+                    SetDir(Dir::kNone);  // parked on the buttons: stop (still captured)
+                    parked_ = true;
+                    return;
+                }
+                if (dir_ == Dir::kLeft || dir_ == Dir::kRight) return;
+                if (parked_) return;  // back from the buttons: stay stopped until the pad
+            }
+            parked_ = false;
             // Captured: the direction follows the thumb even past the region.
             const Dir d = DpadDirOf(x, y, dir_);
             if (d != dir_) dir_changed_ = true;
@@ -268,8 +294,10 @@ public:
         attack_held_ = false;
         dir_changed_ = false;
         slid_jump_ = false;
+        parked_ = false;
     }
     void Cancel() {
+        parked_ = false;
         active_ = Control::kNone;
         dir_ = Dir::kNone;
         hold_ = 0;
@@ -310,6 +338,11 @@ public:
 
     Control active() const { return active_; }
     Dir dir() const { return dir_; }
+    // PR #77 (RPG hold diagnostic): the last touch point and how long the
+    // current direction has been held (0 with none).
+    int last_x() const { return last_x_; }
+    int last_y() const { return last_y_; }
+    uint32_t HeldFor(uint32_t now) const { return dir_ == Dir::kNone ? 0 : now - dir_ms_; }
     bool attack_held() const { return attack_held_; }
     // Pressed skin: held now, or tapped less than kFlashMs ago.
     bool Pressed(Control c, uint32_t now) const {
@@ -321,6 +354,7 @@ public:
 private:
     void SetDir(Dir d) {
         const bool new_up = d == Dir::kUp && dir_ != Dir::kUp;
+        if (d != dir_) dir_ms_ = now_hint_;
         dir_ = d;
         hold_ = d == Dir::kLeft    ? kHoldLeft
                 : d == Dir::kRight ? kHoldRight
@@ -342,6 +376,10 @@ private:
     bool attack_held_ = false;
     bool dir_changed_ = false;
     bool slid_jump_ = false;    // PR #73: the D-pad thumb is on JUMP
+    bool parked_ = false;       // PR #77: slid past the lane onto EVADE / ATTACK
+    int last_x_ = 0, last_y_ = 0;
+    uint32_t dir_ms_ = 0;       // when the current direction started
+    uint32_t now_hint_ = 0;     // the time of the sample being mapped
     bool inside_ = false;
     bool menu_ = false;
     int potion_ = 0;
