@@ -59,6 +59,7 @@ public:
 private:
     RpgGame() = default;
     bool SaveBlob(const rpg::SaveData& s);
+    void AddProgressJson(cJSON* o, const rpg::Engine& e) const;  // PR D
     void AddCommon(cJSON* o, const rpg::Engine& e) const;
 
     mutable std::mutex mutex_;

@@ -8,6 +8,7 @@
 #include "rpg_data.h"
 #include "rpg_index.h"
 #include "rpg_loot_types.h"
+#include "rpg_progress.h"
 #include "rpg_save.h"
 #include "rpg_types.h"
 #include "rpg_world_defs.h"
@@ -50,13 +51,18 @@ struct PlayerState {
     uint32_t tick_ms = 0;           // world time (idle bob)
 };
 
-enum class EquipWhy : uint8_t { kOk = 0, kInvalid, kNoviceRarity, kWrongClass };
+enum class EquipWhy : uint8_t { kOk = 0, kInvalid, kNoviceRarity, kWrongClass, kLevel, kJobTier };
 // The equip rule. Consumables: always allowed (used, not worn). Weapons:
 //   job_tier 0 (Novice): Common weapons of any class only;
 //   job_tier >= 1: any rarity of the player's own class only.
 EquipWhy CanEquipWhy(const PlayerState& p, v2::ItemId item);
 inline bool CanEquipItem(const PlayerState& p, v2::ItemId item) { return CanEquipWhy(p, item) == EquipWhy::kOk; }
 const char* EquipWhyText(EquipWhy why);
+// PR D: the class rule above, then the weapon's level / job-tier lock
+// (rpg_progress.h WeaponLockOf: Common Lv 1, Uncommon Lv 10 T1, Rare Lv 20 T1,
+// Epic Lv 30 T2, Legendary Lv 45 T2, Mythic Lv 60 T3). Used when equipping;
+// a weapon already in hand from an older save stays there.
+EquipWhy EquipLockWhy(const PlayerState& p, v2::ItemId item);
 // SALVAGE ALL (audit): Common / Uncommon weapons always, plus Rare weapons of
 // another class once the character has one (job_tier >= 1). A Novice keeps
 // its Rares for after advancing; Epic or better is never salvaged; the
@@ -96,7 +102,27 @@ struct HeroRenderDesc {
 HeroRenderDesc GetHeroRenderDesc(const PlayerState& p);
 
 // Advancement: the tier the player can reach next and what blocks it.
-enum class AdvanceWhy : uint8_t { kOk = 0, kMaxTier, kLevel, kNeedClass, kNotHub, kNotSafe, kBadClass, kCombat };
+enum class AdvanceWhy : uint8_t {
+    kOk = 0, kMaxTier, kLevel, kNeedClass, kNotHub, kNotSafe, kBadClass, kCombat,
+    kQuest,  // PR D: the class's advancement quest isn't done
+    kStats,  // PR D: primary / secondary stat under rpg_progress.h kAdvanceReq
+};
+// PR D: everything CanAdvance checks, for the CLASS tab / NPC dialog checklist.
+struct AdvanceChecklist {
+    AdvanceWhy why = AdvanceWhy::kMaxTier;
+    PlayerClass cls = PlayerClass::kNovice;
+    int tier_next = 0;           // 0 = top tier reached
+    int level = 1, level_need = 1;
+    bool zone_ok = false;
+    bool hub_only = false;       // tier 1: hub_city only
+    Stat primary = Stat::kStr, secondary = Stat::kDex;
+    int primary_val = 0, primary_need = 0;
+    int secondary_val = 0, secondary_need = 0;  // need 0 = none
+    int quest = -1;
+    progress::QState quest_state = progress::QState::kLocked;
+    int quest_prog = 0, quest_count = 0;
+    bool combat = false;
+};
 const char* AdvanceWhyText(AdvanceWhy why);
 
 // ------------------------------------------------------------ world layout
@@ -246,7 +272,7 @@ struct Event {
     int16_t b = 0;
 };
 
-enum class UiRequest : uint8_t { kNone = 0, kGear, kZone, kJob, kStats };
+enum class UiRequest : uint8_t { kNone = 0, kGear, kZone, kJob, kStats, kQuest, kSkill };
 
 // ------------------------------------------------------------ engine
 class Engine {
@@ -297,6 +323,33 @@ public:
     int stat(Stat st) const; // base + tier bonus on the class's main stat
     int base_stat(Stat st) const;
 
+    // ---- PR D progression (CLASS / STATS / SKILL / QUEST drawer, MCP)
+    AdvanceChecklist Checklist(PlayerClass choice) const;
+    progress::Block progress() const { return progress::Get(s_); }
+    progress::Who who() const { return progress::Who{s_.level, s_.player_class, s_.job_tier}; }
+    progress::QState QuestState(int q) const { return progress::StateOf(progress(), who(), q); }
+    int QuestProgress(int q) const { return q >= 0 && q < progress::kQuestCount ? progress::ProgressOf(progress(), q) : 0; }
+    bool AcceptQuest(int q);     // in the giver's zone, a free slot (4)
+    bool TurnInQuest(int q);     // ready, in the giver's zone: rewards
+    bool AbandonQuest(int q);    // progress lost, the quest is available again
+    void TrackQuest(int q);      // -1 untracks
+    int tracked_quest() const;   // -1 none
+    int active_quests() const;
+    progress::Marker NpcMarker(int role) const {
+        return progress::MarkerFor(progress(), who(), role, zone_);
+    }
+    int talk_role() const { return talk_role_; }  // last NPC talked to (kNpcRoleTable), -1 none
+    progress::LearnWhy CanLearnSkill(int node) const;
+    bool LearnSkill(int node);   // 1 SP = +1 rank
+    bool EquipSkill(int node);   // an active node the SKILL button fires
+    int ResetSkills();           // every learned rank back as SP (free)
+    int SkillRank(int node) const { return progress::EffectiveRank(progress(), cls(), s_.job_tier, node); }
+    int active_skill_node() const { return progress::ActiveNode(progress(), cls(), s_.job_tier); }
+    SkillInfo active_skill() const { return progress::SkillAt(progress(), cls(), s_.job_tier, active_skill_node()); }
+    int respec_cost() const { return progress().respecs == 0 ? 0 : progress::kRespecScrap; }
+    int ap_spent() const;
+    bool ResetAp();              // stats back to base, AP refunded (first free, then scrap)
+
     // ---- bag / gear (GEAR drawer)
     PlayerState player_state() const;
     EquipWhy CanEquipSlot(int slot) const;
@@ -323,6 +376,7 @@ public:
     int TakePendingCoins();
     void NoteCoinsPaid(int n) { s_.coins_earned += static_cast<uint32_t>(n > 0 ? n : 0); }
     int TakePendingAffection();
+    int evade_cooldown_max() const;  // PR D: kEvadeCooldownMs minus the evade passives
     bool TakeEvent(Event& out);
     UiRequest TakeUiRequest();
 
@@ -398,6 +452,7 @@ public:
 
 private:
     void Step();
+    void QuestFeed(progress::QEvent e, int a = 0, int b = 0, int n = 1);
     void EnterZone(int zone, int spawn_x);
     void SpawnMob(int slot);
     void StepPlayer(uint8_t presses);
@@ -471,6 +526,7 @@ private:
     bool save_wanted_ = false;    // urgent
     bool save_routine_ = false;   // throttled (SaveThrottle)
     int pending_coins_ = 0;
+    int talk_role_ = -1;          // PR D: the NPC the last Interact() talked to
     int pending_affection_ = 0;
     UiRequest ui_request_ = UiRequest::kNone;
     Event events_[kEventQueue];

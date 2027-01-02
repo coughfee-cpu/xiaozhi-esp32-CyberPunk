@@ -40,6 +40,18 @@ MOB_FILES = ["mob_%d_%d.bin" % (r, n) for r in range(1, 7) for n in range(1, 4)]
 REGION_MAPS = (4, 4, 4, 4, 4, 3)  # hunting maps per region (23)
 HUNT_MAP_IDS = ["map_%d_%d" % (r + 1, n + 1) for r, count in enumerate(REGION_MAPS) for n in range(count)]
 SAFE_ZONE_IDS = ["hub_city"] + ["camp_%d" % (r + 1) for r in range(len(REGION_MAPS))]
+# PR D (rpg_ui_kit.h kEntries): UI kit pieces under ui/, name -> max (w, h).
+UI_KIT_CAPS = {
+    "win_frame.bin": (160, 96), "grid_panel.bin": (86, 68), "steel_panel.bin": (62, 57),
+    "mk_avail.bin": (12, 20), "mk_ready.bin": (14, 20),
+    "ic_star.bin": (16, 16), "ic_coin.bin": (16, 16), "ic_pouch.bin": (16, 16),
+    "fr_lock.bin": (34, 34), "fr_circuit.bin": (34, 34), "fr_gold.bin": (34, 34),
+    "pf_anvil.bin": (34, 34), "pf_cauldron.bin": (34, 34), "pf_sprout.bin": (16, 16), "pf_dock.bin": (16, 16),
+    "bar_hp.bin": (92, 20), "bar_mp.bin": (92, 20), "bar_xp.bin": (92, 20), "banner.bin": (58, 18),
+    "btn_sword.bin": (24, 24), "btn_jump.bin": (24, 24), "btn_evade.bin": (24, 24), "btn_shield.bin": (24, 24),
+    "btn_bag.bin": (24, 24), "btn_scroll.bin": (24, 24), "btn_heart.bin": (24, 24), "btn_potion.bin": (24, 24),
+    "btn_gears.bin": (24, 24),
+}
 
 
 class FormatError(ValueError):
@@ -172,6 +184,16 @@ def check_tree(root, notes=None):
                     if name[:-4] not in HUNT_MAP_IDS and name[:-4] not in SAFE_ZONE_IDS \
                             and rel not in linked and notes is not None:
                         notes.append("%s: not a zone id and no index.txt line uses it" % rel)
+                elif rel.startswith("ui/"):
+                    # PR D: the UI kit. Over its cap = the firmware rejects it
+                    # (fallback drawing); an unknown name is spare art.
+                    w, h, _px, _op = decode_sprite(data)
+                    cap = UI_KIT_CAPS.get(name)
+                    if cap is None:
+                        if notes is not None:
+                            notes.append("%s: not a UI kit name (rpg_ui_kit.h), never loaded" % rel)
+                    elif w > cap[0] or h > cap[1]:
+                        raise FormatError("UI kit piece %dx%d over its %dx%d cap" % (w, h, cap[0], cap[1]))
                 else:
                     decode_sprite(data)
                     known = ((rel.startswith("hero/") and name in HERO_FILES) or

@@ -341,6 +341,65 @@ void RpgCache::LoadMap(int zone) {
     }
 }
 
+const RpgCache::Image* RpgCache::Ui(int id) const {
+    if (id < 0 || id >= rpg::uikit::kCount || !ui_done_.load(std::memory_order_acquire)) return nullptr;
+    return ui_[id].ok() ? &ui_[id] : nullptr;
+}
+
+// PR D: every rpg_ui_kit.h entry into its own PSRAM buffers. Missing files
+// are normal (the drawn fallbacks stay); a file over its cap or with a bad
+// header is logged once and skipped. Published with one release store.
+void RpgCache::LoadUiKit() {
+    int loaded = 0, missing = 0, bad = 0;
+    if (sd_) {
+        for (int i = 0; i < rpg::uikit::kCount; i++) {
+            if (!rpg::uikit::kEntries[i].wired) continue;  // sliced for later screens: no PSRAM now
+            char file[rpg::v2::kPathMax];
+            rpg::v2::AssetPath(file, sizeof(file), rpg::uikit::kEntries[i].file);
+            rpg::v2::SpriteHeader hdr;
+            rpg::v2::BinError err = rpg::v2::ProbeSpriteFile(file, &hdr);
+            if (err == rpg::v2::BinError::kMissingFile) {
+                missing++;
+                continue;
+            }
+            if (err == rpg::v2::BinError::kOk && !rpg::uikit::FitsCap(i, hdr.width, hdr.height)) {
+                err = rpg::v2::BinError::kBadSize;
+            }
+            uint16_t* px = nullptr;
+            uint8_t* mask = nullptr;
+            if (err == rpg::v2::BinError::kOk) {
+                const size_t n = rpg::v2::SpritePixelCount(hdr.width, hdr.height);
+                const size_t m = rpg::v2::SpriteMaskBytes(hdr.width, hdr.height);
+                px = static_cast<uint16_t*>(heap_caps_malloc(n * 2, MALLOC_CAP_SPIRAM));
+                mask = static_cast<uint8_t*>(heap_caps_malloc(m, MALLOC_CAP_SPIRAM));
+                err = px == nullptr || mask == nullptr ? rpg::v2::BinError::kBufferSmall
+                                                       : rpg::v2::LoadSpriteFile(file, &hdr, px, n, mask, m);
+                if (err == rpg::v2::BinError::kOk) rpg::cache::ApplyMask(px, mask, n, rpg::art::kKey);
+            }
+            heap_caps_free(mask);
+            if (err != rpg::v2::BinError::kOk) {
+                heap_caps_free(px);
+                bad++;
+                ESP_LOGW(TAG, "UI diag: RPG ui kit %s rejected (%s, %dx%d, cap %ux%u) -> built-in",
+                         rpg::uikit::kEntries[i].file, rpg::v2::BinErrorName(err), hdr.width, hdr.height,
+                         static_cast<unsigned>(rpg::uikit::kEntries[i].max_w),
+                         static_cast<unsigned>(rpg::uikit::kEntries[i].max_h));
+                continue;
+            }
+            ui_[i].px = px;
+            ui_[i].w = hdr.width;
+            ui_[i].h = hdr.height;
+            ui_[i].faces_left = false;
+            loaded++;
+        }
+    }
+    ui_loaded_ = loaded;
+    int wired = 0;
+    for (const rpg::uikit::Entry& e : rpg::uikit::kEntries) wired += e.wired ? 1 : 0;
+    ESP_LOGI(TAG, "UI diag: RPG ui kit %d loaded, %d missing, %d rejected (of %d in use)", loaded, missing, bad, wired);
+    ui_done_.store(true, std::memory_order_release);
+}
+
 void RpgCache::LoaderTask() {
     const int64_t t0 = esp_timer_get_time();
     LoadIndex();
@@ -413,6 +472,8 @@ void RpgCache::LoaderTask() {
         } else if (map >= 0) {
             LoadMap(map);
             busy_.store(!tier1_done, std::memory_order_relaxed);
+        } else if (tier1_done && !ui_done_.load()) {
+            LoadUiKit();  // PR D: once, when nothing on screen waits for the card
         } else {
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  // idle until the page asks for something
         }

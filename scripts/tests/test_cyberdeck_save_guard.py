@@ -280,7 +280,7 @@ class CyberdeckSaveGuardTest(unittest.TestCase):
             self.assertIn("save guard ok", out.stdout)
 
     def test_pure(self):
-        allowed = r'#include (<c\w+>|<vector>|<unistd.h>|"save_file_io.h"|"save_guard.h"|"rpg_save.h"|"tama_engine.h")'
+        allowed = r'#include (<c\w+>|<vector>|<unistd.h>|"save_file_io.h"|"save_guard.h"|"rpg_save.h"|"rpg_progress.h"|"tama_engine.h")'
         for name in ("save_guard.h", "save_file_io.h", "save_file_io.cc"):
             text = (BOARD / name).read_text(encoding="utf-8")
             for line in text.splitlines():

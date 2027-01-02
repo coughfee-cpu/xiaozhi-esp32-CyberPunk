@@ -6,6 +6,7 @@
 #include <mutex>
 
 #include "asset_state.h"
+#include "rpg_ui_kit.h"
 #include "rpg_sprite_cache.h"
 
 // [ RPG ] v2 SD art (PR B): RPGS v1 sprites from /sdcard/rpg_assets/ (names in
@@ -79,12 +80,21 @@ public:
     // "sd", "framed", "missing", "bad", "loading", "none"
     const char* map_text() const;
 
+    // PR D: the optional UI kit (rpg_ui_kit.h, ui/*.bin). Loaded once after
+    // Tier 1 into its own PSRAM buffers (never evicted, never rewritten once
+    // published), so any task may read it without Hold(). nullptr = not on
+    // the card / rejected / still loading: draw the built-in art.
+    const Image* Ui(int id) const;
+    bool ui_done() const { return ui_done_.load(std::memory_order_acquire); }
+    int ui_loaded() const { return ui_loaded_; }
+
 private:
     RpgCache();
     void LoaderTask();
     void LoadSlot(int slot, const char* path);
     void LoadMap(int zone);
     void LoadIndex();   // index.txt + <folder>/facing.txt, once, on the loader task
+    void LoadUiKit();   // PR D: ui/*.bin, once, after Tier 1
     void Wake();
     uint32_t NowMs() const;
 
@@ -114,6 +124,9 @@ private:
     assets::LoadState map_state_ = assets::LoadState::kUnloaded;
     bool map_found_ = false;        // map_want_'s file opened, rows streaming
     std::atomic<bool> busy_{false};
+    Image ui_[rpg::uikit::kCount];
+    std::atomic<bool> ui_done_{false};
+    int ui_loaded_ = 0;
 };
 
 #endif  // CYBERDECK_RPG_CACHE_H

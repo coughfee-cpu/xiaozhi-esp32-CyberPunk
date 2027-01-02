@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "rpg_progress.h"
 #include "rpg_save.h"
 #include "tama_engine.h"
 
@@ -83,7 +84,7 @@ inline bool IsFreshRpg(const rpg::SaveData& s) {
     for (const auto& it : s.inv) {
         if (it.key != rpg::kNoItem) return false;
     }
-    return true;
+    return !rpg::progress::AnyProgress(s);  // PR D: a quest accepted / done, a skill learned
 }
 
 inline Have HavePet(bool loaded, const tama::PetState& s) {

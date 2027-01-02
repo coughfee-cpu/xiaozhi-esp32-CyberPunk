@@ -216,6 +216,36 @@ While an indexed map streams in the view stays dark (the file was found: up to
 backdrop at once only if the file is missing or bad, or there is no card. The
 saved zone's map loads with Tier 1 and any wanted map goes before mobs / NPCs.
 
+### UI kit (PR D)
+
+`ui/` holds 28 RPGS pieces sliced from your own panel-kit sheet
+(`ui_02_panel_kit.jpg`, 1248 x 832, flat navy background):
+
+```
+py scripts\slice_rpg_sheets.py --only ui --kit D:\rpg_assets\ui\ui_02_panel_kit.jpg --out D:\rpg_assets_v2 --preview
+py scripts\rpg_v2_format.py check D:\rpg_assets_v2
+```
+
+| File | Size (max) | Used for |
+| --- | --- | --- |
+| `win_frame.bin` | 160 x 96 | drawer window (9-slice: 16 px corners, crest drawn once) |
+| `grid_panel.bin`, `steel_panel.bin` | 86 x 68, 62 x 57 | sliced for later screens |
+| `mk_avail.bin` / `mk_ready.bin` | 12 x 20 / 14 x 20 | gold `!` / cyan `?` over quest NPCs |
+| `ic_star.bin`, `ic_coin.bin`, `ic_pouch.bin` | 16 x 16 | sliced for later screens |
+| `fr_lock.bin` / `fr_gold.bin` / `fr_circuit.bin` | 34 x 34 | skill rows: locked / learned / on the SKILL button |
+| `bar_hp.bin`, `bar_mp.bin`, `bar_xp.bin`, `banner.bin` | 92 x 20, 58 x 18 | sliced for later screens |
+| `btn_sword` / `btn_jump` / `btn_evade` / `btn_potion` / `btn_bag` | 24 x 24 | ATTACK / JUMP / EVADE / HP / MENU icons (only where they fit the skin) |
+| `btn_shield`, `btn_scroll`, `btn_heart`, `btn_gears` | 24 x 24 | sliced for later screens |
+| `pf_anvil`, `pf_cauldron`, `pf_sprout`, `pf_dock` | 34 / 16 px | reserved for a later PR: sliced, never loaded |
+
+Frames / panels / bars are keyed by a flood fill from the crop border with a
+tight tolerance (dark art the navy touches stays opaque, thin gold trim is
+kept); button glyphs take the centre 62 % of the round button, key its face
+away and drop lone JPEG specks. The firmware loads the 11 pieces it draws once into PSRAM after
+Tier 1 (~46 KB, cap 96 KB for all 28, outside the 320 KB sprite cache, never evicted). A missing
+or oversized piece is logged (`UI diag: RPG ui kit ...`) and drawn the built-in
+way; the checker rejects a piece over its cap.
+
 - **Everything is optional.** An empty or missing `/sdcard/rpg_assets/` just
   means procedural art and plain backdrops.
 - **Old assets can stay on the card.** Phase 4 TMA1 sheets (`weapons/`,

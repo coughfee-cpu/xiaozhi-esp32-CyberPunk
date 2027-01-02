@@ -6,6 +6,7 @@
 #include "rpg_art.h"
 #include "rpg_controls.h"
 #include "rpg_engine.h"
+#include "rpg_ui_kit.h"
 
 // [ RPG ] v2 view compositor (PR C). Pure C++: the page calls it on its LVGL
 // timer with PSRAM buffers, the host tests call the very same code.
@@ -177,6 +178,9 @@ struct LaneAssets {
     bool npc_wait[kNpcRoles] = {};   // PR #74: SD art still loading: draw nothing (no built-in flash)
     // Set by the page each compose.
     Img swing[kSwingFrames];         // WeaponSwing frames (empty: unarmed)
+    // PR D: the optional UI kit (RpgCache::Ui, immutable once loaded; empty
+    // entries fall back to the drawn markers / icons).
+    Img kit[uikit::kCount];
     Backdrop backdrop = Backdrop::kProcedural;
     int dim = 0;                     // MapFade::Dim()
 };
@@ -283,13 +287,29 @@ struct HudState {
     bool airborne = false, double_jump = false;  // JUMP glows while a double jump is left
     uint16_t pressed = 0;     // bit per controls::Control
     controls::Dir dir = controls::Dir::kNone;
+    // PR D: the quest tracker pill (top centre). quest_title nullptr: no
+    // tracked quest; the pill then reads QUESTS with the count of new ones.
+    const char* quest_title = nullptr;
+    int quest_prog = 0, quest_count = 0;
+    bool quest_ready = false;
+    int quests_new = 0;       // available (!) quests for this character
+    int skill_mp_left = 0;    // unused by the HUD (kept for diagnostics)
 };
 constexpr uint16_t PressedBit(controls::Control c) { return static_cast<uint16_t>(1u << static_cast<int>(c)); }
 // D-pad, bars, quick bar, action buttons, top corners. Every icon goes
 // through controls::FitIcon inside its skin (integer scale or centred clip).
 void ComposeHud(uint16_t* frame, const HudState& h, const LaneAssets& a);
 
-// 3 x 5 pixel font (digits, A-Z, + ! / : - . < >) drawn at `scale`.
+// PR D: a 9-slice frame (corners kept, plain edges, centre tiled, the top
+// ornament `crest_half` px either side of the middle drawn once) into `frame`,
+// clipped to it; used for the drawer window from the UI kit.
+void DrawNineSlice(uint16_t* frame, int fw, int fh, const Img& img, int corner, int x, int y, int w, int h,
+                   int crest_half = 0);
+// PR D: true if `icon` fits `area` at scale >= 1 (no clipping): kit icons are
+// used only then, else the drawn icon.
+bool IconFits(const Img& icon, const controls::Rect& area);
+
+// 3 x 5 pixel font (digits, A-Z, + ! ? / : - . < >) drawn at `scale`.
 void DrawText(uint16_t* frame, int w, int h, int x, int y, const char* text, uint16_t color, int scale);
 int TextWidth(const char* text, int scale);
 

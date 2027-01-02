@@ -68,12 +68,19 @@ public:
     uint32_t accent() const { return accent_; }
 
 private:
-    enum class Tab : uint8_t { kGear, kZone, kJob, kStats };
-    static constexpr int kTabs = 4;
+    // PR D: CLASS (advancement checklist), STATS (AP), SKILL (SP tree),
+    // QUEST (log), GEAR, ZONE. kJob keeps its value for UiRequest::kJob.
+    enum class Tab : uint8_t { kGear, kZone, kJob, kStats, kSkill, kQuest };
+    static constexpr int kTabs = 6;
     enum Action : uint8_t {
         kActTab = 1, kActClose, kActSel, kActGo, kActGive, kActUnequip, kActSalvage, kActZone, kActAdvance,
-        kActStat, kActRest
+        kActStat, kActRest,
+        // PR D
+        kActClassSel, kActQuestSel, kActQuestFilter, kActQuestAccept, kActQuestTurnIn, kActQuestAbandon,
+        kActQuestTrack, kActQuestGo, kActSkillSel, kActSkillLearn, kActSkillEquip, kActSkillReset, kActResetAp,
+        kActShowAll
     };
+    enum class QuestView : uint8_t { kActive = 0, kAvailable, kDone };
 
     static void OnLaneEvent(lv_event_t* e);
     static void OnDrawer(lv_event_t* e);
@@ -84,8 +91,13 @@ private:
     void RebuildDrawer();
     void BuildGear();
     void BuildZone();
-    void BuildJob();
+    void BuildJob();    // PR D: the CLASS tab (advancement checklist)
     void BuildStats();
+    void BuildSkill();
+    void BuildQuest();
+    void BuildKitFrames();  // PR D: UI kit skill frames on the row colour (once)
+    void DrawDrawerBackdrop();  // PR D: the UI kit window into frame_ behind the drawer
+    lv_obj_t* BarButton(int x, int w, const char* text, uint32_t color, uint8_t action, int arg, bool enabled);
     lv_obj_t* DrawerRow(const char* text, uint32_t color, uint8_t action, int arg, bool enabled);
     void SetDrawer(bool open, Tab tab);
     void ApplyInput();
@@ -147,6 +159,16 @@ private:
     bool loading_drawn_ = false;  // PR #46: dark LOADING lane until RpgCache is ready
     Tab tab_ = Tab::kGear;
     int sel_ = -1;               // GEAR: selected inventory slot
+    // PR D drawer state.
+    int class_sel_ = 0;          // CLASS tab at tier 0: the class being checked (0 = none yet)
+    int quest_sel_ = -1;         // QUEST: selected quest id
+    int skill_sel_ = -1;         // SKILL: selected node
+    int quest_role_ = -1;        // QUEST: opened from this NPC role (-1 = all)
+    QuestView quest_view_ = QuestView::kActive;
+    bool backdrop_done_ = false; // PR D: drawer backdrop drawn for this opening
+    bool kit_frames_ = false;    // skill frames composited (BuildKitFrames)
+    uint16_t* kit_px_ = nullptr; // 3 x 34 x 34 RGB565 on the row colour (PSRAM)
+    lv_image_dsc_t kit_dsc_[3]{};
     int art_zone_ = -1, art_cls_ = -1, art_tier_ = -1, art_wpn_ = -2;
     // Audit fix: paths (never pointers) of the SD images drawn last; see FillSdArt.
     char held_hero_[rpg::v2::kPathMax] = {};

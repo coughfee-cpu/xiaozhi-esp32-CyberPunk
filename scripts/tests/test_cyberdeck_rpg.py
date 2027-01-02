@@ -56,6 +56,20 @@ RPG_TEST = textwrap.dedent(
         strncpy(s.map_id, map, sizeof(s.map_id) - 1);
         return s;
     }
+    // PR D: advancement also needs the class quest done and the class stats.
+    static SaveData Ready(int level, PlayerClass c, int tier, const char* map, PlayerClass path) {
+        SaveData s = At(level, c, tier, map);
+        progress::MarkDone(s, progress::AdvanceQuestOf(static_cast<int>(path), tier + 1));
+        const progress::AdvanceReq& req = progress::kAdvanceReq[tier + 1];
+        const int bonus = kTierMainStat[tier];
+        auto set = [&](Stat st, int v) {
+            uint16_t* p = st == Stat::kStr ? &s.str : st == Stat::kDex ? &s.dex : st == Stat::kInt ? &s.intel : &s.luk;
+            *p = static_cast<uint16_t>(std::max<int>(*p, v));
+        };
+        set(progress::PrimaryOf(path), req.primary - bonus);
+        if (req.secondary > 0) set(progress::SecondaryOf(path), req.secondary);
+        return s;
+    }
     static uint16_t Key(v2::ItemClass c, int num) { return static_cast<uint16_t>(v2::ItemKey(v2::ItemId{c, static_cast<uint8_t>(num)})); }
     static bool EndsWith(const char* s, const char* tail) {
         const size_t a = strlen(s), b = strlen(tail);
@@ -105,14 +119,17 @@ RPG_TEST = textwrap.dedent(
         assert(w2 >= 0 && w2 != rare);
         // Advancing locks weapons to the class: the other-class Common leaves the hand.
         Engine a;
-        a.Load(At(10, PlayerClass::kNovice, 0, "hub_city"));
+        a.Load(Ready(10, PlayerClass::kNovice, 0, "hub_city", PlayerClass::kVanguard));
         a.AddItem(Key(v2::ItemClass::kStriker, 2));
         assert(a.Equip(0));
         assert(a.Advance(PlayerClass::kVanguard));
         assert(a.save().weapon == kNoItem && a.bag_used() == 1);
         assert(a.CanEquipSlot(0) == EquipWhy::kWrongClass);
         assert(a.AddItem(Key(v2::ItemClass::kVanguard, 99)) >= 0);
-        assert(a.Equip(1) && a.save().weapon == Key(v2::ItemClass::kVanguard, 99));  // Mythic, own class
+        // PR D: a Mythic needs job tier 3 (and Lv 60); an Uncommon is fine at Lv 10 / tier 1.
+        assert(a.CanEquipSlot(1) == EquipWhy::kJobTier && !a.Equip(1));
+        assert(a.AddItem(Key(v2::ItemClass::kVanguard, 31)) >= 0);
+        assert(a.Equip(2) && a.save().weapon == Key(v2::ItemClass::kVanguard, 31));
         puts("equip ok");
     }
 
@@ -135,6 +152,8 @@ RPG_TEST = textwrap.dedent(
             e.Load(At(10, PlayerClass::kNovice, 0, "map_1_1"));
             assert(e.CanAdvance(pc) == AdvanceWhy::kNotHub);
             e.Load(At(10, PlayerClass::kNovice, 0, "hub_city"));
+            assert(e.CanAdvance(pc) == AdvanceWhy::kQuest);  // PR D: class quest first
+            e.Load(Ready(10, PlayerClass::kNovice, 0, "hub_city", pc));
             assert(e.CanAdvance(PlayerClass::kNovice) == AdvanceWhy::kNeedClass);
             assert(!e.double_jump_unlocked());
             const int main_before = e.stat(kClassTable[c].main);
@@ -147,7 +166,7 @@ RPG_TEST = textwrap.dedent(
             assert(EndsWith(GetHeroRenderDesc(e.player_state()).hero_sprite_path, want));
             assert(e.CanAdvance(pc) == AdvanceWhy::kLevel);  // tier 2 needs Lv 30
             // Tier 2: Lv 30, tier 1, hub or a camp; never another class.
-            e.Load(At(30, pc, 1, "camp_3"));
+            e.Load(Ready(30, pc, 1, "camp_3", pc));
             const PlayerClass other = static_cast<PlayerClass>(c % 4 + 1);
             assert(e.CanAdvance(other) == AdvanceWhy::kBadClass);
             assert(e.Advance(PlayerClass::kNovice) && e.tier() == 2);  // "keep my class"
@@ -159,7 +178,7 @@ RPG_TEST = textwrap.dedent(
             assert(e.CanAdvance(pc) == AdvanceWhy::kNotSafe);
             e.Load(At(59, pc, 2, "hub_city"));
             assert(e.CanAdvance(pc) == AdvanceWhy::kLevel);
-            e.Load(At(60, pc, 2, "hub_city"));
+            e.Load(Ready(60, pc, 2, "hub_city", pc));
             assert(e.Advance(pc) && e.tier() == 3 && strcmp(e.title(), kClassTable[c].titles[3]) == 0);
             snprintf(want, sizeof(want), "/hero/h_%s_3.bin", keys[c]);
             assert(EndsWith(GetHeroRenderDesc(e.player_state()).hero_sprite_path, want));
@@ -932,7 +951,7 @@ RPG_TEST = textwrap.dedent(
             const Rect ia = SlotIconArea(SlotSkin(k)), ta = SlotTextArea(SlotSkin(k));
             assert(!ia.Overlaps(ta) && ta.h <= 8 && ia.Inside(SlotSkin(k)) && ta.Inside(SlotSkin(k)));
         }
-        assert(HitTest(320, 30) == Control::kWorld && HitTest(700, 10) == Control::kNone);
+        assert(HitTest(320, 48) == Control::kWorld && HitTest(320, 30) == Control::kQuest && HitTest(700, 10) == Control::kNone);
         // 16 px icons: round JUMP / EVADE / ATTACK and the square slots fit whole.
         assert(!FitIcon(16, 16, InnerOf(kAttackSkin, true)).clipped);
         assert(!FitIcon(16, 16, SlotIconArea(SlotSkin(0))).clipped);
@@ -1000,7 +1019,7 @@ RPG_TEST = textwrap.dedent(
         m.Down(SlotSkin(0).cx(), SlotSkin(0).cy(), 9700);
         assert(m.TakePresses() == PressBit(Press::kSkill));
         m.Up(9750);
-        m.Down(320, 30, 9800);
+        m.Down(320, 48, 9800);  // PR D: y < 44 is the quest pill
         assert(m.TakePresses() == PressBit(Press::kInteract));
         // Cancel (drawer opened) drops everything.
         m.Down(L.cx(), L.cy(), 9900);

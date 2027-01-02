@@ -39,8 +39,8 @@ constexpr int kIconPx = art::kWeaponIcon * art::kWeaponIcon;
 // Drawer.
 constexpr int kDrawerListY = 34, kDrawerListH = 82, kDrawerBarY = 118;
 constexpr int kTileW = 44, kTileH = 40;
-constexpr int kTabW = 80;  // 4 tabs + the 46 px X fit the 430 px lane
-static_assert(4 + 4 * (kTabW + 2) <= art::kLaneW - 50, "drawer tabs clear the close button");
+constexpr int kTabW = 94;  // PR D: 6 tabs + the 46 px X across the 640 px view
+static_assert(4 + 6 * (kTabW + 2) <= art::kLaneW - 50, "drawer tabs clear the close button");
 
 void Plain(lv_obj_t* obj, uint32_t bg) {
     lv_obj_remove_style_all(obj);
@@ -116,6 +116,7 @@ void RpgPage::Build(lv_obj_t* parent) {
     pool_ = static_cast<uint16_t*>(heap_caps_calloc(render::kProceduralPixels, sizeof(uint16_t), MALLOC_CAP_SPIRAM));
     icons_ = static_cast<uint16_t*>(heap_caps_calloc(kIconSlots * kIconPx, sizeof(uint16_t), MALLOC_CAP_SPIRAM));
     swing_buf_ = static_cast<uint16_t*>(heap_caps_malloc(render::kSwingPixels * sizeof(uint16_t), MALLOC_CAP_SPIRAM));
+    kit_px_ = static_cast<uint16_t*>(heap_caps_malloc(3 * 34 * 34 * sizeof(uint16_t), MALLOC_CAP_SPIRAM));  // PR D
     if (frame_ == nullptr || pool_ == nullptr || icons_ == nullptr || swing_buf_ == nullptr) {
         ESP_LOGE(TAG, "No PSRAM for the RPG view");
         lv_obj_t* l = lv_label_create(page_);
@@ -209,6 +210,14 @@ void RpgPage::FillSdArt(const Engine& eng) {
         r.faces_left = i.faces_left;
         return r;
     };
+    // PR D: the UI kit (never evicted, immutable once published: pointing at
+    // it each compose is safe without a hold).
+    if (c.ui_done()) {
+        for (int k = 0; k < uikit::kCount; k++) {
+            const RpgCache::Image* u = c.Ui(k);
+            assets_.kit[k] = u != nullptr ? take(*u) : render::Img{};
+        }
+    }
     char path[v2::kPathMax];
     RpgCache::Image img;
     if (eng.zone() != held_zone_) {
@@ -330,6 +339,7 @@ void RpgPage::ApplyInput() {
     const uint8_t presses = input_.TakePresses();
     const int potion = input_.TakePotion();
     const bool menu = input_.TakeMenu();
+    const bool quest = input_.TakeQuest();
     RpgGame::GetInstance().Run([&](Engine& eng) {
         eng.SetHold(hold);
         for (int b = 0; b < 8; b++) {
@@ -348,6 +358,15 @@ void RpgPage::ApplyInput() {
     if (menu) {
         if (sfx_) sfx_(Sfx::kButton);
         SetDrawer(true, tab_);
+    } else if (quest) {
+        // PR D: the tracker pill opens the quest log (ACTIVE when anything is
+        // in progress, else AVAILABLE).
+        if (sfx_) sfx_(Sfx::kButton);
+        int active = 0;
+        RpgGame::GetInstance().Run([&](Engine& eng) { active = eng.active_quests(); });
+        quest_view_ = active > 0 ? QuestView::kActive : QuestView::kAvailable;
+        quest_sel_ = -1;
+        SetDrawer(true, Tab::kQuest);
     }
 }
 
@@ -375,7 +394,10 @@ void RpgPage::OnLaneEvent(lv_event_t* e) {
     if (code == LV_EVENT_PRESSED) {
         self->input_.Down(x, y, now);
         // PR #55: a scene touch (full rate for 5 s); MENU waits for its release.
-        if (self->input_.active() != controls::Control::kMenu) self->scene_touch_ms_ = now;
+        // PR D: the quest tracker pill waits for its release too.
+        if (self->input_.active() != controls::Control::kMenu) {
+            if (self->input_.active() != controls::Control::kQuest) self->scene_touch_ms_ = now;
+        }
     } else {
         self->input_.Move(x, y, now);
     }
@@ -383,9 +405,12 @@ void RpgPage::OnLaneEvent(lv_event_t* e) {
 }
 
 void RpgPage::SetDrawer(bool open, Tab tab) {
+    if (open != drawer_open_) backdrop_done_ = false;  // dim + window once per opening
     drawer_open_ = open;
     tab_ = tab;
     sel_ = -1;
+    skill_sel_ = -1;
+    if (tab != Tab::kQuest) quest_role_ = -1;
     input_.Cancel();  // pause gating only while the drawer is actually open
     RpgGame::GetInstance().Run([](Engine& eng) { eng.SetHold(0); });
     if (open) {
@@ -404,10 +429,13 @@ void RpgPage::OnDrawer(lv_event_t* e) {
     const uint8_t action = static_cast<uint8_t>(v >> 16);
     const int arg = static_cast<int>(v & 0xFFFF) - 1;
     if (self->sfx_) self->sfx_(Sfx::kButton);
+    auto run = [](auto&& fn) { RpgGame::GetInstance().Run(fn); };
     switch (action) {
         case kActTab:
             self->tab_ = static_cast<Tab>(arg);
             self->sel_ = -1;
+            self->skill_sel_ = -1;
+            if (self->tab_ != Tab::kQuest) self->quest_role_ = -1;
             break;
         case kActClose:
             self->SetDrawer(false, self->tab_);
@@ -417,7 +445,7 @@ void RpgPage::OnDrawer(lv_event_t* e) {
             break;
         case kActGo: {
             bool gone = false;
-            RpgGame::GetInstance().Run([&](Engine& eng) {
+            run([&](Engine& eng) {
                 eng.Equip(arg);
                 gone = arg < 0 || arg >= kInvSlots || eng.save().inv[arg].key == kNoItem;
             });
@@ -426,40 +454,81 @@ void RpgPage::OnDrawer(lv_event_t* e) {
         }
         case kActGive: {
             bool gone = false;
-            RpgGame::GetInstance().Run([&](Engine& eng) {
+            run([&](Engine& eng) {
                 eng.GiveAnya(arg);
                 gone = arg < 0 || arg >= kInvSlots || eng.save().inv[arg].key == kNoItem;
             });
             if (gone) self->sel_ = -1;
             break;
         }
-        case kActUnequip:
-            RpgGame::GetInstance().Run([](Engine& eng) { eng.Unequip(); });
-            break;
+        case kActUnequip: run([](Engine& eng) { eng.Unequip(); }); break;
         case kActSalvage:
-            RpgGame::GetInstance().Run([](Engine& eng) { eng.SalvageAll(); });
+            run([](Engine& eng) { eng.SalvageAll(); });
             self->sel_ = -1;
             break;
         case kActZone: {
             bool ok = false;
-            RpgGame::GetInstance().Run([&](Engine& eng) { ok = eng.Travel(arg); });
+            run([&](Engine& eng) { ok = eng.Travel(arg); });
             if (ok) {
                 self->SetDrawer(false, self->tab_);
                 return;
             }
             break;
         }
-        case kActAdvance:
-            RpgGame::GetInstance().Run([&](Engine& eng) { eng.Advance(static_cast<PlayerClass>(arg)); });
+        case kActAdvance: run([&](Engine& eng) { eng.Advance(static_cast<PlayerClass>(arg)); }); break;
+        case kActStat: run([&](Engine& eng) { eng.AddStat(static_cast<Stat>(arg)); }); break;
+        case kActRest: run([](Engine& eng) { eng.Rest(); }); break;
+        // ---- PR D
+        case kActClassSel: self->class_sel_ = arg; break;
+        case kActQuestSel: self->quest_sel_ = self->quest_sel_ == arg ? -1 : arg; break;
+        case kActQuestFilter:
+            self->quest_view_ = static_cast<QuestView>(arg);
+            self->quest_sel_ = -1;
             break;
-        case kActStat:
-            RpgGame::GetInstance().Run([&](Engine& eng) { eng.AddStat(static_cast<Stat>(arg)); });
+        case kActShowAll: self->quest_role_ = -1; break;
+        case kActQuestAccept: run([&](Engine& eng) { eng.AcceptQuest(arg); }); break;
+        case kActQuestTurnIn:
+            run([&](Engine& eng) {
+                if (eng.TurnInQuest(arg)) self->quest_sel_ = -1;
+            });
             break;
-        case kActRest:
-            RpgGame::GetInstance().Run([](Engine& eng) { eng.Rest(); });
+        case kActQuestAbandon:
+            run([&](Engine& eng) { eng.AbandonQuest(arg); });
+            self->quest_sel_ = -1;
             break;
-        default:
+        case kActQuestTrack:
+            run([&](Engine& eng) { eng.TrackQuest(eng.tracked_quest() == arg ? -1 : arg); });
             break;
+        case kActQuestGo: {
+            // The CLASS checklist's quest row: accept / turn in here, else show it in the log.
+            progress::QState st = progress::QState::kLocked;
+            run([&](Engine& eng) {
+                st = eng.QuestState(arg);
+                if (st == progress::QState::kAvailable) {
+                    eng.AcceptQuest(arg);
+                } else if (st == progress::QState::kReady) {
+                    eng.TurnInQuest(arg);
+                }
+            });
+            if (st != progress::QState::kAvailable && st != progress::QState::kReady) {
+                self->tab_ = Tab::kQuest;
+                self->quest_role_ = -1;
+                self->quest_sel_ = arg;
+                self->quest_view_ = st == progress::QState::kDone ? QuestView::kDone
+                                    : st == progress::QState::kActive ? QuestView::kActive
+                                                                      : QuestView::kAvailable;
+            }
+            break;
+        }
+        case kActSkillSel: self->skill_sel_ = self->skill_sel_ == arg ? -1 : arg; break;
+        case kActSkillLearn: run([&](Engine& eng) { eng.LearnSkill(arg); }); break;
+        case kActSkillEquip: run([&](Engine& eng) { eng.EquipSkill(arg); }); break;
+        case kActSkillReset:
+            run([](Engine& eng) { eng.ResetSkills(); });
+            self->skill_sel_ = -1;
+            break;
+        case kActResetAp: run([](Engine& eng) { eng.ResetAp(); }); break;
+        default: break;
     }
     self->dirty_ = true;
 }
@@ -492,42 +561,111 @@ lv_obj_t* RpgPage::DrawerRow(const char* text, uint32_t color, uint8_t action, i
     return row;
 }
 
+// A button in the drawer's bottom bar (y kDrawerBarY, 30 px tall).
+lv_obj_t* RpgPage::BarButton(int x, int w, const char* text, uint32_t color, uint8_t action, int arg, bool enabled) {
+    lv_obj_t* b = MakeButton(drawer_, x, kDrawerBarY, w, 30, text, enabled ? color : kDim);
+    lv_label_set_long_mode(lv_obj_get_child(b, 0), LV_LABEL_LONG_CLIP);
+    lv_obj_set_width(lv_obj_get_child(b, 0), w - 10);
+    lv_obj_set_style_text_align(lv_obj_get_child(b, 0), LV_TEXT_ALIGN_CENTER, 0);
+    // Refused actions stay tappable: the engine names the reason in the log.
+    lv_obj_set_user_data(b, reinterpret_cast<void*>(Pack(action, arg)));
+    lv_obj_add_event_cb(b, OnDrawer, LV_EVENT_CLICKED, this);
+    return b;
+}
+
+// PR D: the UI kit's skill frames (padlock / circuit / gold), composited once
+// onto the row colour like the drawer icons (plain RGB565, no key in LVGL).
+void RpgPage::BuildKitFrames() {
+    if (kit_frames_ || kit_px_ == nullptr || !RpgCache::GetInstance().ui_done()) return;
+    kit_frames_ = true;
+    static constexpr uikit::Id kIds[3] = {uikit::kFrameLock, uikit::kFrameCircuit, uikit::kFrameGold};
+    constexpr int kS = 34;
+    const uint16_t bg = art::Rgb(kBg);
+    for (int f = 0; f < 3; f++) {
+        uint16_t* dst = kit_px_ + f * kS * kS;
+        for (int i = 0; i < kS * kS; i++) dst[i] = bg;
+        const RpgCache::Image* img = RpgCache::GetInstance().Ui(kIds[f]);
+        if (img == nullptr) {
+            kit_dsc_[f].data = nullptr;
+            continue;
+        }
+        const int ox = (kS - img->w) / 2, oy = (kS - img->h) / 2;
+        for (int y = 0; y < img->h; y++) {
+            for (int x = 0; x < img->w; x++) {
+                const uint16_t v = img->px[y * img->w + x];
+                if (v != art::kKey) dst[(oy + y) * kS + ox + x] = v;
+            }
+        }
+        InitDsc(kit_dsc_[f], dst, kS, kS);
+    }
+}
+
+// PR D: the UI kit window (9-slice) over a dimmed view, into frame_, behind
+// the drawer's widgets (the drawer is transparent then). Only on a rebuild:
+// the view isn't composed while the drawer is open, so nothing redraws it.
+void RpgPage::DrawDrawerBackdrop() {
+    const RpgCache::Image* win = RpgCache::GetInstance().Ui(uikit::kWindow);
+    const bool kit = win != nullptr && frame_ != nullptr;
+    lv_obj_set_style_bg_opa(drawer_, kit ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+    // Once per opening: Tick doesn't compose while the drawer is open, so the
+    // dimmed view + window stay; redrawing on each tab tap would dim it again.
+    if (!kit || backdrop_done_) return;
+    backdrop_done_ = true;
+    const size_t n = static_cast<size_t>(art::kLaneW) * art::kLaneH;
+    for (size_t i = 0; i < n; i++) frame_[i] = static_cast<uint16_t>((frame_[i] >> 2) & 0x39E7);  // ~1/4 brightness
+    render::Img img;
+    img.px = win->px;
+    img.w = win->w;
+    img.h = win->h;
+    img.stride = win->w;
+    render::DrawNineSlice(frame_, art::kLaneW, art::kLaneH, img, uikit::kWindowCorner, 0, 0, art::kLaneW, art::kLaneH,
+                          uikit::kWindowCrestHalf);
+    lv_obj_invalidate(lane_);
+}
+
 void RpgPage::RebuildDrawer() {
     lv_obj_clean(drawer_);
     lv_obj_remove_flag(drawer_, LV_OBJ_FLAG_HIDDEN);
-    static constexpr const char* kTabNames[kTabs] = {"GEAR", "ZONE", "JOB", "STATS"};
-    bool advance = false;
-    int ap = 0;
+    DrawDrawerBackdrop();
+    BuildKitFrames();
+    // Display order: CLASS, STATS, SKILL, QUEST, GEAR, ZONE.
+    static constexpr Tab kOrder[kTabs] = {Tab::kJob, Tab::kStats, Tab::kSkill, Tab::kQuest, Tab::kGear, Tab::kZone};
+    static constexpr const char* kNames[kTabs] = {"CLASS", "STATS", "SKILL", "QUEST", "GEAR", "ZONE"};
+    bool dot[kTabs] = {};
     RpgGame::GetInstance().Run([&](Engine& eng) {
-        for (int c = 1; c < kPlayerClasses && !advance; c++) {
-            advance = eng.CanAdvance(static_cast<PlayerClass>(c)) == AdvanceWhy::kOk;
+        for (int c = 1; c < kPlayerClasses && !dot[0]; c++) {
+            dot[0] = eng.CanAdvance(static_cast<PlayerClass>(c)) == AdvanceWhy::kOk;
         }
-        ap = eng.save().ap;
+        dot[1] = eng.save().ap > 0;
+        for (int n = 0; n < progress::kNodes && !dot[2]; n++) dot[2] = eng.CanLearnSkill(n) == progress::LearnWhy::kOk;
+        for (int q = 0; q < progress::kQuestCount && !dot[3]; q++) dot[3] = eng.QuestState(q) == progress::QState::kReady;
     });
-    for (int t = 0; t < kTabs; t++) {
-        const bool on = static_cast<int>(tab_) == t;
-        lv_obj_t* b = MakeButton(drawer_, 4 + t * (kTabW + 2), 2, kTabW, 30, kTabNames[t], on ? kYellow : kDim);
+    for (int i = 0; i < kTabs; i++) {
+        const Tab t = kOrder[i];
+        const bool on = tab_ == t;
+        lv_obj_t* b = MakeButton(drawer_, 4 + i * (kTabW + 2), 2, kTabW, 30, kNames[i], on ? kYellow : kDim);
         if (on) lv_obj_set_style_bg_color(b, lv_color_hex(0x1A2238), 0);
-        lv_obj_set_user_data(b, reinterpret_cast<void*>(Pack(kActTab, t)));
+        lv_obj_set_user_data(b, reinterpret_cast<void*>(Pack(kActTab, static_cast<int>(t))));
         lv_obj_add_event_cb(b, OnDrawer, LV_EVENT_CLICKED, this);
-        // Something to do there: a small dot (JOB: advancement, STATS: AP).
-        if ((t == static_cast<int>(Tab::kJob) && advance) || (t == static_cast<int>(Tab::kStats) && ap > 0)) {
-            lv_obj_t* dot = lv_obj_create(b);
-            Plain(dot, kYellow);
-            lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_set_size(dot, 6, 6);
-            lv_obj_set_style_radius(dot, 3, 0);
-            lv_obj_align(dot, LV_ALIGN_TOP_RIGHT, -3, 3);
+        if (dot[i]) {  // something to do there
+            lv_obj_t* d = lv_obj_create(b);
+            Plain(d, i == 3 ? kCyan : kYellow);
+            lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_size(d, 6, 6);
+            lv_obj_set_style_radius(d, 3, 0);
+            lv_obj_align(d, LV_ALIGN_TOP_RIGHT, -3, 3);
         }
     }
     lv_obj_t* close = MakeButton(drawer_, art::kLaneW - 50, 2, 46, 30, "X", kRed);
     lv_obj_set_user_data(close, reinterpret_cast<void*>(Pack(kActClose, 0)));
     lv_obj_add_event_cb(close, OnDrawer, LV_EVENT_CLICKED, this);
 
+    const bool bar = tab_ == Tab::kGear || tab_ == Tab::kSkill || tab_ == Tab::kQuest;
     drawer_list_ = lv_obj_create(drawer_);
     Plain(drawer_list_, kPanel);
+    if (RpgCache::GetInstance().Ui(uikit::kWindow) != nullptr) lv_obj_set_style_bg_opa(drawer_list_, LV_OPA_TRANSP, 0);
     lv_obj_set_pos(drawer_list_, 4, kDrawerListY);
-    lv_obj_set_size(drawer_list_, art::kLaneW - 8, tab_ == Tab::kGear ? kDrawerListH : art::kLaneH - kDrawerListY - 2);
+    lv_obj_set_size(drawer_list_, art::kLaneW - 8, bar ? kDrawerListH : art::kLaneH - kDrawerListY - 2);
     lv_obj_add_flag(drawer_list_, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(drawer_list_, LV_DIR_VER);
     lv_obj_remove_flag(drawer_list_, LV_OBJ_FLAG_SCROLL_ELASTIC);
@@ -539,6 +677,8 @@ void RpgPage::RebuildDrawer() {
         case Tab::kZone: BuildZone(); break;
         case Tab::kJob: BuildJob(); break;
         case Tab::kStats: BuildStats(); break;
+        case Tab::kSkill: BuildSkill(); break;
+        case Tab::kQuest: BuildQuest(); break;
     }
 }
 
@@ -551,7 +691,7 @@ void RpgPage::BuildGear() {
     });
     int count = 0;
     // Rarity descending, then slot order (the bag itself stays unsorted).
-    char text[64];
+    char text[128];
     for (int r = v2::kRarities - 1; r >= 0; r--) {
         for (int i = 0; i < kInvSlots; i++) {
             const InvSlot& it = s.inv[i];
@@ -599,10 +739,23 @@ void RpgPage::BuildGear() {
         const bool weapon = v2::IsWeapon(v2::ItemFromKey(s.inv[sel_].key).cls);
         const bool ok = why[sel_] == EquipWhy::kOk;
         ItemName(s.inv[sel_].key, name, sizeof(name));
-        snprintf(text, sizeof(text), "%s  %s", weapon ? (ok ? "EQUIP" : "LOCKED") : "USE", name);
-        lv_obj_t* go = MakeButton(drawer_, 4, kDrawerBarY, weapon ? 280 : 188, 30, text, ok ? kCyan : kDim);
+        // PR D weapon card: base ATK, archetype scaling, reach / range, or the
+        // exact lock in red.
+        const progress::WeaponInfo wi = progress::WeaponInfoOf(v2::ItemFromKey(s.inv[sel_].key));
+        if (!weapon) {
+            snprintf(text, sizeof(text), "USE  %s", name);
+        } else if (ok) {
+            snprintf(text, sizeof(text), "EQUIP %s  ATK %d  %s +%d%%  %s %d", name, wi.base_atk,
+                     kStatNames[static_cast<int>(wi.scale_stat)], wi.scale_pct, wi.ranged ? "RANGE" : "REACH", wi.range);
+        } else if (why[sel_] == EquipWhy::kLevel || why[sel_] == EquipWhy::kJobTier) {
+            snprintf(text, sizeof(text), "LOCKED: Lv %d, job tier %d  %s", wi.level, wi.job_tier, name);
+        } else {
+            snprintf(text, sizeof(text), "LOCKED: %s  %s", EquipWhyText(why[sel_]), name);
+        }
+        lv_obj_t* go = MakeButton(drawer_, 4, kDrawerBarY, weapon ? 400 : 188, 30, text,
+                                  ok ? kCyan : weapon ? kRed : kDim);
         lv_label_set_long_mode(lv_obj_get_child(go, 0), LV_LABEL_LONG_CLIP);
-        lv_obj_set_width(lv_obj_get_child(go, 0), weapon ? 268 : 176);
+        lv_obj_set_width(lv_obj_get_child(go, 0), weapon ? 388 : 176);
         // A locked weapon stays tappable: Equip() names the rule in the log.
         lv_obj_set_user_data(go, reinterpret_cast<void*>(Pack(kActGo, sel_)));
         lv_obj_add_event_cb(go, OnDrawer, LV_EVENT_CLICKED, this);
@@ -614,9 +767,9 @@ void RpgPage::BuildGear() {
     } else if (s.weapon != kNoItem) {
         ItemName(s.weapon, name, sizeof(name));
         snprintf(text, sizeof(text), "UNEQUIP  %s", name);
-        lv_obj_t* un = MakeButton(drawer_, 4, kDrawerBarY, 280, 30, text, kYellow);
+        lv_obj_t* un = MakeButton(drawer_, 4, kDrawerBarY, 400, 30, text, kYellow);
         lv_label_set_long_mode(lv_obj_get_child(un, 0), LV_LABEL_LONG_CLIP);
-        lv_obj_set_width(lv_obj_get_child(un, 0), 268);
+        lv_obj_set_width(lv_obj_get_child(un, 0), 388);
         lv_obj_set_user_data(un, reinterpret_cast<void*>(Pack(kActUnequip, 0)));
         lv_obj_add_event_cb(un, OnDrawer, LV_EVENT_CLICKED, this);
     } else {
@@ -624,11 +777,11 @@ void RpgPage::BuildGear() {
         lv_obj_t* l = lv_label_create(drawer_);
         lv_label_set_text(l, text);
         lv_label_set_long_mode(l, LV_LABEL_LONG_CLIP);
-        lv_obj_set_width(l, 276);
+        lv_obj_set_width(l, 396);
         lv_obj_set_style_text_color(l, lv_color_hex(kDim), 0);
         lv_obj_set_pos(l, 8, kDrawerBarY + 6);
     }
-    lv_obj_t* salvage = MakeButton(drawer_, 288, kDrawerBarY, art::kLaneW - 292, 30, "SALVAGE", kAmber);
+    lv_obj_t* salvage = MakeButton(drawer_, 408, kDrawerBarY, art::kLaneW - 412, 30, "SALVAGE", kAmber);
     lv_obj_set_user_data(salvage, reinterpret_cast<void*>(Pack(kActSalvage, 0)));
     lv_obj_add_event_cb(salvage, OnDrawer, LV_EVENT_CLICKED, this);
 }
@@ -660,43 +813,131 @@ void RpgPage::BuildZone() {
     }
 }
 
+// PR D: the CLASS tab. A live checklist of everything the next job tier needs
+// (level, place, class stats, the class quest), each row jumping to where it
+// is fixed; ADVANCE lights up when all are met. Tier 0 picks the class first.
 void RpgPage::BuildJob() {
     int tier = 0, level = 1, cls = 0;
-    AdvanceWhy why[kPlayerClasses] = {};
+    AdvanceChecklist k;
+    int active_adv = 0;
     RpgGame::GetInstance().Run([&](Engine& eng) {
         tier = eng.tier();
         level = eng.level();
         cls = static_cast<int>(eng.cls());
-        for (int c = 0; c < kPlayerClasses; c++) why[c] = eng.CanAdvance(static_cast<PlayerClass>(c));
+        if (tier == 0) {
+            // A tier-1 class quest already active / done picks the class shown.
+            for (int c = 1; c < kPlayerClasses; c++) {
+                const progress::QState st = eng.QuestState(progress::AdvanceQuestOf(c, 1));
+                if (st == progress::QState::kActive || st == progress::QState::kReady || st == progress::QState::kDone) {
+                    active_adv = c;
+                }
+            }
+        }
+        if (tier == 0 && class_sel_ == 0 && active_adv != 0) class_sel_ = active_adv;
+        k = eng.Checklist(tier == 0 ? static_cast<PlayerClass>(class_sel_) : eng.cls());
     });
-    char text[96];
+    char text[120];
     const ClassInfo& cur = kClassTable[cls];
-    snprintf(text, sizeof(text), "%s  Lv %d  (tier %d/3, main stat %s)", cur.titles[tier], level, tier,
-             kStatNames[static_cast<int>(cur.main)]);
-    DrawerRow(text, kYellow, 0, 0, true);
     if (tier >= kJobTiers - 1) {
-        DrawerRow("Top tier reached", kGreen, 0, 0, false);
+        snprintf(text, sizeof(text), "%s  Lv %d  (job tier 3/3: top tier reached)", cur.titles[tier], level);
+        DrawerRow(text, kGreen, 0, 0, true);
         return;
     }
+    snprintf(text, sizeof(text), "%s  Lv %d  ->  job tier %d", cur.titles[tier], level, tier + 1);
+    DrawerRow(text, kYellow, 0, 0, true);
     if (tier == 0) {
+        // Class picker: 4 buttons in one row (each >= 44 px wide).
+        lv_obj_t* rowc = lv_obj_create(drawer_list_);
+        Plain(rowc, kPanel);
+        lv_obj_set_style_bg_opa(rowc, LV_OPA_TRANSP, 0);
+        lv_obj_set_size(rowc, art::kLaneW - 16, 30);
         for (int c = 1; c < kPlayerClasses; c++) {
             const ClassInfo& ci = kClassTable[c];
-            const bool ok = why[c] == AdvanceWhy::kOk;
-            snprintf(text, sizeof(text), "ADVANCE -> %s (%s)%s%s", ci.titles[1], kStatNames[static_cast<int>(ci.main)],
-                     ok ? "" : "  ", ok ? "" : AdvanceWhyText(why[c]));
-            DrawerRow(text, ok ? kYellow : kDim, kActAdvance, c, ok);
+            snprintf(text, sizeof(text), "%s (%s)", ci.titles[1], kStatNames[static_cast<int>(ci.main)]);
+            const bool locked = active_adv != 0 && active_adv != c;  // one path only
+            lv_obj_t* b = MakeButton(rowc, (c - 1) * 154, 0, 150, 30, text,
+                                     class_sel_ == c ? kYellow : locked ? kDim : kCyan);
+            if (class_sel_ == c) lv_obj_set_style_bg_color(b, lv_color_hex(0x1A2238), 0);
+            lv_obj_set_user_data(b, reinterpret_cast<void*>(Pack(kActClassSel, c)));
+            lv_obj_add_event_cb(b, OnDrawer, LV_EVENT_CLICKED, this);
         }
-    } else {
-        const bool ok = why[cls] == AdvanceWhy::kOk;
-        snprintf(text, sizeof(text), "ADVANCE -> %s at Lv %d%s%s", cur.titles[tier + 1], kTierLevel[tier + 1],
-                 ok ? "" : "  ", ok ? "" : AdvanceWhyText(why[cls]));
-        DrawerRow(text, ok ? kYellow : kDim, kActAdvance, cls, ok);
+        if (class_sel_ == 0) {
+            DrawerRow("Pick a class above to see what it needs", kDim, 0, 0, false);
+            return;
+        }
     }
+    const char* target = kClassTable[static_cast<int>(k.cls)].titles[k.tier_next];
+    // Level.
+    if (k.level >= k.level_need) {
+        snprintf(text, sizeof(text), "[OK] Level %d/%d", k.level, k.level_need);
+    } else {
+        snprintf(text, sizeof(text), "[  ] Level %d/%d  (need +%d Lv)", k.level, k.level_need, k.level_need - k.level);
+    }
+    DrawerRow(text, k.level >= k.level_need ? kGreen : kAmber, 0, 0, true);
+    // Place.
+    if (k.zone_ok) {
+        snprintf(text, sizeof(text), "[OK] %s", k.hub_only ? "In Neon Crossroads" : "In a safe zone");
+    } else {
+        snprintf(text, sizeof(text), "[  ] %s  (ZONE tab)",
+                 k.hub_only ? "Go to Neon Crossroads (Class Trainer)" : "Go to a safe zone: hub or a camp");
+    }
+    DrawerRow(text, k.zone_ok ? kGreen : kAmber, k.zone_ok ? 0 : kActTab, static_cast<int>(Tab::kZone), true);
+    // Stats: tap = STATS tab.
+    auto stat_row = [&](Stat st, int val, int need) {
+        if (need <= 0) return;
+        const bool ok = val >= need;
+        if (ok) {
+            snprintf(text, sizeof(text), "[OK] %s %d/%d", kStatNames[static_cast<int>(st)], val, need);
+        } else {
+            snprintf(text, sizeof(text), "[  ] %s %d/%d  (need +%d AP)  > STATS", kStatNames[static_cast<int>(st)], val,
+                     need, need - val);
+        }
+        DrawerRow(text, ok ? kGreen : kRed, ok ? 0 : kActTab, static_cast<int>(Tab::kStats), true);
+    };
+    stat_row(k.primary, k.primary_val, k.primary_need);
+    stat_row(k.secondary, k.secondary_val, k.secondary_need);
+    // The class quest: tap accepts / turns in, else opens it in the log.
+    if (k.quest >= 0) {
+        const progress::QuestDef& d = progress::kQuests[k.quest];
+        const char* giver = kNpcRoleTable[d.giver].name;
+        const char* where = v2::kZoneDefs[d.zone].name;
+        uint32_t color = kDim;
+        switch (k.quest_state) {
+            case progress::QState::kAvailable:
+                snprintf(text, sizeof(text), "[ ! ] %s: available  (%s, %s)  > ACCEPT", d.title, giver, where);
+                color = kYellow;
+                break;
+            case progress::QState::kActive:
+                snprintf(text, sizeof(text), "[...] %s: in progress %d/%d", d.title, k.quest_prog, k.quest_count);
+                color = kAmber;
+                break;
+            case progress::QState::kReady:
+                snprintf(text, sizeof(text), "[ ? ] %s: ready to turn in  (%s, %s)", d.title, giver, where);
+                color = kCyan;
+                break;
+            case progress::QState::kDone:
+                snprintf(text, sizeof(text), "[OK] %s: done", d.title);
+                color = kGreen;
+                break;
+            default:
+                snprintf(text, sizeof(text), "[  ] %s: from Lv %d", d.title, d.min_level);
+                break;
+        }
+        DrawerRow(text, color, kActQuestGo, k.quest, true);
+    }
+    const bool ok = k.why == AdvanceWhy::kOk;
+    snprintf(text, sizeof(text), "ADVANCE -> %s%s%s", target, ok ? "" : "  -  ", ok ? "" : AdvanceWhyText(k.why));
+    DrawerRow(text, ok ? kYellow : kDim, kActAdvance, static_cast<int>(k.cls), ok);
 }
 
+// PR D: AP with the live effect of one point and the distance to the next
+// advancement's stat needs; RESET AP (first one free).
 void RpgPage::BuildStats() {
-    int base[kStats] = {}, total[kStats] = {}, ap = 0, hp = 0, mhp = 0, mp = 0, mmp = 0, atk = 0, crit = 0;
+    int base[kStats] = {}, total[kStats] = {}, ap = 0, hp = 0, mhp = 0, mp = 0, mmp = 0, atk = 0, crit = 0, def = 0;
+    int respec = 0, spent = 0, scrap = 0;
     bool safe = false;
+    AdvanceChecklist k;
+    Stat main = Stat::kStr;
     RpgGame::GetInstance().Run([&](Engine& eng) {
         for (int i = 0; i < kStats; i++) {
             base[i] = eng.base_stat(static_cast<Stat>(i));
@@ -709,21 +950,262 @@ void RpgPage::BuildStats() {
         mmp = eng.max_mp();
         atk = eng.atk();
         crit = eng.crit_pct();
+        def = eng.defense();
         safe = eng.in_safe_zone();
+        respec = eng.respec_cost();
+        spent = eng.ap_spent();
+        scrap = eng.save().scrap;
+        main = ClassOf(eng.tier() == 0 && class_sel_ > 0 ? static_cast<PlayerClass>(class_sel_) : eng.cls()).main;
+        k = eng.Checklist(eng.tier() == 0 ? static_cast<PlayerClass>(class_sel_) : eng.cls());
     });
-    char text[80];
-    snprintf(text, sizeof(text), "AP %d   HP %d/%d  MP %d/%d  ATK %d  CRIT %d%%", ap, hp, mhp, mp, mmp, atk, crit);
+    char text[120];
+    snprintf(text, sizeof(text), "AP %d   HP %d/%d  MP %d/%d  ATK %d  DEF %d  CRIT %d%%", ap, hp, mhp, mp, mmp, atk,
+             def, crit);
     DrawerRow(text, kYellow, 0, 0, true);
+    static constexpr const char* kEffect[kStats] = {"+1: HP +2", "+1: DEF +1 per 6", "+1: MP +3", "+1: CRIT +1% per 5"};
     for (int i = 0; i < kStats; i++) {
-        if (total[i] != base[i]) {
-            snprintf(text, sizeof(text), "%s %d (+%d class)%s", kStatNames[i], base[i], total[i] - base[i],
-                     ap > 0 ? "   + 1 AP" : "");
-        } else {
-            snprintf(text, sizeof(text), "%s %d%s", kStatNames[i], base[i], ap > 0 ? "   + 1 AP" : "");
+        const Stat st = static_cast<Stat>(i);
+        char need[64] = {};
+        const int want = k.tier_next > 0 && k.cls != PlayerClass::kNovice
+                             ? (st == k.primary ? k.primary_need : st == k.secondary ? k.secondary_need : 0)
+                             : 0;
+        if (want > 0) {
+            if (total[i] >= want) {
+                snprintf(need, sizeof(need), "  |  tier %d: %d OK", k.tier_next, want);
+            } else {
+                snprintf(need, sizeof(need), "  |  tier %d needs %d (+%d)", k.tier_next, want, want - total[i]);
+            }
         }
-        DrawerRow(text, ap > 0 ? kCyan : kDim, kActStat, i, ap > 0);
+        snprintf(text, sizeof(text), "%s %d%s   %s%s%s%s", kStatNames[i], total[i],
+                 total[i] != base[i] ? "*" : "", kEffect[i], st == main ? ", ATK +1.5" : "", need,
+                 ap > 0 ? "   [+1 AP]" : "");
+        const uint32_t color = want > 0 && total[i] < want ? kAmber : kCyan;
+        DrawerRow(text, ap > 0 ? color : kDim, kActStat, i, ap > 0);
     }
+    if (respec == 0) {
+        snprintf(text, sizeof(text), "RESET AP  (free once: +%d AP back)", spent);
+    } else {
+        snprintf(text, sizeof(text), "RESET AP  (%d scrap, you have %d: +%d AP back)", respec, scrap, spent);
+    }
+    DrawerRow(text, kMagenta, kActResetAp, 0, spent > 0 && scrap >= respec);
     DrawerRow(safe ? "REST  (HP and MP full)" : "REST  (in a safe zone)", safe ? kGreen : kDim, kActRest, 0, safe);
+}
+
+// PR D: the SP skill tree (Novice + the class's tier 1-3 actives / passives).
+// Frames follow the UI kit: padlock = locked, gold = unlocked / learned, cyan
+// circuit = on the SKILL button. Bottom bar: LEARN / EQUIP / RESET.
+void RpgPage::BuildSkill() {
+    int sp = 0, equipped = 0, nodes = progress::kNoviceNodes, tier = 0;
+    int rank[progress::kNodes] = {};
+    progress::LearnWhy why[progress::kNodes] = {};
+    PlayerClass cls = PlayerClass::kNovice;
+    RpgGame::GetInstance().Run([&](Engine& eng) {
+        sp = eng.save().sp;
+        cls = eng.cls();
+        tier = eng.tier();
+        nodes = cls == PlayerClass::kNovice ? progress::kNoviceNodes : progress::kNodes;
+        equipped = eng.active_skill_node();
+        for (int n = 0; n < nodes; n++) {
+            rank[n] = eng.SkillRank(n);
+            why[n] = eng.CanLearnSkill(n);
+        }
+    });
+    char text[120];
+    const progress::SkillNode* eq = progress::NodeOf(cls, equipped);
+    snprintf(text, sizeof(text), "SP %d   SKILL button: %s", sp, eq != nullptr ? eq->name : "-");
+    DrawerRow(text, kYellow, 0, 0, true);
+    for (int n = 0; n < nodes; n++) {
+        const progress::SkillNode* node = progress::NodeOf(cls, n);
+        const bool locked = rank[n] == 0 && why[n] != progress::LearnWhy::kOk && why[n] != progress::LearnWhy::kNoSp;
+        const bool on = n == equipped;
+        char detail[64];
+        if (node->kind == progress::NodeKind::kActive) {
+            const SkillInfo si = progress::SkillAt(progress::Block{}, cls, tier, n);
+            snprintf(detail, sizeof(detail), "%u MP  %u.%us  %u%%%s", si.mp, si.cooldown_ms / 1000,
+                     (si.cooldown_ms % 1000) / 100, node->mult_pct * (100 + progress::kRankMultPct * (std::max(rank[n], 1) - 1)) / 100,
+                     node->aoe ? " AoE" : "");
+        } else {
+            static constexpr const char* kPassive[] = {"", "HP", "MP", "ATK", "CRIT", "DEF", "SKILL CD -", "EVADE CD -"};
+            const bool pct = node->passive != progress::Passive::kCritPts && node->passive != progress::Passive::kDefPts;
+            snprintf(detail, sizeof(detail), "%s +%d%s / rank", kPassive[static_cast<int>(node->passive)], node->per_rank,
+                     pct ? "%" : "");
+        }
+        if (locked) {
+            const progress::SkillNode* pre = node->prereq >= 0 ? progress::NodeOf(cls, node->prereq) : nullptr;
+            snprintf(text, sizeof(text), "LOCKED  %s  (tier %d, Lv %d%s%s)  %s", node->name, node->tier, node->level,
+                     pre != nullptr ? ", needs " : "", pre != nullptr ? pre->name : "", detail);
+        } else {
+            snprintf(text, sizeof(text), "%s%s  R%d/%d  %s  %s", on ? "[SKILL] " : "", node->name, rank[n],
+                     progress::kMaxRank, node->kind == progress::NodeKind::kActive ? "active" : "passive", detail);
+        }
+        const uint32_t color = locked ? kDim : on ? kCyan : kYellow;
+        lv_obj_t* row = DrawerRow(text, color, kActSkillSel, n, true);
+        if (skill_sel_ == n) lv_obj_set_style_border_width(row, 2, 0);
+        // UI kit frame at the left (the label moves right of it).
+        const int f = locked ? 0 : on ? 1 : 2;
+        if (kit_frames_ && kit_dsc_[f].data != nullptr) {
+            lv_obj_set_height(row, 36);
+            lv_obj_t* img = lv_image_create(row);
+            lv_image_set_src(img, &kit_dsc_[f]);
+            lv_obj_align(img, LV_ALIGN_LEFT_MID, -4, 0);
+            lv_obj_remove_flag(img, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_t* l = lv_obj_get_child(row, 0);
+            lv_obj_set_width(l, art::kLaneW - 72);
+            lv_obj_align(l, LV_ALIGN_LEFT_MID, 36, 0);
+        }
+    }
+    const int s = skill_sel_;
+    const progress::SkillNode* sn = s >= 0 && s < nodes ? progress::NodeOf(cls, s) : nullptr;
+    if (sn != nullptr) {
+        const bool can = why[s] == progress::LearnWhy::kOk;
+        snprintf(text, sizeof(text), "LEARN %s (1 SP)", sn->name);
+        BarButton(4, 300, text, kYellow, kActSkillLearn, s, can);
+        if (sn->kind == progress::NodeKind::kActive) {
+            BarButton(308, 160, s == equipped ? "ON SKILL" : "SET ON SKILL", kCyan, kActSkillEquip, s,
+                      rank[s] >= 1 && s != equipped);
+        }
+    } else {
+        lv_obj_t* l = lv_label_create(drawer_);
+        lv_label_set_text(l, "Tap a skill to learn or set it");
+        lv_obj_set_style_text_color(l, lv_color_hex(kDim), 0);
+        lv_obj_set_pos(l, 8, kDrawerBarY + 6);
+    }
+    BarButton(472, art::kLaneW - 476, "RESET SKILLS", kMagenta, kActSkillReset, 0, true);
+}
+
+// PR D: the quest log. ACTIVE / AVAILABLE / DONE views, rows with the marker,
+// title, progress and giver; the selected row shows the objective and the
+// rewards; TRACK / ACCEPT / TURN IN / ABANDON in the bottom bar. Opened from an
+// NPC it lists that NPC's quests first (SHOW ALL clears the filter).
+void RpgPage::BuildQuest() {
+    progress::QState st[progress::kQuestCount] = {};
+    int prog[progress::kQuestCount] = {};
+    int tracked = -1, zone = 0, level = 1, active = 0;
+    RpgGame::GetInstance().Run([&](Engine& eng) {
+        for (int q = 0; q < progress::kQuestCount; q++) {
+            st[q] = eng.QuestState(q);
+            prog[q] = eng.QuestProgress(q);
+        }
+        tracked = eng.tracked_quest();
+        zone = eng.zone();
+        level = eng.level();
+        active = eng.active_quests();
+    });
+    char text[208];
+    if (quest_role_ >= 0) {
+        snprintf(text, sizeof(text), "%s's quests in %s   (tap: SHOW ALL)", kNpcRoleTable[quest_role_].name,
+                 v2::kZoneDefs[zone].name);
+        DrawerRow(text, kMagenta, kActShowAll, 0, true);
+    }
+    auto in_view = [&](int q) {
+        if (quest_role_ >= 0) {
+            return progress::kQuests[q].giver == quest_role_ && progress::kQuests[q].zone == zone &&
+                   st[q] != progress::QState::kLocked && st[q] != progress::QState::kDone;
+        }
+        switch (quest_view_) {
+            case QuestView::kActive: return st[q] == progress::QState::kActive || st[q] == progress::QState::kReady;
+            case QuestView::kAvailable:
+                // Available now, plus locked ones within 5 levels (greyed, with the reason).
+                return st[q] == progress::QState::kAvailable ||
+                       (st[q] == progress::QState::kLocked && progress::kQuests[q].min_level <= level + 5 &&
+                        progress::kQuests[q].min_level > level &&
+                        (progress::kQuests[q].prereq < 0 || st[progress::kQuests[q].prereq] == progress::QState::kDone));
+            case QuestView::kDone: return st[q] == progress::QState::kDone;
+        }
+        return false;
+    };
+    int shown = 0;
+    // Ready first, then the rest in catalog order.
+    for (int pass = 0; pass < 2; pass++) {
+        for (int q = 0; q < progress::kQuestCount; q++) {
+            if (!in_view(q) || (pass == 0) != (st[q] == progress::QState::kReady)) continue;
+            shown++;
+            const progress::QuestDef& d = progress::kQuests[q];
+            const char* mark = st[q] == progress::QState::kReady       ? "?"
+                               : st[q] == progress::QState::kAvailable ? "!"
+                               : st[q] == progress::QState::kActive    ? "..."
+                               : st[q] == progress::QState::kDone      ? "OK"
+                                                                       : "Lv";
+            char right[24];
+            if (st[q] == progress::QState::kLocked) {
+                snprintf(right, sizeof(right), "from Lv %d", d.min_level);
+            } else if (st[q] == progress::QState::kDone) {
+                snprintf(right, sizeof(right), "done");
+            } else {
+                snprintf(right, sizeof(right), "%d/%u", prog[q], d.count);
+            }
+            snprintf(text, sizeof(text), "%s %s%s  [%s]  %s  -  %s, %s", mark, q == tracked ? "> " : "", d.title,
+                     progress::kQuestKindNames[static_cast<int>(d.kind)], right, kNpcRoleTable[d.giver].name,
+                     v2::kZoneDefs[d.zone].name);
+            const uint32_t color = st[q] == progress::QState::kReady       ? kCyan
+                                   : st[q] == progress::QState::kAvailable ? kYellow
+                                   : st[q] == progress::QState::kActive    ? kText
+                                   : st[q] == progress::QState::kDone      ? kGreen
+                                                                           : kDim;
+            lv_obj_t* row = DrawerRow(text, color, kActQuestSel, q, st[q] != progress::QState::kLocked);
+            if (quest_sel_ == q) {
+                lv_obj_set_style_border_width(row, 2, 0);
+                // Detail row: objective, gold progress bar, rewards.
+                char obj[72];
+                progress::ObjectiveText(q, obj, sizeof(obj));
+                char reward[112];
+                const unsigned long exp = static_cast<unsigned long>(progress::RewardExp(q));
+                if (d.item_num > 0) {
+                    char item[32];
+                    ItemName(static_cast<uint16_t>(v2::ItemKey(v2::ItemId{v2::ItemClass::kConsumable, d.item_num})),
+                             item, sizeof(item));
+                    snprintf(reward, sizeof(reward), "+%lu EXP  %u scrap  %ux %s  %u CR", exp, d.scrap, d.item_count,
+                             item, d.coins);
+                } else {
+                    snprintf(reward, sizeof(reward), "+%lu EXP  %u scrap  %u CR", exp, d.scrap, d.coins);
+                }
+                snprintf(text, sizeof(text), "   %s   |   %s", obj, reward);
+                lv_obj_t* det = DrawerRow(text, kText, 0, 0, true);
+                lv_obj_set_style_border_width(det, 0, 0);
+                if (d.count > 1 && st[q] != progress::QState::kLocked) {
+                    lv_obj_t* bar = lv_obj_create(det);
+                    Plain(bar, 0x3A2E10);
+                    lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+                    lv_obj_set_size(bar, art::kLaneW - 40, 3);
+                    lv_obj_align(bar, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+                    lv_obj_t* fill = lv_obj_create(bar);
+                    Plain(fill, 0xF9A825);
+                    lv_obj_remove_flag(fill, LV_OBJ_FLAG_CLICKABLE);
+                    lv_obj_set_size(fill, (art::kLaneW - 40) * std::min<int>(prog[q], d.count) / d.count, 3);
+                }
+            }
+        }
+    }
+    if (shown == 0) {
+        const char* empty = quest_role_ >= 0                          ? "Nothing new here right now"
+                            : quest_view_ == QuestView::kActive    ? "No active quests: see AVAILABLE (! over NPCs)"
+                            : quest_view_ == QuestView::kAvailable ? "Nothing available yet: level up or finish a quest"
+                                                                   : "No quests done yet";
+        DrawerRow(empty, kDim, 0, 0, false);
+    }
+    // Bottom bar: the three views (left), the selected quest's actions (right).
+    static constexpr const char* kViews[3] = {"ACTIVE", "AVAIL", "DONE"};
+    for (int v = 0; v < 3; v++) {
+        snprintf(text, sizeof(text), v == 0 ? "%s %d/4" : "%s", kViews[v], active);
+        lv_obj_t* b = BarButton(4 + v * 86, 84, text, quest_role_ < 0 && static_cast<int>(quest_view_) == v ? kYellow : kDim,
+                                kActQuestFilter, v, true);
+        if (quest_role_ < 0 && static_cast<int>(quest_view_) == v) lv_obj_set_style_bg_color(b, lv_color_hex(0x1A2238), 0);
+    }
+    const int q = quest_sel_;
+    if (q >= 0 && q < progress::kQuestCount) {
+        switch (st[q]) {
+            case progress::QState::kAvailable: BarButton(266, 370, "ACCEPT", kYellow, kActQuestAccept, q, active < 4); break;
+            case progress::QState::kReady:
+                BarButton(266, 250, "TURN IN", kCyan, kActQuestTurnIn, q, zone == progress::kQuests[q].zone);
+                BarButton(520, 116, "ABANDON", kRed, kActQuestAbandon, q, true);
+                break;
+            case progress::QState::kActive:
+                BarButton(266, 250, q == tracked ? "UNTRACK" : "TRACK", kCyan, kActQuestTrack, q, true);
+                BarButton(520, 116, "ABANDON", kRed, kActQuestAbandon, q, true);
+                break;
+            default: break;
+        }
+    }
 }
 
 // ================================================================= tick
@@ -933,6 +1415,7 @@ void RpgPage::Tick() {
                 case EventType::kZone: sfx_(Sfx::kWorld); break;  // (zone_changed set above)
                 case EventType::kAdvance: sfx_(Sfx::kPromote); break;
                 case EventType::kBagFull: sfx_(Sfx::kButton); break;
+                case EventType::kQuest: sfx_(ev.b == 3 ? Sfx::kLevel : ev.b == 2 ? Sfx::kLoot : Sfx::kButton); break;
                 default: break;
             }
         }
@@ -969,12 +1452,23 @@ void RpgPage::Tick() {
         bool adv = false;
         for (int c = 1; c < kPlayerClasses && !adv; c++) adv = eng.CanAdvance(static_cast<PlayerClass>(c)) == AdvanceWhy::kOk;
         hud.badge = eng.save().ap > 0 || adv;
-        const SkillInfo& sk = ClassOf(eng.cls()).skill;
+        const SkillInfo sk = eng.active_skill();  // PR D: the equipped tree skill
         hud.skill_cd = eng.skill_cooldown();
         hud.skill_cd_max = std::max(1, static_cast<int>(sk.cooldown_ms));
         hud.skill_mp = sk.mp;
         hud.evade_cd = eng.evade_cooldown();
-        hud.evade_cd_max = kEvadeCooldownMs;
+        hud.evade_cd_max = std::max(1, eng.evade_cooldown_max());
+        // PR D quest tracker pill.
+        const int tq = eng.tracked_quest();
+        if (tq >= 0) {
+            hud.quest_title = progress::kQuests[tq].title;
+            hud.quest_prog = eng.QuestProgress(tq);
+            hud.quest_count = progress::kQuests[tq].count;
+            hud.quest_ready = eng.QuestState(tq) == progress::QState::kReady;
+        }
+        for (int q = 0; q < progress::kQuestCount; q++) {
+            hud.quests_new += eng.QuestState(q) == progress::QState::kAvailable ? 1 : 0;
+        }
         hud.hp_pots = eng.PotionCount(false);
         hud.mp_pots = eng.PotionCount(true);
         hud.airborne = !eng.on_ground() && !eng.climbing();
@@ -983,10 +1477,18 @@ void RpgPage::Tick() {
     profile_.Add(rpg::profile::kUpdate, esp_timer_get_time() - t_upd);
     hud.wallet = wallet_;
     if (req != UiRequest::kNone && !drawer_open_) {
+        int role = -1;
+        RpgGame::GetInstance().Run([&](Engine& eng) { role = eng.talk_role(); });
         SetDrawer(true, req == UiRequest::kZone    ? Tab::kZone
                         : req == UiRequest::kJob   ? Tab::kJob
                         : req == UiRequest::kStats ? Tab::kStats
+                        : req == UiRequest::kSkill ? Tab::kSkill
+                        : req == UiRequest::kQuest ? Tab::kQuest
                                                    : Tab::kGear);
+        if (req == UiRequest::kQuest) {  // PR D: that NPC's quests first
+            quest_role_ = role;
+            quest_sel_ = -1;
+        }
     }
     accent_ = accent;
     // PR #77: a map change ends the touch that led there (a thumb held through
