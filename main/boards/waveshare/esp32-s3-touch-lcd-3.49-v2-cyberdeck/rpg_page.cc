@@ -341,7 +341,10 @@ void RpgPage::OnLaneEvent(lv_event_t* e) {
     const uint32_t now = lv_tick_get();
     if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         self->input_.Up(now);
-        self->ApplyInput();
+        self->ApplyInput();  // the engine's hold is 0 before its next step
+        // PR #75: compose on the next LVGL pass, not the next 40 ms tick, so the
+        // D-pad skin and the stopped hero show right after the lift.
+        if (self->timer_ != nullptr) lv_timer_ready(self->timer_);
         return;
     }
     if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING) return;
@@ -719,10 +722,23 @@ void RpgPage::OnShown() {
 // PR #72: the release that ends a press can be lost (the finger left the
 // panel during a slow frame, the event went elsewhere). If LVGL's pointer
 // reads released while the mapper still holds a control, release it here.
+//
+// PR #75: with a slow frame (render 45 ms, tick gap 140 ms) the touch timer may
+// not have run since the finger lifted, so the engine would step the whole
+// catch-up with the old hold ("the direction feels stuck"). While a D-pad
+// direction is held, read the panel once right before the step
+// (lv_indev_read: the release event, if any, reaches OnLaneEvent now).
 void RpgPage::ReleaseIfLifted(uint32_t now) {
     if (input_.active() == controls::Control::kNone) return;
     for (lv_indev_t* i = lv_indev_get_next(nullptr); i != nullptr; i = lv_indev_get_next(i)) {
         if (lv_indev_get_type(i) != LV_INDEV_TYPE_POINTER) continue;
+        if (input_.active() == controls::Control::kDpad) {
+            lv_indev_read(i);
+            if (input_.active() == controls::Control::kNone) {
+                fresh_releases_++;
+                return;
+            }
+        }
         if (lv_indev_get_state(i) == LV_INDEV_STATE_RELEASED) {
             input_.Up(now);
             stuck_releases_++;

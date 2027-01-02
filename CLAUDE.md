@@ -2139,6 +2139,34 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       frames in a row outside the idle throttle; unchanged frames keep skipping flushes. `UI frame`
       adds `same N` (hashes that saved a flush).
 
+63. **RPG v2 release, stun, volume (PR #75)**, from the PR #74 board log (`no-dir vx carry 11` with
+    `carried jumps 0`, a direction that felt held after the lift, chain hits from mobs, SET volume
+    70 % -> 63 % seen after Wi-Fi OFF). rpg.sav v3, tama.sav v8, NVS keys, hardware, power, audio
+    pinning, the control layout (rule 58) and `LCD_SLEEP_ON_LOCK` 0 untouched. Host-tested by
+    `test_cyberdeck_pr75.py`.
+    - **No ledge carry (supersedes that part of rules 61 / 62):** walking off a ledge used to copy the
+      held key into `air_carry_`, so a lift mid-fall kept sliding to the landing (the `carry 11`; PR
+      #74 counted `carried_jumps` only for grace jumps). Only a jump's take-off carries now;
+      `carried_jumps` counts each arc whose carry moved the hero with no key held (`carry_used_`).
+    - **Lift reaches the engine first:** while a D-pad direction is held, `ReleaseIfLifted` calls
+      `lv_indev_read` right before the engine step (a lift during a 45 ms render / 140 ms tick gap is
+      applied before the catch-up steps; `UI frame` `lost releases N fresh M`), and the lift calls
+      `lv_timer_ready` on the page timer (`SetTimer`), so the unlit D-pad and the stopped hero show on
+      the next LVGL pass instead of the next 40 ms tick.
+    - **No chain stun:** i-frames stay 800 ms with the 60 ms blink. The 150 ms push-back (`kKnockMs`)
+      ends early when LEFT / RIGHT is held for `kKnockSteerMs` 80 or EVADE is pressed (`knock_cut_`;
+      EVADE keeps the i-frames); every mob's `attack_cd` is raised to the blink + `kPostHitGraceMs`
+      300 on a hit, so no second contact hit lands within 1.1 s (two mobs can't hit back to back).
+    - **Volume single source:** the codec's `output_volume` (NVS `audio/output_volume`) is the live
+      value; `cyberdeck_cfg/volume` is only its SD-mirror copy. `CyberdeckAudioCodec::SetOutputVolume`
+      logs `Volume changed: old -> new (reason)` (SET slider, SD settings restore, else the assistant's
+      `self.audio_speaker.set_volume`) and bumps `volume_gen()`; `SyncVolumeFromCodec()` (sleep check)
+      copies it to cfg and refreshes the SET slider (`volume_book.h`, pure). The Wi-Fi / offline path
+      writes no volume (host-checked): the SET slider used to keep a stale value after the assistant
+      changed the volume (70 x 0.9 = 63) until the Wi-Fi switch refreshed the page.
+    - Offline boot stays in `starting` (§0.4): it is a quiet state like idle in `CyberdeckPower`
+      (codecs closed, no PM lock, no MQTT / DNS), so it holds nothing while locked.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2470,6 +2498,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   no-direction motion counters, no built-in NPC flash while SD art loads + a fallback log, hash
   back-off on animated still views. On-device check pending.
 
+- **RPG v2 release / stun / volume (rule 63, PR #75):** no ledge carry, a lift applied before the
+  engine step and drawn at once, no chain stun (push-back cut by a held direction / EVADE, mobs wait
+  the blink + 300 ms), one volume source with `Volume changed:` logs. On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2537,6 +2569,8 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     640 px view + HUD (estimated ~6-9 ms at 25 fps), the swing angles' look with SD weapon icons,
     and the map fade timing need a board run; single touch means no walking while attacking
   - rule 62 is host-tested only (read `no-dir vx ... other 0` and `same N` on the board);
+  - rule 63 is host-tested only (read `lost releases N fresh M`, `no-dir vx carry` after lifts, and
+    the `Volume changed:` lines on the board);
   - rule 61 is host-tested only (shot speed / range feel, the dead-zone window, the jump carry
     window and the lane ms saved need a board run);
   - rule 59 / 60 are host-tested only; tier 1-3 heroes (`h_<cls>_1..3`) are still single frames

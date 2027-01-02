@@ -20,6 +20,7 @@
 #include "frame_policy.h"
 #include "codecs/box_audio_codec.h"
 #include "lock_power.h"
+#include "volume_book.h"
 
 // Peak limiter for the small enclosure speaker. Every sample that reaches the
 // ES8311 (XiaoZhi TTS, MP3 player, SD voice clips) goes through OutputData(),
@@ -182,6 +183,27 @@ public:
           limiter_(output_sample_rate),
           i2c_bus_(static_cast<i2c_master_bus_handle_t>(i2c_master_handle)),
           es7210_addr_(es7210_addr) {}
+
+    // PR #75 (rule 63): every committed volume change lands here (SET slider,
+    // SD restore, the assistant's self.audio_speaker.set_volume). It logs
+    // "Volume changed: old -> new (reason)" and bumps volume_gen(), which the
+    // display polls to refresh the SET slider and the cfg copy. Previews while
+    // dragging use ApplyOutputVolume (no log, no NVS).
+    void SetOutputVolume(int volume) override {
+        volume = volumebook::Clamp(volume);
+        const int old = output_volume_;
+        const char* reason = volumebook::ReasonOr(volume_reason_.exchange(nullptr));
+        BoxAudioCodec::SetOutputVolume(volume);
+        if (old != volume) {
+            ESP_LOGI("CyberdeckCodec", "Volume changed: %d -> %d (%s)", old, volume, reason);
+        }
+        volume_gen_.fetch_add(1);
+    }
+    void SetOutputVolumeFor(int volume, const char* reason) {
+        volume_reason_.store(reason);
+        SetOutputVolume(volume);
+    }
+    uint32_t volume_gen() const { return volume_gen_.load(); }
 
     // PR #48: every open / close runs an audio_guard.h plan under power_mutex_:
     // TX (the duplex clock master) is configured before RX, so esp_codec_dev
@@ -472,6 +494,8 @@ private:
     std::function<void(bool high, const char* why)> amp_pin_;  // power_mutex_
     audioguard::InputPacer pacer_;  // audio_input task only
     int64_t last_pace_log_us_ = 0;
+    std::atomic<const char*> volume_reason_{nullptr};
+    std::atomic<uint32_t> volume_gen_{0};
 };
 
 #endif  // CYBERDECK_AUDIO_CODEC_H

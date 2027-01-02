@@ -378,6 +378,7 @@ void Engine::StepPlayer(uint8_t presses) {
     if (pressed(Press::kEvade) && evade_cd_ == 0 && !climbing_) {
         evade_ms_ = kEvadeIframeMs;
         evade_cd_ = kEvadeCooldownMs;
+        knock_cut_ = true;  // PR #75: EVADE right after a hit dashes out (no stun)
     }
 
     // ---- ladders / ropes (DOWN + JUMP on a ledge drops through instead)
@@ -440,18 +441,23 @@ void Engine::StepPlayer(uint8_t presses) {
     // the direction held at take-off, or one released at most kJumpCarryMs
     // before it, for the whole arc (air_carry_); pressing the other way in the
     // air takes over. Landing ends it.
-    // PR #74: the carry is set only by a jump's take-off or walking off a
-    // ledge. A key held in the air steers only while held: pressing the other
+    // PR #74: the carry is set only by a jump's take-off (PR #75: no longer by
+    // walking off a ledge). A key held in the air steers only while held: pressing the other
     // way cancels the carry, so a release in the air stops (PR #73 latched
     // any key held in the air, so the hop after a hit kept sliding the hero
     // after the finger lifted: "moves with no direction held").
+    // PR #75: walking off a ledge no longer carries (a lift mid-fall drops
+    // straight down); only a jump's take-off does.
     if (on_ground_) air_carry_ = 0;
     else if (dir != 0 && dir != air_carry_) air_carry_ = 0;
+    // PR #75: a held LEFT / RIGHT ends the hit's push-back after kKnockSteerMs,
+    // so the hero can walk away from the mob at once (no chain stun).
+    if (dir != 0 && hurt_ms_ > 0 && kHurtIframeMs - hurt_ms_ >= kKnockSteerMs) knock_cut_ = true;
     const int move_dir = dir != 0 ? dir : (on_ground_ ? 0 : air_carry_);
     int target = move_dir * kWalkSpeed;
     if (!on_ground_) target = target * kAirControlPct / 100;
     const bool evading = evade_ms_ > kEvadeIframeMs - kEvadeDashMs;
-    const bool knocked = hurt_ms_ > kHurtIframeMs - 150;
+    const bool knocked = this->knocked();
     if (evading) target = Sign(facing_) * kEvadeSpeed;
     if (knocked) target = knock_dir_ * kKnockback;
     vx_ = target;
@@ -461,7 +467,13 @@ void Engine::StepPlayer(uint8_t presses) {
     if (dir == 0 && vx_ != 0) {
         if (knocked) move_.idle_knock++;
         else if (evading) move_.idle_evade++;
-        else if (!on_ground_ && air_carry_ != 0) move_.idle_carry++;
+        else if (!on_ground_ && air_carry_ != 0) {
+            move_.idle_carry++;
+            if (!carry_used_) {  // PR #75: count the arc once, whatever started the carry
+                carry_used_ = true;
+                move_.carried_jumps++;
+            }
+        }
         else move_.idle_other++;
         move_.last_idle_vx = static_cast<int16_t>(vx_ / 1000);
     }
@@ -493,10 +505,10 @@ void Engine::StepPlayer(uint8_t presses) {
                 jump_buf_ms_ = 0;
                 // PR #73: carry the held / just-released direction.
                 air_carry_ = dir != 0 ? dir : (since_dir_ms_ <= kJumpCarryMs ? last_dir_ : 0);
+                carry_used_ = false;
                 if (dir == 0 && air_carry_ != 0) {
-                    move_.carried_jumps++;
                     facing_ = air_carry_ > 0 ? Facing::kRight : Facing::kLeft;
-                    if (evade_ms_ <= kEvadeIframeMs - kEvadeDashMs && hurt_ms_ <= kHurtIframeMs - 150) {
+                    if (evade_ms_ <= kEvadeIframeMs - kEvadeDashMs && !knocked) {
                         vx_ = air_carry_ * kWalkSpeed * kAirControlPct / 100;
                     }
                 }
@@ -540,7 +552,7 @@ void Engine::StepPlayer(uint8_t presses) {
         on_ground_ = false;
         coyote_ms_ = kCoyoteMs;
         vy_ = 0;
-        air_carry_ = dir;
+        air_carry_ = 0;  // PR #75: no ledge carry (was `dir`: the lift kept sliding to the landing)
     }
 
     // ---- actions
@@ -779,7 +791,14 @@ void Engine::HurtPlayer(int dmg, int from_x) {
     hp_ -= dmg;
     hurt_ms_ = kHurtIframeMs;
     knock_dir_ = px_ / 1000 < from_x ? -1 : 1;
+    knock_cut_ = false;
     air_carry_ = 0;  // PR #74: the hit's hop is not a jump: it never carries a direction
+    // PR #75: no chain stun. Every mob waits until the blink is over plus
+    // kPostHitGraceMs before its next contact hit, so the player always gets a
+    // clear window to walk / EVADE away (two mobs can't hit back to back).
+    for (Mob& m : mobs_) {
+        m.attack_cd = static_cast<int16_t>(std::max<int>(m.attack_cd, kHurtIframeMs + kPostHitGraceMs));
+    }
     if (!climbing_) {
         vy_ = -150000;
         on_ground_ = false;

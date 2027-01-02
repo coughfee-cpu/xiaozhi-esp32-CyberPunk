@@ -55,6 +55,9 @@ public:
     void Tick();  // page timer (paused unless the tab is shown and the screen is awake)
     void OnShown();  // tab switched to RPG: resets the frame clock (no catch-up burst), releases input
     int stuck_releases() const { return stuck_releases_; }  // PR #72: lost releases recovered
+    // PR #75: the page timer, so a lift composes at once (no wait for the next 40 ms tick).
+    void SetTimer(lv_timer_t* t) { timer_ = t; }
+    int fresh_releases() const { return fresh_releases_; }  // PR #75: lifts caught by the pre-step read
     rpg::profile::TickProfile& profile() { return profile_; }  // PR #72: UI frame stage times (LVGL task)
     void SetSfx(std::function<void(Sfx)> sfx) { sfx_ = std::move(sfx); }
     // Shared wallet for the HUD (TamaGame::Credits, polled by the display).
@@ -121,6 +124,8 @@ private:
     rpg::render::WeaponSwing swing_;  // the equipped weapon's 4 swing frames
     uint16_t* swing_buf_ = nullptr;   // their pixels (PSRAM, render::kSwingPixels)
     int stuck_releases_ = 0;
+    int fresh_releases_ = 0;      // PR #75
+    lv_timer_t* timer_ = nullptr;  // PR #75
     uint32_t idle_log_ms_ = 0;    // PR #74: last "RPG move" log
     int8_t npc_logged_[rpg::kNpcRoles] = {};  // PR #74: fallback state logged per role this zone
     rpg::profile::TickProfile profile_;

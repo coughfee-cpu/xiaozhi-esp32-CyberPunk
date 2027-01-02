@@ -206,9 +206,9 @@ struct MoveStats {
     uint16_t turns = 0;                         // held direction flipped
     uint16_t vx_against = 0;                    // vx opposite to the held key (knockback / evade only)
     uint16_t screen_against = 0;                // hero moved on screen against the held key
-    uint16_t carried_jumps = 0;                 // jumps that kept a just-released direction
+    uint16_t carried_jumps = 0;                 // PR #75: arcs whose jump carry moved the hero with no key held
     // PR #74: steps with vx != 0 while no direction is held, by source.
-    uint16_t idle_carry = 0;                    // jump / ledge carry (air only)
+    uint16_t idle_carry = 0;                    // jump carry (air only; PR #75: no ledge carry)
     uint16_t idle_knock = 0;                    // hit knock-back
     uint16_t idle_evade = 0;                    // EVADE dash
     uint16_t idle_other = 0;                    // none of the above: must stay 0
@@ -371,6 +371,7 @@ public:
     int evade_ms() const { return evade_ms_; }
     int evade_cooldown() const { return evade_cd_; }
     int hurt_iframes() const { return hurt_ms_; }
+    bool knocked() const { return hurt_ms_ > kHurtIframeMs - kKnockMs && !knock_cut_; }  // PR #75
     int attack_anim_ms() const { return attack_anim_; }
     int attack_cooldown() const { return attack_cd_; }
     int skill_cooldown() const { return skill_cd_; }
@@ -438,6 +439,8 @@ private:
     int evade_cd_ = 0;
     int hurt_ms_ = 0;
     int knock_dir_ = 0;
+    bool knock_cut_ = false;    // PR #75: EVADE / a held direction ended the push-back early
+    bool carry_used_ = false;   // PR #75: this arc's carry already counted in carried_jumps
     int attack_cd_ = 0;
     int attack_buf_ms_ = 0;  // PR C: ATTACK pressed during the cooldown (kAttackBufferMs)
     int attack_anim_ = 0;
