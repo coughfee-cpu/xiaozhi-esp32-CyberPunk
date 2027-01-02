@@ -130,6 +130,14 @@ private:
     lv_timer_t* timer_ = nullptr;  // PR #75
     uint32_t idle_log_ms_ = 0;    // PR #74: last "RPG move" log
     int8_t npc_logged_[rpg::kNpcRoles] = {};  // PR #74: fallback state logged per role this zone
+    // PR #77: `RPG hold:` diagnostic (a direction held past the pad, across a
+    // map change, or for > 1.5 s) and the `UI diag: RPG hero` line.
+    uint32_t hold_log_ms_ = 0;
+    uint32_t hero_diag_sig_ = 0;  // what the last RPG hero line described
+    int hero_frames_ = 0;         // frames of the SD hero drawn last (0 = built-in)
+    void LogHold(const char* why, int zone, uint32_t now);
+    void LogHero(const rpg::Engine& eng, const char* hero_path, int hero_state, const char* weapon_path,
+                 int overlay);
     rpg::profile::TickProfile profile_;
     rpg::render::MapFade map_fade_;   // dark hold <= 300 ms while a map streams in
     bool potion_fail_ = false;

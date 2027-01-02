@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "asset_state.h"
 #include "rpg_asset_paths.h"
 #include "rpg_data.h"
 #include "rpg_loot_types.h"
@@ -56,6 +57,27 @@ inline bool HeroCandidate(PlayerClass cls, int tier, int level, int n, char* buf
         snprintf(rel, sizeof(rel), "hero/h_%s_%d.bin", ClassOf(cls).key, n == 0 ? tier : 0);
     }
     return v2::AssetPath(buf, cap, rel);
+}
+// PR #77: which hero candidate to draw. The weaponless 8-frame motion strips
+// (hero_strip_*.png -> h_novice / h_<cls>_0) carry the animation and take the
+// weapon overlay by the hand; a single-frame class tier file (sliced from a
+// tier sheet, which may have its weapon painted in) is only a fallback when no
+// candidate is a full strip. A candidate still loading is chosen (the page
+// holds the last drawn hero meanwhile) so a later one never flashes first.
+constexpr int kHeroStripFrames = 8;
+struct HeroCand {
+    assets::LoadState state = assets::LoadState::kMissing;
+    int frames = 0;  // FramesOf(w, h) once ready
+};
+inline int PickHeroCandidate(const HeroCand* c, int n) {
+    int fallback = -1;
+    for (int i = 0; i < n; i++) {
+        if (c[i].state == assets::LoadState::kMissing) continue;
+        if (c[i].state != assets::LoadState::kReady) return i;
+        if (c[i].frames >= kHeroStripFrames) return i;
+        if (fallback < 0) fallback = i;
+    }
+    return fallback;
 }
 inline bool HeroSpritePath(PlayerClass cls, int tier, int level, char* buf, size_t cap) {
     return HeroCandidate(cls, tier, level, 0, buf, cap);
