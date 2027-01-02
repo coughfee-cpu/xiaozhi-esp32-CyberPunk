@@ -787,10 +787,34 @@ void Engine::SpawnDrop(uint16_t key, int x, int y) {
     d.state = kDropBounce;
 }
 
+// PR #76: x of the living mob touching the hero closest to it (the knock-back
+// pushes away from that one, never into a second mob behind), else fallback.
+int Engine::NearestTouchingMobX(int fallback) const {
+    const int hx = px_ / 1000, hy = py_ / 1000;
+    int best = fallback, best_d = 1 << 30;
+    bool found = false;
+    for (const Mob& m : mobs_) {
+        if (!m.active || !m.alive) continue;
+        const MobInfo& info = kMobTable[zone_def().region_id - 1][m.kind];
+        const int mx = m.x / 1000;
+        const int d = std::abs(hx - mx);
+        const bool touching = d <= info.half_w + kHeroHalfW && hy >= m.y - info.h && hy <= m.y + 4;
+        if (touching && d < best_d) {
+            best_d = d;
+            best = mx;
+            found = true;
+        }
+    }
+    return found ? best : fallback;
+}
+
 void Engine::HurtPlayer(int dmg, int from_x) {
     hp_ -= dmg;
     hurt_ms_ = kHurtIframeMs;
-    knock_dir_ = px_ / 1000 < from_x ? -1 : 1;
+    // PR #76: away from the mob that hit (the nearest one touching the hero,
+    // passed in by the caller); straight on top = back from the facing.
+    const int hx = px_ / 1000;
+    knock_dir_ = hx < from_x ? -1 : hx > from_x ? 1 : -Sign(facing_);
     knock_cut_ = false;
     air_carry_ = 0;  // PR #74: the hit's hop is not a jump: it never carries a direction
     // PR #75: no chain stun. Every mob waits until the blink is over plus
@@ -800,7 +824,7 @@ void Engine::HurtPlayer(int dmg, int from_x) {
         m.attack_cd = static_cast<int16_t>(std::max<int>(m.attack_cd, kHurtIframeMs + kPostHitGraceMs));
     }
     if (!climbing_) {
-        vy_ = -150000;
+        vy_ = -kKnockHopVy;
         on_ground_ = false;
     }
     anim_.hit_flash_ms = kHitFlashMs;
@@ -906,7 +930,7 @@ void Engine::StepMobs() {
             if (evade_ms_ > 0) {
                 Push(EventType::kDodge, 0, i);  // the evade's i-frames eat it
             } else if (hurt_ms_ == 0) {
-                HurtPlayer(std::max(1, m.atk - defense()), mx);
+                HurtPlayer(std::max(1, m.atk - defense()), NearestTouchingMobX(mx));
                 if (zone_def().is_safe_zone) return;  // knocked out into a camp
             }
         }

@@ -97,6 +97,7 @@ private:
     static void FlushCallback(lv_display_t* drv, const lv_area_t* area, uint8_t* color_map);
     static void FlushWaitCallback(lv_display_t* drv);
     static void OnRefrStart(lv_event_t* e);
+    static void OnInvalidateArea(lv_event_t* e);  // PR #76
 
 public:
     // PR #49 UI diag: the touch read callback (LVGL task) reports each read,
@@ -260,8 +261,10 @@ private:
     // lock and wake: the first post-wake diag no longer reports the lock).
     framepolicy::TickGapTracker tick_gap_;
     framepolicy::SpikeLimiter spike_;
+    framepolicy::RenderSpikeGate render_spike_;  // PR #76
     void ResetUiDiagWindow();
     void LogUiSpike(uint32_t gap);
+    void LogRenderSpike();  // PR #76
     // TAMA fight / RPG combat on screen -> CyberdeckPower (wake word GAME park).
     void UpdateGameRealtime();
     // PR #54: idle redraw throttle (frame_policy.h IdleRedraw): the wake word

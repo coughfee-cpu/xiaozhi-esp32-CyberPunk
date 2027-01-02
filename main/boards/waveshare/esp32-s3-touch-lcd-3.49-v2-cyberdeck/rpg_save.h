@@ -162,13 +162,18 @@ bool UnframeSave(const uint8_t* data, size_t size, SaveData& out);
 // per kRoutineSaveMs. PWR power-off / shutdown flush (FlushNow) bypasses it.
 // Pure; now_ms is any monotonic millisecond clock.
 constexpr uint32_t kRoutineSaveMs = 30000;
+constexpr uint32_t kCombatRoutineMs = 120000;  // PR #76
 struct SaveThrottle {
     uint32_t last_ms = 0;
     bool wrote = false;
-    bool Due(bool urgent, bool routine, uint32_t now_ms) const {
+    // PR #76: while `combat` (a fight on screen) routine saves wait until the
+    // last write is kCombatRoutineMs old: an NVS commit stalls both cores'
+    // flash cache (LVGL render spikes). Urgent saves never wait.
+    bool Due(bool urgent, bool routine, uint32_t now_ms, bool combat = false) const {
         if (urgent) return true;
         if (!routine) return false;
-        return !wrote || now_ms - last_ms >= kRoutineSaveMs;
+        if (!wrote) return !combat || now_ms >= kCombatRoutineMs;
+        return now_ms - last_ms >= (combat ? kCombatRoutineMs : kRoutineSaveMs);
     }
     void Wrote(uint32_t now_ms) {
         last_ms = now_ms;

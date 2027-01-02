@@ -394,4 +394,56 @@ inline bool AllZero(const int16_t* p, size_t n) {
     return true;
 }
 
+// ------------------------------------------------------------ render spike (PR #76)
+// One line for a single LVGL render >= kRenderSpikeUs (at most one per
+// kRenderSpikeSpacingMs): what was dirty for that frame and which flash / SD
+// write ran around it. An NVS commit pauses the flash cache on both cores,
+// so LVGL's render (core 1) stalls for its duration.
+constexpr uint32_t kRenderSpikeUs = 50000;
+constexpr int64_t kRenderSpikeSpacingMs = 2000;
+struct RenderSpikeGate {
+    int64_t last_ms = -1;
+    bool Allow(uint32_t render_us, int64_t now_ms) {
+        if (render_us < kRenderSpikeUs) return false;
+        if (last_ms >= 0 && now_ms - last_ms < kRenderSpikeSpacingMs) return false;
+        last_ms = now_ms;
+        return true;
+    }
+};
+// Union of invalidated areas (LVGL landscape coordinates, inclusive).
+struct DirtyUnion {
+    int count = 0;
+    int32_t x1 = 0, y1 = 0, x2 = -1, y2 = -1;
+    void Add(int32_t ax1, int32_t ay1, int32_t ax2, int32_t ay2) {
+        if (ax2 < ax1 || ay2 < ay1) return;
+        if (count == 0) {
+            x1 = ax1; y1 = ay1; x2 = ax2; y2 = ay2;
+        } else {
+            if (ax1 < x1) x1 = ax1;
+            if (ay1 < y1) y1 = ay1;
+            if (ax2 > x2) x2 = ax2;
+            if (ay2 > y2) y2 = ay2;
+        }
+        count++;
+    }
+    int32_t w() const { return count > 0 ? x2 - x1 + 1 : 0; }
+    int32_t h() const { return count > 0 ? y2 - y1 + 1 : 0; }
+    void Clear() { *this = DirtyUnion{}; }
+};
+// Where a write [ws, we] sits relative to a render [rs, re] (all us):
+// "none", "<tag> running (N ms in)", "<tag> during render (took N ms)",
+// "<tag> N ms before (took M ms)", "<tag> N ms after".
+inline int DescribeWrite(char* out, size_t n, const char* tag, int64_t ws, int64_t we, int64_t rs, int64_t re,
+                         bool running) {
+    if (tag == nullptr || ws <= 0) return snprintf(out, n, "none");
+    if (running) return snprintf(out, n, "%s running (%lld ms in)", tag, static_cast<long long>((re - ws) / 1000));
+    const long long took = static_cast<long long>((we - ws) / 1000);
+    if (ws <= re && we >= rs) return snprintf(out, n, "%s during render (took %lld ms)", tag, took);
+    if (we < rs) {
+        return snprintf(out, n, "%s %lld ms before (took %lld ms)", tag, static_cast<long long>((rs - we) / 1000),
+                        took);
+    }
+    return snprintf(out, n, "%s %lld ms after", tag, static_cast<long long>((ws - re) / 1000));
+}
+
 }  // namespace framepolicy

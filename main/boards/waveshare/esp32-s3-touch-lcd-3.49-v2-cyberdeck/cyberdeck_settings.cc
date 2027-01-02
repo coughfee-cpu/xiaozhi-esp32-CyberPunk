@@ -225,23 +225,27 @@ void CyberdeckSettings::FlushNow() {
     if (save_timer_ != nullptr) {
         esp_timer_stop(save_timer_);
     }
-    Settings settings(kNamespace, true);  // one nvs_commit for every key below
-    if (dirty_ & kDirtyTimeout) settings.SetInt(kKeyTimeout, cfg_.screen_timeout_s);
-    if (dirty_ & kDirtyBrightness) settings.SetInt(kKeyBrightness, cfg_.brightness);
-    if (dirty_ & kDirtyVolume) settings.SetInt(kKeyVolume, cfg_.volume);
-    if (dirty_ & kDirtyWifi) settings.SetBool(kKeyWifi, cfg_.wifi_enabled);
-    if (dirty_ & kDirtyBt) settings.SetBool(kKeyBt, cfg_.bt_enabled);
-    if (dirty_ & kDirtyDnd) settings.SetBool(kKeyDnd, cfg_.dnd);
-    if (dirty_ & kDirtyMp3Repeat) settings.SetInt(kKeyMp3Repeat, cfg_.mp3_repeat);
-    if (dirty_ & kDirtyMp3Viz) settings.SetInt(kKeyMp3Viz, cfg_.mp3_viz);
-    if (dirty_ & kDirtyAffection) settings.SetInt(kKeyAffection, affection_);
-    if (dirty_ & kDirtyLockVoice) settings.SetBool(kKeyLockVoice, cfg_.lock_voice_wake);
-    if (dirty_ & kDirtyGameVoice) settings.SetBool(kKeyGameVoice, cfg_.game_voice_wake);
-    if (dirty_ & kDirtyMusicApi) {
-        settings.SetString(kKeyMusicApi, cfg_.music_api_url);
-        settings.SetString(kKeyMusicApiType, cfg_.music_api_type);
-        settings.SetString(kKeyMusicSource, cfg_.music_source);
-    }
+    const int64_t t0 = esp_timer_get_time();  // PR #76 render-spike diag
+    {
+        Settings settings(kNamespace, true);  // one nvs_commit for every key below
+        if (dirty_ & kDirtyTimeout) settings.SetInt(kKeyTimeout, cfg_.screen_timeout_s);
+        if (dirty_ & kDirtyBrightness) settings.SetInt(kKeyBrightness, cfg_.brightness);
+        if (dirty_ & kDirtyVolume) settings.SetInt(kKeyVolume, cfg_.volume);
+        if (dirty_ & kDirtyWifi) settings.SetBool(kKeyWifi, cfg_.wifi_enabled);
+        if (dirty_ & kDirtyBt) settings.SetBool(kKeyBt, cfg_.bt_enabled);
+        if (dirty_ & kDirtyDnd) settings.SetBool(kKeyDnd, cfg_.dnd);
+        if (dirty_ & kDirtyMp3Repeat) settings.SetInt(kKeyMp3Repeat, cfg_.mp3_repeat);
+        if (dirty_ & kDirtyMp3Viz) settings.SetInt(kKeyMp3Viz, cfg_.mp3_viz);
+        if (dirty_ & kDirtyAffection) settings.SetInt(kKeyAffection, affection_);
+        if (dirty_ & kDirtyLockVoice) settings.SetBool(kKeyLockVoice, cfg_.lock_voice_wake);
+        if (dirty_ & kDirtyGameVoice) settings.SetBool(kKeyGameVoice, cfg_.game_voice_wake);
+        if (dirty_ & kDirtyMusicApi) {
+            settings.SetString(kKeyMusicApi, cfg_.music_api_url);
+            settings.SetString(kKeyMusicApiType, cfg_.music_api_type);
+            settings.SetString(kKeyMusicSource, cfg_.music_source);
+        }
+    }  // Settings commits here
+    SaveMirror::GetInstance().NoteFlashWrite("settings", t0, esp_timer_get_time());
     dirty_ = 0;
     SaveMirror::GetInstance().RequestSettings();  // /sdcard/save/settings.txt (writer task)
 }

@@ -303,7 +303,12 @@ void TamaGame::Tick(uint32_t daily_steps, int32_t today) {
         dirty_ = true;
     }
     const int64_t save_every = low_power_ ? kLockedSaveUs : kPeriodicSaveUs;
-    if (dirty_ && (save_now_ || now_us - last_save_us_ >= save_every)) {
+    // PR #76: the periodic save (RPG kill credits mark the pet dirty) waits
+    // while a fight is on screen, at most kCombatHoldCapMs past its due time;
+    // save_now_ events (evolutions, actions) and FlushNow never wait.
+    const bool held = !save_now_ && save_guard::RoutineSaveHeld(SaveMirror::GetInstance().combat(),
+                                                                (now_us - last_save_us_ - save_every) / 1000);
+    if (dirty_ && (save_now_ || now_us - last_save_us_ >= save_every) && !held) {
         SaveLocked();
     }
 }
@@ -459,11 +464,13 @@ void TamaGame::SaveLocked() {
         return;
     }
     const tama::PetState& st = engine_.state();
+    const int64_t t0 = esp_timer_get_time();
     esp_err_t err = nvs_set_blob(h, kKeyPet, &st, sizeof(st));
     if (err == ESP_OK) {
         err = nvs_commit(h);
     }
     nvs_close(h);
+    SaveMirror::GetInstance().NoteFlashWrite("tama", t0, esp_timer_get_time());  // PR #76
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Save failed: %s", esp_err_to_name(err));
         return;

@@ -27,6 +27,8 @@ class RpgPage {
 public:
     // PR #49: real-time combat on the lane (frame_policy.h GameRealtime).
     bool in_combat() const { return combat_; }
+    int fx_live() const { return fx_.Live(); }               // PR #76 render spike diag
+    int particles_live() const { return fx_.parts.Live(); }
     // PR #54: the display allows the idle throttle (wake word listening, no
     // touch for 5 s); the page adds its own conditions (no combat, not
     // walking, no held direction, no effects, drawer closed).

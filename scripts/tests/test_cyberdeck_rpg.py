@@ -1417,7 +1417,7 @@ class RpgWiringTest(unittest.TestCase):
         service = _body(self.game, "int RpgGame::Service(", "\nnamespace {")
         self.assertIn("tama::earn::kRpg", service)
         # Audit: routine saves go through the 30 s throttle; FlushNow bypasses it.
-        self.assertIn("save_throttle_.Due(engine_.save_urgent(), engine_.save_routine(), now_ms)", service)
+        self.assertIn("save_throttle_.Due(engine_.save_urgent(), engine_.save_routine(), now_ms", service)
         self.assertIn("save_throttle_.Wrote(now_ms);", service)
         self.assertNotIn("save_throttle_", _body(self.game, "void RpgGame::FlushNow() {", "\n}\n"))
         self.assertIn("SaveMirror::GetInstance().RequestRpg();", service)

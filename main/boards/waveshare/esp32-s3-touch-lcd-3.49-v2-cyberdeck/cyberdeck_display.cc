@@ -36,6 +36,7 @@
 #include "music_player.h"
 #include "rpg_cache.h"
 #include "rpg_game.h"
+#include "save_mirror.h"
 #include "tama_game.h"
 #include "sd_voice.h"
 #include "audio_guard.h"
@@ -86,6 +87,17 @@ std::atomic<uint32_t> g_frames_flushed{0};  // every full frame handed to the pa
 framepolicy::FrameWindow g_frame_win;
 framepolicy::FrameWindow g_tick_win;
 int64_t g_refr_start_us = 0;
+// PR #76 render spike diag (LVGL task only): invalidations since the last
+// render started (the next frame's dirty set), the set the current render
+// draws, and the last render >= kRenderSpikeUs (start / end, dirty set).
+framepolicy::DirtyUnion g_dirty_pending;
+framepolicy::DirtyUnion g_dirty_frame;
+struct RenderSpike {
+    bool pending = false;
+    uint32_t us = 0;
+    int64_t start_us = 0, end_us = 0;
+    framepolicy::DirtyUnion dirty;
+} g_render_spike;
 int64_t g_last_touch_us = 0;
 std::atomic<uint32_t> g_flush_count{0};
 std::atomic<uint32_t> g_flush_sum_us{0};  // < 72 min of flushing per window
@@ -417,6 +429,13 @@ void CyberdeckDisplay::FlushCallback(lv_display_t* drv, const lv_area_t* area, u
         const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - g_refr_start_us);
         g_frame_win.render.Add(us);
         g_tick_win.render.Add(us);
+        if (us >= framepolicy::kRenderSpikeUs && !g_render_spike.pending) {  // PR #76
+            g_render_spike.pending = true;
+            g_render_spike.us = us;
+            g_render_spike.start_us = g_refr_start_us;
+            g_render_spike.end_us = g_refr_start_us + us;
+            g_render_spike.dirty = g_dirty_frame;
+        }
         g_refr_start_us = 0;
     }
     if (g_flush_task != nullptr && lv_display_is_double_buffered(drv)) {
@@ -440,7 +459,20 @@ void CyberdeckDisplay::FlushWaitCallback(lv_display_t* drv) {
 // REFR_START -> (render, flush callback) -> REFR_READY. A refresh with nothing
 // dirty never reaches the flush callback: REFR_READY drops its start time.
 void CyberdeckDisplay::OnRefrStart(lv_event_t* e) {
-    g_refr_start_us = lv_event_get_code(e) == LV_EVENT_REFR_START ? esp_timer_get_time() : 0;
+    const bool start = lv_event_get_code(e) == LV_EVENT_REFR_START;
+    g_refr_start_us = start ? esp_timer_get_time() : 0;
+    if (start) {  // PR #76: this render draws what was invalidated before it
+        g_dirty_frame = g_dirty_pending;
+        g_dirty_pending.Clear();
+    }
+}
+
+// PR #76: every lv_inv_area outside a render (the ones LVGL sends while
+// rendering are its own area splitting, not new dirt).
+void CyberdeckDisplay::OnInvalidateArea(lv_event_t* e) {
+    if (g_refr_start_us > 0) return;
+    const lv_area_t* a = static_cast<const lv_area_t*>(lv_event_get_param(e));
+    if (a != nullptr) g_dirty_pending.Add(a->x1, a->y1, a->x2, a->y2);
 }
 
 void CyberdeckDisplay::NoteTouchRead() {
@@ -539,6 +571,7 @@ CyberdeckDisplay::CyberdeckDisplay(esp_lcd_panel_io_handle_t panel_io,
     lv_display_set_render_mode(display_, LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_add_event_cb(display_, OnRefrStart, LV_EVENT_REFR_START, nullptr);  // PR #49 render timing
     lv_display_add_event_cb(display_, OnRefrStart, LV_EVENT_REFR_READY, nullptr);
+    lv_display_add_event_cb(display_, OnInvalidateArea, LV_EVENT_INVALIDATE_AREA, nullptr);  // PR #76
     if (lv_timer_t* refr = lv_display_get_refr_timer(display_); refr != nullptr) {
         lv_timer_set_period(refr, LVGL_REFRESH_PERIOD_MS);
     }
@@ -1275,6 +1308,30 @@ __attribute__((noinline)) void CyberdeckDisplay::LogUiSpike(uint32_t gap) {
     });
 }
 
+// PR #76: one line for a single render >= 50 ms (at most one per 2 s): what
+// was dirty for that frame, RPG effects, the fight flag and the flash / SD
+// writes around it (save_mirror.h NoteFlashWrite / writing).
+__attribute__((noinline)) void CyberdeckDisplay::LogRenderSpike() {
+    auto& mirror = SaveMirror::GetInstance();
+    const RenderSpike& r = g_render_spike;
+    char nvs[80];
+    framepolicy::DescribeWrite(nvs, sizeof(nvs), mirror.flash_tag(), mirror.flash_start_us(), mirror.flash_end_us(),
+                               r.start_us, r.end_us, false);
+    char sd[80];
+    framepolicy::DescribeWrite(sd, sizeof(sd), "mirror", mirror.sd_start_us(), mirror.sd_end_us(), r.start_us,
+                               r.end_us, mirror.writing());
+    char line[320];
+    snprintf(line, sizeof(line),
+             "UI render spike: %lu ms (%s), dirty %d area(s) union %ldx%ld, rpg fx %d particles %d, fight %s, "
+             "nvs %s, sd %s",
+             static_cast<unsigned long>(r.us / 1000), TabName(active_tab_), r.dirty.count,
+             static_cast<long>(r.dirty.w()), static_cast<long>(r.dirty.h()),
+             active_tab_ == kTabRpg ? rpg_page_.fx_live() : 0, active_tab_ == kTabRpg ? rpg_page_.particles_live() : 0,
+             mirror.combat() ? "yes" : "no", nvs, sd);
+    std::string text(line);
+    Application::GetInstance().Schedule([text]() { ESP_LOGW(TAG, "%s", text.c_str()); });
+}
+
 // A fresh diag window (lock / wake): the locked time is neither a tick gap
 // nor a low frame rate (PR #48 printed "tick gap 19810 ms" after a lock).
 void CyberdeckDisplay::ResetUiDiagWindow() {
@@ -1291,6 +1348,7 @@ void CyberdeckDisplay::UpdateGameRealtime() {
     const bool on = !asleep_ && framepolicy::GameRealtime(active_tab_ == kTabTama, tama_page_.fight_on_screen(),
                                                           active_tab_ == kTabRpg, rpg_page_.in_combat());
     CyberdeckPower::GetInstance().SetGameRealtime(on);
+    SaveMirror::GetInstance().SetCombat(on);  // PR #76: routine flash / SD writes wait
     UpdateHubBackLocked(on);  // PR #64: a live fight keeps the back hitbox in the bar
     // PR #59: taps on a game tab (or one of its sounds) rest the wake word so
     // the sound plays and the frames send without core 0 at 100 %.
@@ -1857,6 +1915,10 @@ void CyberdeckDisplay::OnUiTick() {
         const uint32_t gap = tick_gap_.OnTick(now / 1000);
         if (spike_.Allow(gap, now / 1000)) {
             LogUiSpike(gap);
+        }
+        if (g_render_spike.pending) {  // PR #76
+            if (render_spike_.Allow(g_render_spike.us, now / 1000)) LogRenderSpike();
+            g_render_spike.pending = false;
         }
         g_tick_win.Clear();
         g_flush_tick_max_us.store(0, std::memory_order_relaxed);

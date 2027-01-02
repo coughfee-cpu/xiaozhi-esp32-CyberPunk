@@ -105,6 +105,26 @@ constexpr int DeferMs(bool rpg_busy, int waited_ms) {
     return left < kDeferPollMs ? left : kDeferPollMs;
 }
 
+// PR #76: routine flash / SD writes wait while a fight is on screen (RPG lane
+// combat, a TAMA fight). An NVS commit pauses the flash cache on BOTH cores,
+// so LVGL's render on core 1 stalled for its duration (the 67-85 ms renders
+// right before a SaveMirror write). Bounded: a routine save waits at most
+// kCombatHoldCapMs since the last one; an SD mirror write at most
+// kCombatDeferCapMs. Urgent saves and FlushNow (PWR power-off) never wait.
+constexpr int kCombatDeferCapMs = 10000;
+constexpr int kCombatDeferPollMs = 100;
+constexpr int CombatDeferMs(bool combat, int waited_ms) {
+    if (!combat || waited_ms >= kCombatDeferCapMs) return 0;
+    const int left = kCombatDeferCapMs - waited_ms;
+    return left < kCombatDeferPollMs ? left : kCombatDeferPollMs;
+}
+constexpr int64_t kCombatHoldCapMs = 120000;
+// A routine (periodic) NVS save is held while `combat`, until the last one is
+// kCombatHoldCapMs old.
+constexpr bool RoutineSaveHeld(bool combat, int64_t since_last_ms) {
+    return combat && since_last_ms >= 0 && since_last_ms < kCombatHoldCapMs;
+}
+
 }  // namespace save_guard
 
 #endif  // CYBERDECK_SAVE_GUARD_H
