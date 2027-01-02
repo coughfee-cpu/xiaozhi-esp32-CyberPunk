@@ -203,7 +203,7 @@ def keep_main_subject(mask: Image.Image) -> Image.Image:
 
 
 def crisp_fit(img: Image.Image, mask: Image.Image, box: tuple[int, int], colors: int = 40,
-              anchor: str = "bottom", alpha_cut: int = 110) -> Image.Image:
+              anchor: str = "bottom", alpha_cut: int = 110, solid: bool = False) -> Image.Image:
     """Crop to the mask, fit inside box (aspect kept), crisp pixel-art reduce:
     median 3 (JPEG noise) -> area reduce -> unsharp -> palette snap (no dither).
     anchor 'bottom' puts the feet on the last row (heroes, mobs, NPCs)."""
@@ -223,6 +223,8 @@ def crisp_fit(img: Image.Image, mask: Image.Image, box: tuple[int, int], colors:
     small = bled.resize((nw, nh), Image.Resampling.BOX)
     small = small.filter(ImageFilter.UnsharpMask(radius=1, percent=90, threshold=1))
     alpha = m.resize((nw, nh), Image.Resampling.BOX).point(lambda v: 255 if v >= alpha_cut else 0)
+    if solid:  # PR D.1: gaps the reduce closed up are filled too (no enclosed holes)
+        alpha = solid_subject(alpha)
     if colors > 0:
         pal = small.quantize(colors=colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
         small = pal.convert("RGB")
@@ -241,7 +243,7 @@ def slice_cell(cell: Image.Image, box: tuple[int, int], tol: int, colors: int, a
     mask = keep_main_subject(foreground_mask(cell, bg, tol))
     if solid:  # PR D.1: heroes keep every pixel inside their outline
         mask = solid_subject(mask)
-    return crisp_fit(cell, mask, box, colors, anchor)
+    return crisp_fit(cell, mask, box, colors, anchor, solid=solid)
 
 
 def grid_cells(sheet: Image.Image, cols: int, rows: int, inset: float = 0.0):
@@ -282,7 +284,9 @@ def slice_strip(sheet: Image.Image, frames: int, tol: int, colors: int = 48,
         small = bled.resize((nw, nh), Image.Resampling.BOX).filter(
             ImageFilter.UnsharpMask(radius=1, percent=90, threshold=1))
         rgb_row.paste(small, (i * nw, 0))
-        alpha_row.paste(mm.resize((nw, nh), Image.Resampling.BOX).point(lambda v: 255 if v >= 110 else 0),
+        # PR D.1: fill again after the reduce: thin gaps that were open at full
+        # size (arm / torso) close up at 48 px and would be enclosed holes.
+        alpha_row.paste(solid_subject(mm.resize((nw, nh), Image.Resampling.BOX).point(lambda v: 255 if v >= 110 else 0)),
                         (i * nw, 0))
     if colors > 0:  # one palette for the whole strip: frames never change colour
         rgb_row = rgb_row.quantize(colors=colors, method=Image.Quantize.MEDIANCUT,
