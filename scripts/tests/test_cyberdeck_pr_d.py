@@ -517,8 +517,10 @@ class PrDCheckerTest(unittest.TestCase):
         entries = re.findall(r'\{"ui/([a-z_]+\.bin)",\s*(\d+),\s*(\d+)', kit)
         self.assertEqual(len(entries), 28)
         self.assertEqual({n: (int(w), int(h)) for n, w, h in entries}, f.UI_KIT_CAPS)
-        import slice_rpg_sheets as s
-        self.assertEqual({Path(r).name: size for r, _box, size, _m in s.UI_KIT}, f.UI_KIT_CAPS)
+        # The slicer's table, read from its source (CI has no Pillow to import it).
+        slicer = (ROOT / "scripts" / "slice_rpg_sheets.py").read_text(encoding="utf-8")
+        rows = re.findall(r'\("ui/([a-z_]+\.bin)",\s*\([\d, ]+\),\s*\((\d+),\s*(\d+)\)', slicer)
+        self.assertEqual({n: (int(w), int(h)) for n, w, h in rows}, f.UI_KIT_CAPS)
 
     def test_checker_accepts_and_rejects(self):
         import rpg_v2_format as f
