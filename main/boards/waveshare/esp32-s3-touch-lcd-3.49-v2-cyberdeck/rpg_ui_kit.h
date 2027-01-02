@@ -49,28 +49,28 @@ enum Id : uint8_t {
 struct Entry {
     const char* file;   // relative to /sdcard/rpg_assets/
     uint16_t max_w, max_h;
-    bool wired;         // used by this firmware (false: stored for later PRs)
+    bool wired;         // drawn by this firmware and loaded (false: sliced for later PRs, never loaded)
 };
 inline constexpr Entry kEntries[kCount] = {
-    {"ui/win_frame.bin", 120, 72, true},   {"ui/grid_panel.bin", 86, 68, false},
+    {"ui/win_frame.bin", 160, 96, true},   {"ui/grid_panel.bin", 86, 68, false},
     {"ui/steel_panel.bin", 62, 57, false}, {"ui/mk_avail.bin", 12, 20, true},
-    {"ui/mk_ready.bin", 14, 20, true},     {"ui/ic_star.bin", 16, 16, true},
-    {"ui/ic_coin.bin", 16, 16, true},      {"ui/ic_pouch.bin", 16, 16, true},
+    {"ui/mk_ready.bin", 14, 20, true},     {"ui/ic_star.bin", 16, 16, false},
+    {"ui/ic_coin.bin", 16, 16, false},      {"ui/ic_pouch.bin", 16, 16, false},
     {"ui/fr_lock.bin", 34, 34, true},      {"ui/fr_circuit.bin", 34, 34, true},
     {"ui/fr_gold.bin", 34, 34, true},      {"ui/pf_anvil.bin", 34, 34, false},
     {"ui/pf_cauldron.bin", 34, 34, false}, {"ui/pf_sprout.bin", 16, 16, false},
     {"ui/pf_dock.bin", 16, 16, false},     {"ui/bar_hp.bin", 92, 20, false},
     {"ui/bar_mp.bin", 92, 20, false},      {"ui/bar_xp.bin", 92, 20, false},
-    {"ui/banner.bin", 58, 18, true},       {"ui/btn_sword.bin", 24, 24, true},
+    {"ui/banner.bin", 58, 18, false},       {"ui/btn_sword.bin", 24, 24, true},
     {"ui/btn_jump.bin", 24, 24, true},     {"ui/btn_evade.bin", 24, 24, true},
-    {"ui/btn_shield.bin", 24, 24, true},   {"ui/btn_bag.bin", 24, 24, true},
-    {"ui/btn_scroll.bin", 24, 24, true},   {"ui/btn_heart.bin", 24, 24, true},
-    {"ui/btn_potion.bin", 24, 24, true},   {"ui/btn_gears.bin", 24, 24, true},
+    {"ui/btn_shield.bin", 24, 24, false},   {"ui/btn_bag.bin", 24, 24, true},
+    {"ui/btn_scroll.bin", 24, 24, false},   {"ui/btn_heart.bin", 24, 24, false},
+    {"ui/btn_potion.bin", 24, 24, true},   {"ui/btn_gears.bin", 24, 24, false},
 };
-// The window's 9-slice corner (px in the 120 x 72 frame).
-constexpr int kWindowCorner = 14;
+// The window's 9-slice corner (px in the 160 x 96 frame, 3x down from the sheet).
+constexpr int kWindowCorner = 16;
 // Half-width of the window's top-centre crest, drawn once (px in the frame).
-constexpr int kWindowCrestHalf = 16;
+constexpr int kWindowCrestHalf = 18;
 
 constexpr int IdOfFile(const char* rel) {
     for (int i = 0; i < kCount; i++) {
@@ -87,13 +87,13 @@ constexpr int IdOfFile(const char* rel) {
 constexpr bool FitsCap(int id, int w, int h) {
     return id >= 0 && id < kCount && w >= 1 && h >= 1 && w <= kEntries[id].max_w && h <= kEntries[id].max_h;
 }
-// PSRAM the whole kit can take (pixels + masks), worst case.
+// PSRAM the whole kit could take (pixels + masks), worst case, wired or not.
 constexpr int kBudgetBytes = [] {
     int n = 0;
     for (const Entry& e : kEntries) n += e.max_w * e.max_h * 2 + (e.max_w * e.max_h + 7) / 8;
     return n;
 }();
-static_assert(kBudgetBytes <= 80 * 1024, "the UI kit stays under 80 KB of PSRAM");
+static_assert(kBudgetBytes <= 96 * 1024, "the UI kit stays under 96 KB of PSRAM (loaded once)");
 static_assert(IdOfFile("ui/btn_gears.bin") == kBtnGears && IdOfFile("ui/nope.bin") < 0, "manifest lookup");
 
 }  // namespace rpg::uikit

@@ -405,6 +405,7 @@ void RpgPage::OnLaneEvent(lv_event_t* e) {
 }
 
 void RpgPage::SetDrawer(bool open, Tab tab) {
+    if (open != drawer_open_) backdrop_done_ = false;  // dim + window once per opening
     drawer_open_ = open;
     tab_ = tab;
     sel_ = -1;
@@ -606,7 +607,10 @@ void RpgPage::DrawDrawerBackdrop() {
     const RpgCache::Image* win = RpgCache::GetInstance().Ui(uikit::kWindow);
     const bool kit = win != nullptr && frame_ != nullptr;
     lv_obj_set_style_bg_opa(drawer_, kit ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
-    if (!kit) return;
+    // Once per opening: Tick doesn't compose while the drawer is open, so the
+    // dimmed view + window stay; redrawing on each tab tap would dim it again.
+    if (!kit || backdrop_done_) return;
+    backdrop_done_ = true;
     const size_t n = static_cast<size_t>(art::kLaneW) * art::kLaneH;
     for (size_t i = 0; i < n; i++) frame_[i] = static_cast<uint16_t>((frame_[i] >> 2) & 0x39E7);  // ~1/4 brightness
     render::Img img;
@@ -1088,8 +1092,6 @@ void RpgPage::BuildQuest() {
         active = eng.active_quests();
     });
     char text[140];
-    const RpgCache::Image* banner = RpgCache::GetInstance().Ui(uikit::kBanner);
-    (void)banner;  // the ribbon is drawn by the window frame's title area when present
     if (quest_role_ >= 0) {
         snprintf(text, sizeof(text), "%s's quests in %s   (tap: SHOW ALL)", kNpcRoleTable[quest_role_].name,
                  v2::kZoneDefs[zone].name);

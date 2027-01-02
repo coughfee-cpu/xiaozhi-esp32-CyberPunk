@@ -2217,6 +2217,56 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
       ok (sd icon) | ok (built-in icon) | skipped (unarmed)`**, once per change (strip, frames, weapon,
       overlay), never while loading.
 
+66. **RPG v2 PR D: advancement quests, stat gates, skill tree, 48 tier weapons, quest log, UI kit.**
+    rpg.sav stays **v3, 320 bytes** (the 80-byte `reserved` block holds the new state); tama.sav v8, NVS
+    keys, hardware, power, audio, pinning, the lock sequence, `LCD_SLEEP_ON_LOCK` 0 and every control
+    rect of rule 58 untouched. Host-tested by `test_cyberdeck_pr_d.py` (+ `test_cyberdeck_rpg.py`).
+    - **Save:** `progress::Block` (`rpg_progress.h`, pure, exactly 80 bytes, memcpy `Get` / `Put`):
+      done bits (48), 4 active quests + progress, tracked, skill ranks (8), the SKILL-button node,
+      AP-reset count, repeatable turn-ins. Old saves read all zero = nothing done; `Engine::Load` clamps
+      it (`ClampBlock`); `save_guard::IsFreshRpg` counts it as progress (rule 55). A PR B character
+      past a tier counts that tier's class quests as done (`StateOf`).
+    - **Advancement** (`CanAdvance`, in order): level (10 / 30 / 60), place (tier 1 hub only, tiers 2-3
+      any safe zone), the class quest done, then `kAdvanceReq` on `stat()` (tier bonus included):
+      T1 primary 20, T2 primary 50 + secondary 20, T3 primary 100 + secondary 35 (secondary: Vanguard
+      DEX, Striker STR, Cipher LUK, Ghost DEX). AP = 5 / level from Lv 2, base 4: each tier needs
+      <= 40 % of the AP earned by its level (`static_assert`: 16 / 45, 52 / 145, 102 / 295 AP).
+      `Checklist()` feeds the CLASS tab (level, place, stats with a jump to STATS, quest state).
+      **AP reset** (`ResetAp`): every spent point back, first free, then 50 scrap; not in combat.
+    - **Weapons:** the 600 item numbers map to 48 kinds (4 classes x 6 rarity tiers x archetype A / B =
+      lower / upper half of the rarity band; `WeaponInfoOf`, `WeaponName` e.g. "Neon Maul"): level
+      1 / 10 / 20 / 30 / 45 / 60, job tier 0 / 1 / 1 / 2 / 2 / 3, A scales the secondary stat 20 + 4 x
+      tier %, B the main stat 10 + 3 x tier %. Ranged = reach >= 100 (Striker 240 px, Cipher 210 px,
+      rule 61's shots). `EquipLockWhy` adds kJobTier then kLevel on top of the class rule; Load keeps an
+      already-equipped weapon (grandfathered). GEAR shows ATK / scaling / range or the lock in red.
+    - **Skills:** Novice 2 nodes, each class 6 (A1 = the PR B class skill, innate; P1, A2, P2, A3, P3 over
+      tiers 1-3) with prerequisites, level / tier locks, 5 ranks (+15 % each), MP / cooldown, passives
+      (HP / MP / ATK %, crit, DEF, skill / evade cooldown, cut capped at 40 %). 1 SP / level;
+      `LearnSkill` / `EquipSkill` / `ResetSkills` (free). The SKILL button fires the equipped active node.
+    - **Quests** (`kQuests`, constexpr, 48): 12 class (T1 trainer @ hub Lv 8, T2 gatekeeper @ camp_3
+      Lv 28, T3 gatekeeper @ camp_4 Lv 58), 6 guide, 10 story (chained), 10 hunts, 4 bounties, 6 daily
+      medic patrols (repeatable). Goals: kill a mob kind / in a zone / in a region, reach a zone, spend
+      AP, learn a skill, equip, pick up, scrap. `detail::CatalogValid()` `static_assert`s every giver
+      stands in its safe zone, kill zones spawn mobs, prereqs point back. No `n_033`, no future-PR
+      mechanics (host-grepped). Engine hooks feed progress (`QuestFeed`, cheap: 4 slots); accept / turn
+      in / abandon / learn / AP spend / advance are **urgent saves**; kills stay routine (rule 64).
+      Rewards: EXP (% of the level's curve), scrap, consumables, coins through the shared wallet
+      (`earn::kRpg`, daily cap unchanged).
+    - **UI:** NPC markers (gold `!` available, cyan `?` ready, grey `...` in progress; kit art if
+      loaded); a quest tracker pill `kQuestHit {232, 0, 176, 44}` (between the `< HUB` corner and the
+      HP / MP bars, >= 44 px, `LayoutValid` still `static_assert`ed) opens the QUEST tab on release;
+      drawer tabs CLASS / STATS / SKILL / QUEST / GEAR / ZONE (94 px each). The drawer still pauses the
+      engine and cancels held input; Tick doesn't compose while it is open, so the dimmed view + 9-slice
+      window are drawn **once per opening** (`backdrop_done_`).
+    - **UI kit** (`rpg_ui_kit.h`, 28 names + caps; `scripts/slice_rpg_sheets.py --only ui`, checker
+      `UI_KIT_CAPS`): `RpgCache::LoadUiKit()` loads the 11 drawn pieces once after Tier 1 into their own
+      PSRAM buffers (~46 KB; all 28 <= 96 KB `static_assert`ed), outside the 320 KB sprite cache, never
+      evicted, published by `ui_done_`; unwired pieces (panels, bars, banner, coin / pouch / star, 4 tab
+      icons, the 4 reserved later-PR tiles) are sliced but never loaded. Missing / oversized = the
+      built-in drawing (`UI diag: RPG ui kit N loaded, M missing, R rejected`). Host timing: lane + HUD
+      with the pill, markers and kit icons within run-to-run noise of PR C; the window draw (~1.8 lane
+      frames) only on opening the drawer.
+
 ### 0.3 Roadmap status
 - **Phase 1 — Complete, verified on hardware (PRs #1–#8).**
   - Launcher: 5-tab shell, top bar, battery.
@@ -2560,6 +2610,10 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
   again), a thumb parked on EVADE / ATTACK stops the walk, the weaponless 8-frame strip wins over a
   single-frame tier file, `RPG hold:` and `UI diag: RPG hero` lines. On-device check pending.
 
+- **RPG v2 PR D (rule 66):** class advancement quests with stat gates and an AP reset, a per-class SP
+  skill tree, 48 named tier weapons with level / tier locks, a 48-quest catalogue with NPC `!` / `?`
+  markers, a tracker pill and a quest log, and your UI kit sliced into `ui/`. On-device check pending.
+
 ### 0.4 Known gaps
 - **Offline boot:** with Wi-Fi off at boot the app stays in `starting`, so the wake word isn't
   armed. The UI, behavior, SD clips and MP3 still work.
@@ -2627,6 +2681,9 @@ the session's `claude/*` branch, open a PR to `main`, and watch CI until green.
     640 px view + HUD (estimated ~6-9 ms at 25 fps), the swing angles' look with SD weapon icons,
     and the map fade timing need a board run; single touch means no walking while attacking
   - rule 62 is host-tested only (read `no-dir vx ... other 0` and `same N` on the board);
+  - rule 66 is host-tested only: quest pacing, stat thresholds and skill numbers are paper / host
+    balance; the drawer's kit window and skill frames need a look on the panel; the kit's panels, bars,
+    banner, reward icons and tab icons are sliced but not drawn yet;
   - rule 65 is host-tested only (read `RPG hold:` / `UI diag: RPG hero` lines; tier 1-3 look = the
     class strip until `h_<cls>_<1..3>` are 8-frame strips);
   - rule 64 is host-tested only (read `UI render spike` lines: `nvs ... during render` should not show

@@ -353,6 +353,7 @@ void RpgCache::LoadUiKit() {
     int loaded = 0, missing = 0, bad = 0;
     if (sd_) {
         for (int i = 0; i < rpg::uikit::kCount; i++) {
+            if (!rpg::uikit::kEntries[i].wired) continue;  // sliced for later screens: no PSRAM now
             char file[rpg::v2::kPathMax];
             rpg::v2::AssetPath(file, sizeof(file), rpg::uikit::kEntries[i].file);
             rpg::v2::SpriteHeader hdr;
@@ -393,8 +394,9 @@ void RpgCache::LoadUiKit() {
         }
     }
     ui_loaded_ = loaded;
-    ESP_LOGI(TAG, "UI diag: RPG ui kit %d loaded, %d missing, %d rejected (of %d)", loaded, missing, bad,
-             static_cast<int>(rpg::uikit::kCount));
+    int wired = 0;
+    for (const rpg::uikit::Entry& e : rpg::uikit::kEntries) wired += e.wired ? 1 : 0;
+    ESP_LOGI(TAG, "UI diag: RPG ui kit %d loaded, %d missing, %d rejected (of %d in use)", loaded, missing, bad, wired);
     ui_done_.store(true, std::memory_order_release);
 }
 

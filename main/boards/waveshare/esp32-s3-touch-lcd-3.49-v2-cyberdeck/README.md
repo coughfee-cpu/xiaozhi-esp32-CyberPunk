@@ -988,6 +988,35 @@ consumable is halal. PR B replaced the Phase 4 lane RPG (Metro zones, jobs 1-3, 
 weather, chests, Safehouse) with the v2 engine; PR C drew the full-width view and touch controls,
 and PR D redoes the drawer (equipment UI). Asset contract: [`docs/RPG_V2_ASSET_SPEC.md`](../../../../docs/RPG_V2_ASSET_SPEC.md).
 
+**Progression (PR D).** Level, class and quests:
+
+- **Advancing** needs the level, the right place, the class's quest done and its stats (stats as
+  the STATS tab shows them, tier bonus included). The MENU > CLASS tab lists each line with a tick;
+  tap the stats line to jump to STATS.
+
+  | Next tier | Level | Where | Quest giver | Primary | Secondary |
+  |-----------|-------|-------|-------------|---------|-----------|
+  | 1 (pick a class) | 10 | Neon hub only | Class Trainer, hub | 20 | — |
+  | 2 | 30 | any safe zone | Gatekeeper, camp 3 | 50 | 20 |
+  | 3 | 60 | any safe zone | Gatekeeper, camp 4 | 100 | 35 |
+
+  Primary: Vanguard STR, Striker DEX, Cipher INT, Ghost LUK. Secondary: Vanguard DEX, Striker STR,
+  Cipher LUK, Ghost DEX. You earn 5 AP per level, and each tier needs at most 40 % of the AP you
+  have by then. **RESET AP** (STATS) gives every point back: the first time free, then 50 scrap.
+- **Skills** (MENU > SKILL): 1 SP per level, a tree per class (6 nodes, Novice 2) with ranks 1-5,
+  prerequisites and tier / level locks; SET ON SKILL picks what the SKILL button fires; RESET SKILLS
+  is free.
+- **Weapons**: every weapon number belongs to one of 48 named kinds (4 classes × 6 tiers × 2), e.g.
+  "Neon Maul". Higher tiers need a higher level and job tier; GEAR shows ATK, the stat it scales
+  with and its range, or the exact lock in red.
+- **Quests**: 48 (12 class trials, 6 guide, 10 story, 14 hunts / bounties, 6 daily camp patrols).
+  NPCs show a gold `!` (available), a cyan `?` (ready to turn in) or `...` (in progress). The pill at
+  the top middle shows the tracked quest (tap: the quest log with ACTIVE / AVAIL / DONE, ACCEPT,
+  TURN IN, TRACK, ABANDON). Up to 4 active quests.
+- **UI kit** (optional): `ui/*.bin` sliced from your own `ui_02_panel_kit.jpg`
+  (`scripts/slice_rpg_sheets.py --only ui`) skins the drawer window, the NPC markers, the skill frames
+  and the JUMP / EVADE / ATTACK / HP / MENU icons; without it everything is drawn the built-in way.
+
 **Screen (PR C).** The whole 640 × 150 view is the map; the hero's feet line is y 112 and the
 controls are drawn in the band below and at the sides (every hit box is at least 44 × 44 px, none
 overlap, none touch the `< HUB` corner):

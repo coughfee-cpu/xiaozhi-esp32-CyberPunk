@@ -555,8 +555,8 @@ class PrDCheckerTest(unittest.TestCase):
             ex = s.Exporter(Path(tmp), Path(tmp) / "out", False, 26, lambda *_: None)
             self.assertEqual(ex.ui_kit(src), 28)
             win = f.decode_sprite((Path(tmp) / "out" / "ui" / "win_frame.bin").read_bytes())
-            self.assertEqual((win[0], win[1]), (120, 72))
-            self.assertGreater(sum(win[3]), 120 * 72 // 2)  # the enclosed dark body stays opaque
+            self.assertEqual((win[0], win[1]), (160, 96))
+            self.assertGreater(sum(win[3]), 160 * 96 // 2)  # the enclosed dark body stays opaque
             sword = f.decode_sprite((Path(tmp) / "out" / "ui" / "btn_sword.bin").read_bytes())
             self.assertLess(sum(sword[3]), 24 * 24)  # the button face is keyed away
             self.assertGreater(sum(sword[3]), 0)

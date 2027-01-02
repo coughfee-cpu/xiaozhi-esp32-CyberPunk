@@ -436,7 +436,7 @@ ITEM_SHEETS += [
 # rpg_ui_kit.h kEntries (a host test checks), all inside RPGS v1's 384 x 128.
 UI_KIT_SHEET = "ui_02_panel_kit.jpg"
 UI_KIT = [
-    ("ui/win_frame.bin", (50, 48, 532, 336), (120, 72), "element"),
+    ("ui/win_frame.bin", (50, 48, 532, 336), (160, 96), "element"),
     ("ui/grid_panel.bin", (568, 62, 912, 334), (86, 68), "element"),
     ("ui/steel_panel.bin", (950, 62, 1198, 290), (62, 57), "element"),
     ("ui/mk_avail.bin", (976, 332, 1020, 422), (12, 20), "element"),

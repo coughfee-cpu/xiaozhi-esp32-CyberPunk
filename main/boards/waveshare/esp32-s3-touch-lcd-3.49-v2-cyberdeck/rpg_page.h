@@ -165,6 +165,7 @@ private:
     int skill_sel_ = -1;         // SKILL: selected node
     int quest_role_ = -1;        // QUEST: opened from this NPC role (-1 = all)
     QuestView quest_view_ = QuestView::kActive;
+    bool backdrop_done_ = false; // PR D: drawer backdrop drawn for this opening
     bool kit_frames_ = false;    // skill frames composited (BuildKitFrames)
     uint16_t* kit_px_ = nullptr; // 3 x 34 x 34 RGB565 on the row colour (PSRAM)
     lv_image_dsc_t kit_dsc_[3]{};

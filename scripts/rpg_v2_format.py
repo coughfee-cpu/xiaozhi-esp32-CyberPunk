@@ -42,7 +42,7 @@ HUNT_MAP_IDS = ["map_%d_%d" % (r + 1, n + 1) for r, count in enumerate(REGION_MA
 SAFE_ZONE_IDS = ["hub_city"] + ["camp_%d" % (r + 1) for r in range(len(REGION_MAPS))]
 # PR D (rpg_ui_kit.h kEntries): UI kit pieces under ui/, name -> max (w, h).
 UI_KIT_CAPS = {
-    "win_frame.bin": (120, 72), "grid_panel.bin": (86, 68), "steel_panel.bin": (62, 57),
+    "win_frame.bin": (160, 96), "grid_panel.bin": (86, 68), "steel_panel.bin": (62, 57),
     "mk_avail.bin": (12, 20), "mk_ready.bin": (14, 20),
     "ic_star.bin": (16, 16), "ic_coin.bin": (16, 16), "ic_pouch.bin": (16, 16),
     "fr_lock.bin": (34, 34), "fr_circuit.bin": (34, 34), "fr_gold.bin": (34, 34),
